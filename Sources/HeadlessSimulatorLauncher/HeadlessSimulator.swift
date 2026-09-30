@@ -1,0 +1,388 @@
+//
+//  HeadlessSimulator.swift
+//  HeadlessSimulatorLauncher
+//
+
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+#if os(macOS)
+
+import Darwin
+import Foundation
+import HeadlessKit
+import HeadlessKitTransport
+import HeadlessScenario
+
+/// Runs a tool to completion and returns its standard output; a non-zero exit is an error.
+protocol ProcessRunning: Sendable {
+	func run(executable: String, arguments: [String]) throws -> Data
+}
+
+/// What the commands reach outside the process through, so a test can replace all of it.
+struct HeadlessToolEnvironment: Sendable {
+	var processes: any ProcessRunning
+	/// Whether a process still exists; a launched app that has gone away will never listen.
+	var isProcessRunning: @Sendable (Int32) -> Bool
+	/// One line of standard output.
+	var write: @Sendable (String) -> Void
+	/// The pause between attempts of a `simctl` step a freshly erased device may fail.
+	var settlingDelay: Duration = .seconds(2)
+	/// Runs `test`'s scenarios instead of the simulators, for tests.
+	var scenarioLauncher: (any InstallationLauncher)?
+
+	static let system = HeadlessToolEnvironment(
+		processes: SystemProcesses(),
+		isProcessRunning: { pid in !(kill(pid, 0) != 0 && errno == ESRCH) },
+		write: { line in
+			print(line)
+			fflush(stdout) // Ahead of a build's output, which goes straight to the same stream.
+		}
+	)
+}
+
+/// One installation's simulator, found — or created — by its prefixed name only.
+///
+/// Agents share this machine's simulators. Every device the tool creates, boots, erases or shuts
+/// down is named with the project's `devicePrefix`, and it resolves devices by that exact name
+/// alone: there is no way to hand it someone else's device.
+struct HeadlessSimulator: Sendable {
+
+	struct Failure: Error, CustomStringConvertible {
+		let description: String
+	}
+
+	struct InvalidName: Error, CustomStringConvertible {
+		let name: String
+		var description: String {
+			"'\(name)' is not a usable installation name: use 1-40 lowercase letters, digits or '-', starting with a letter or digit"
+		}
+	}
+
+	let project: any HeadlessProject
+	let environment: HeadlessToolEnvironment
+	let deviceName: String
+	private let prefix: String
+
+	init(installation: String, project: any HeadlessProject, environment: HeadlessToolEnvironment) throws {
+		self.project = project
+		self.environment = environment
+		prefix = try Self.checkedPrefix(project.devicePrefix)
+		deviceName = try Self.deviceName(for: installation, prefix: prefix)
+	}
+
+	/// A prefix that sets the tool's devices apart: non-empty, ending in "-".
+	static func checkedPrefix(_ prefix: String) throws -> String {
+		guard prefix.isEmpty == false, prefix.hasSuffix("-") else {
+			throw HeadlessUsageError("the device prefix '\(prefix)' must be non-empty and end with '-', so the tool's devices are told apart from any other")
+		}
+		return prefix
+	}
+
+	/// The device name for an installation, e.g. `a` → `headless-a`.
+	static func deviceName(for installation: String, prefix: String) throws -> String {
+		let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789-")
+		guard (1...40).contains(installation.count),
+			  installation.allSatisfy(allowed.contains),
+			  installation.first != "-" else {
+			throw InvalidName(name: installation)
+		}
+		return prefix + installation
+	}
+
+	static func isToolDevice(named name: String, prefix: String) -> Bool {
+		name.hasPrefix(prefix) && name.count > prefix.count
+	}
+
+	/// Launches the app in headless mode — erasing the device first when `fresh`, installing the
+	/// current build when `install` — and returns a connected client for the new endpoint.
+	func launch(options: JSONValue, fresh: Bool, install: Bool, appMoves: AppMoves) async throws -> HeadlessClient {
+		guard FileManager.default.fileExists(atPath: project.app.path) else {
+			throw HeadlessUsageError("no build at \(project.app.path); run `\(project.invocation) build` first")
+		}
+		let bundleIdentifier = try project.bundleIdentifier
+		let preparation = try project.prepareLaunch(options)
+		let udid = try ensureDevice()
+		if fresh {
+			_ = try? simctl(["shutdown", udid]) // Already shut down is fine.
+			try simctl(["erase", udid])
+		}
+		try boot(udid)
+		if fresh {
+			// Keychain items survive app deletion by design; the reset keeps a fresh install fresh
+			// on a runtime whose `erase` might not clear them.
+			try await settling("keychain reset") {
+				try simctl(["keychain", udid, "reset"])
+			}
+		}
+		if install {
+			try project.willInstall()
+			try await settling("install") {
+				try simctl(["install", udid, project.app.path])
+			}
+		}
+		// On every launch, relaunches included: a relaunch re-sends the same options, so the staged
+		// files must match the current ones.
+		if let stage = preparation.stage {
+			let container = try await settling("get_app_container") { try dataContainer(udid: udid, bundleIdentifier: bundleIdentifier) }
+			try stage(container)
+		}
+		let arguments = HeadlessLaunch(isRequested: true, appMoves: appMoves).arguments + preparation.arguments
+		let pid = try await launchApp(udid: udid, bundleIdentifier: bundleIdentifier, arguments: arguments)
+		let (client, hello) = try await connectWhenListening(udid: udid, bundleIdentifier: bundleIdentifier, pid: pid)
+		do {
+			try project.accept(hello, appMoves: appMoves)
+		} catch {
+			await client.close()
+			try terminate()
+			throw error
+		}
+		return client
+	}
+
+	/// `simctl launch`, retried while a freshly erased device is still settling: its first launch
+	/// often fails with `NSPOSIXErrorDomain` 3 (`SimulatorSettling`).
+	/// - Returns: the launched process id, when `simctl` reports it.
+	private func launchApp(udid: String, bundleIdentifier: String, arguments: [String]) async throws -> Int32? {
+		try await settling("launch") {
+			// A stale file — from a previous run, or from an attempt that reported failure but started
+			// the app anyway before the next attempt replaced it — must not be read as this launch's.
+			removeEndpointFile(udid: udid, bundleIdentifier: bundleIdentifier)
+			let output = try simctl(["launch", "--terminate-running-process", udid, bundleIdentifier] + arguments)
+			// "<bundle identifier>: 12345"
+			let text = (String(bytes: output, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+			return text.split(separator: ":").last.flatMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
+		}
+	}
+
+	/// A `simctl` step that may fail while a freshly erased device settles — `install` fails with
+	/// `IXErrorDomain` 2 ("Failed to create promise") — retried a bounded number of times, each
+	/// failure reported.
+	@discardableResult
+	private func settling<T>(_ step: String, _ body: () async throws -> T) async throws -> T {
+		try await SimulatorSettling.retrying(attempts: 5, delay: environment.settlingDelay, onRetry: { attempt, error in
+			environment.write("  \(step) attempt \(attempt) on \(deviceName) failed; retrying: \(error)")
+		}, body)
+	}
+
+	func readEndpoint() throws -> HeadlessEndpoint {
+		guard let udid = try existingDevice() else {
+			throw Failure(description: "\(deviceName) does not exist; run `\(project.invocation) up` first")
+		}
+		let file = try endpointFile(udid: udid, bundleIdentifier: try project.bundleIdentifier)
+		guard FileManager.default.fileExists(atPath: file.path) else {
+			throw Failure(description: "the app on \(deviceName) is not running")
+		}
+		return try HeadlessEndpoint.read(from: file)
+	}
+
+	func terminate() throws {
+		guard let udid = try existingDevice() else { return }
+		// Not running is fine; so is a build whose identifier cannot be read, as `down` then shuts the
+		// device down anyway.
+		_ = try? simctl(["terminate", udid, try project.bundleIdentifier])
+	}
+
+	func shutdown() throws {
+		guard let udid = try existingDevice() else { return }
+		_ = try? simctl(["shutdown", udid]) // Already shut down is fine.
+	}
+
+	/// Erases the device and resets its Keychain, as a scenario's fresh launch does, so `up` after
+	/// `reset` meets a fresh install too. The device is left shut down.
+	func erase() async throws {
+		guard let udid = try existingDevice() else { return }
+		_ = try? simctl(["shutdown", udid]) // Already shut down is fine.
+		try simctl(["erase", udid])
+		try boot(udid)
+		try await settling("keychain reset") {
+			try simctl(["keychain", udid, "reset"])
+		}
+		try simctl(["shutdown", udid])
+	}
+
+	// MARK: - Devices
+
+	private struct DeviceList: Decodable {
+		struct Device: Decodable {
+			let name: String
+			let udid: String
+			let state: String
+			let isAvailable: Bool?
+		}
+		let devices: [String: [Device]]
+	}
+
+	/// Every path to a device starts here: by the tool's own name, exactly.
+	private func existingDevice() throws -> String? {
+		precondition(Self.isToolDevice(named: deviceName, prefix: prefix), "only the tool's own devices are ever touched")
+		let list = try JSONDecoder().decode(DeviceList.self, from: simctl(["list", "devices", "-j"]))
+		var matches = list.devices.values.flatMap { $0 }.filter { $0.name == deviceName }
+		// A device of ours left on a runtime that has since been removed cannot boot: delete it, and a
+		// fresh one is created on a current runtime.
+		for stale in matches where stale.isAvailable == false {
+			try simctl(["delete", stale.udid])
+			environment.write("Deleted \(deviceName) (\(stale.udid)): its runtime is no longer available")
+		}
+		matches.removeAll { $0.isAvailable == false }
+		guard matches.count <= 1 else {
+			throw Failure(description: "several simulators are named \(deviceName); delete the extras")
+		}
+		return matches.first?.udid
+	}
+
+	/// The simulator a project's build targets: this installation's own, created if missing.
+	func buildDestination() throws -> String {
+		try ensureDevice()
+	}
+
+	private func ensureDevice() throws -> String {
+		if let udid = try existingDevice() { return udid }
+		let sdk = (String(bytes: try environment.processes.run(executable: "/usr/bin/xcrun", arguments: ["xcodebuild", "-version", "-sdk", "iphonesimulator", "SDKVersion"]), encoding: .utf8) ?? "")
+			.trimmingCharacters(in: .whitespacesAndNewlines)
+		let choice = try HeadlessSimulatorChoice.choose(runtimesJSON: simctl(["list", "runtimes", "-j"]), sdkVersion: sdk)
+		let udid = (String(bytes: try simctl(["create", deviceName, choice.deviceTypeIdentifier, choice.runtimeIdentifier]), encoding: .utf8) ?? "")
+			.trimmingCharacters(in: .whitespacesAndNewlines)
+		environment.write("Created \(deviceName) (\(udid))")
+		return udid
+	}
+
+	private func boot(_ udid: String) throws {
+		_ = try? simctl(["boot", udid]) // Already booted is fine; bootstatus below is the real check.
+		try simctl(["bootstatus", udid, "-b"])
+	}
+
+	private func dataContainer(udid: String, bundleIdentifier: String) throws -> URL {
+		let container = (String(bytes: try simctl(["get_app_container", udid, bundleIdentifier, "data"]), encoding: .utf8) ?? "")
+			.trimmingCharacters(in: .whitespacesAndNewlines)
+		// An empty answer would resolve against the working directory, and staging writes there.
+		guard container.hasPrefix("/") else {
+			throw Failure(description: "simctl reported no data container for \(bundleIdentifier) on \(deviceName)")
+		}
+		return URL(fileURLWithPath: container, isDirectory: true)
+	}
+
+	private func endpointFile(udid: String, bundleIdentifier: String) throws -> URL {
+		try dataContainer(udid: udid, bundleIdentifier: bundleIdentifier).appendingPathComponent(HeadlessEndpoint.containerPath)
+	}
+
+	private func removeEndpointFile(udid: String, bundleIdentifier: String) {
+		guard let file = try? endpointFile(udid: udid, bundleIdentifier: bundleIdentifier) else { return } // No container yet: nothing stale.
+		try? FileManager.default.removeItem(at: file) // Absent is fine.
+	}
+
+	/// Waits for the launched app to publish its endpoint and accept the handshake.
+	///
+	/// A refused connection is not final while the deadline lasts: the file found may belong to a
+	/// process the launch retry has since replaced, and the live one rewrites it once listening.
+	private func connectWhenListening(udid: String, bundleIdentifier: String, pid: Int32?) async throws -> (HeadlessClient, ServerHello) {
+		let file = try endpointFile(udid: udid, bundleIdentifier: bundleIdentifier)
+		let deadline = Date().addingTimeInterval(120)
+		var lastError: Error?
+		while Date() < deadline {
+			// Simulator apps are host processes. One that has gone away will never listen: say so now
+			// rather than after the deadline. A malformed launch argument can stop the app on purpose.
+			if let pid, environment.isProcessRunning(pid) == false {
+				throw Failure(description: "the app on \(deviceName) exited during launch; check its launch arguments (an unknown one can stop it) and the device log")
+			}
+			if FileManager.default.fileExists(atPath: file.path) {
+				do {
+					let client = HeadlessClient(endpoint: try HeadlessEndpoint.read(from: file))
+					let hello = try await client.connect()
+					return (client, hello)
+				} catch let error as HeadlessTransportError where error.kind == .notRunning {
+					lastError = error
+				}
+			}
+			try await Task.sleep(for: .milliseconds(250))
+		}
+		throw Failure(description: "the app on \(deviceName) did not accept a connection within 120 s (\(lastError.map { "\($0)" } ?? "no endpoint published")); is it a Debug build that serves headless mode? Rebuild with `\(project.invocation) build`")
+	}
+
+	// MARK: - Processes
+
+	@discardableResult
+	private func simctl(_ arguments: [String]) throws -> Data {
+		try environment.processes.run(executable: "/usr/bin/xcrun", arguments: ["simctl"] + arguments)
+	}
+}
+
+/// Launches scenario installations on their own simulators: fresh (erased) for a run's first
+/// launch, with their data for a relaunch.
+struct SimulatorLauncher: InstallationLauncher {
+
+	let project: any HeadlessProject
+	let environment: HeadlessToolEnvironment
+	/// Every launch of the run carries it, relaunches included.
+	let appMoves: AppMoves
+
+	func launch(installation: String, options: JSONValue, relaunch: Bool) async throws -> any HeadlessDriving {
+		let simulator = try HeadlessSimulator(installation: installation, project: project, environment: environment)
+		// A relaunch is a user reopening the app: no reinstall. Reinstalling moves the app's data
+		// container, and preference writes the system had not flushed yet are lost with the move.
+		let client = try await simulator.launch(
+			options: options,
+			fresh: relaunch == false,
+			install: relaunch == false,
+			appMoves: appMoves
+		)
+		try await client.connect()
+		return client
+	}
+
+	func terminate(installation: String) async throws {
+		try HeadlessSimulator(installation: installation, project: project, environment: environment).terminate()
+	}
+}
+
+/// Runs tools for real, capturing their output.
+struct SystemProcesses: ProcessRunning {
+
+	struct Failed: Error, CustomStringConvertible {
+		let description: String
+	}
+
+	/// Runs a tool and returns its standard output; a non-zero exit is an error carrying its stderr.
+	func run(executable: String, arguments: [String]) throws -> Data {
+		let task = Process()
+		task.executableURL = URL(fileURLWithPath: executable)
+		task.arguments = arguments
+		let output = Pipe()
+		let errors = Pipe()
+		task.standardOutput = output
+		task.standardError = errors
+		try task.run()
+		// Both pipes drained at once: reading one to its end while the child fills the other's buffer
+		// would deadlock on a chatty tool.
+		let errorReader = PipeDrain(errors.fileHandleForReading)
+		let data = output.fileHandleForReading.readDataToEndOfFile()
+		let errorData = errorReader.wait()
+		task.waitUntilExit()
+		guard task.terminationStatus == 0 else {
+			let message = (String(bytes: errorData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+			throw Failed(description: "\(([executable] + arguments).joined(separator: " ")) failed: \(message)")
+		}
+		return data
+	}
+}
+
+/// Reads a pipe to its end on a background thread.
+private final class PipeDrain: @unchecked Sendable {
+	// @unchecked: `data` is written once by the reader before `done` is signalled, and read only after.
+	private var data = Data()
+	private let done = DispatchSemaphore(value: 0)
+
+	init(_ handle: FileHandle) {
+		DispatchQueue.global(qos: .utility).async {
+			self.data = handle.readDataToEndOfFile()
+			self.done.signal()
+		}
+	}
+
+	func wait() -> Data {
+		done.wait()
+		return data
+	}
+}
+
+#endif
+#endif
