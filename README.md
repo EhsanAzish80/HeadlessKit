@@ -55,12 +55,15 @@ type metadata, so gating the app's own calls alone would not remove the kit.
   product beside its dSYMs: a Release product is stripped, so symbols come from the dSYM, and a
   stripped binary without one fails the check. The Debug control must show every count above 0.
   CI runs it on `Examples/FootprintApp` (`scripts/check-example-footprint.sh`) and checks the
-  trait build (`scripts/check-host-build.sh`).
+  trait build (`scripts/check-host-build.sh`). `SourceGateTests` fails when a source file under
+  `Sources/` is not gated from its first line of code to its last.
+- **Tests** build in Debug. A release test build needs the trait:
+  `swift test -c release --traits HeadlessHost`.
 
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 128 tests, none skipped
+scripts/test.sh                     # swift test, at least 129 tests, none skipped
 scripts/check-example-footprint.sh  # Release footprint of the example adopter
 scripts/check-host-build.sh         # -c release with and without the HeadlessHost trait
 ```

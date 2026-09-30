@@ -9,6 +9,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 scratch="${1:-$(mktemp -d)}"
 mkdir -p "$scratch"
+scratch="$(cd "$scratch" && pwd)"
 modules=(HeadlessKit HeadlessKitTransport HeadlessScenario)
 status=0
 
@@ -17,13 +18,19 @@ objects() {
 	find "$1" -maxdepth 3 \( -name "$2.o" -o -path "*/$2.build/*.o" \) -type f
 }
 
-# Counts the defined symbols in a module's objects whose demangled name contains a pattern.
+# Counts the defined symbols in a module's objects whose demangled name matches a pattern. A tool
+# failure stops the script; grep's "no match" (status 1) is a count of 0.
 count_defined() {
-	local bin="$1" module="$2" pattern="$3" object total=0 n
+	local bin="$1" module="$2" pattern="$3" object total=0 n rc
+	objects "$bin" "$module" > "$scratch/objects"
 	while IFS= read -r object; do
-		n="$(xcrun nm -U -j "$object" | xcrun swift-demangle | grep -cE "$pattern" || true)"
+		xcrun nm -U -j "$object" > "$scratch/symbols" || { echo "error: nm failed on $object" >&2; exit 2; }
+		xcrun swift-demangle < "$scratch/symbols" > "$scratch/demangled" || { echo "error: swift-demangle failed" >&2; exit 2; }
+		rc=0
+		n="$(grep -cE "$pattern" "$scratch/demangled")" || rc=$?
+		(( rc <= 1 )) || { echo "error: grep failed" >&2; exit 2; }
 		total=$(( total + n ))
-	done < <(objects "$bin" "$module")
+	done < "$scratch/objects"
 	echo "$total"
 }
 
@@ -40,13 +47,13 @@ for variant in trait plain; do
 	if [[ "$variant" == trait ]]; then
 		for check in "HeadlessKitTransport HeadlessClient" "HeadlessKitTransport HeadlessServer" "HeadlessScenario ScenarioRunner"; do
 			read -r module type <<< "$check"
-			n="$(count_defined "$bin" "$module" "$type")"
+			n="$(count_defined "$bin" "$module" "$type")" || exit 2
 			echo "  with the trait: $module defines $n symbols naming $type"
 			(( n > 0 )) || { echo "FAIL: $type is missing from a HeadlessHost release build." >&2; status=1; }
 		done
 	else
 		for module in "${modules[@]}"; do
-			n="$(count_defined "$bin" "$module" '(^|[^A-Za-z0-9_])(HeadlessKit|HeadlessKitTransport|HeadlessScenario)[.]|module descriptor')"
+			n="$(count_defined "$bin" "$module" '(^|[^A-Za-z0-9_])(HeadlessKit|HeadlessKitTransport|HeadlessScenario)[.]|module descriptor')" || exit 2
 			echo "  without the trait: $module defines $n kit symbols"
 			(( n == 0 )) || { echo "FAIL: $module is not empty in a plain release build." >&2; status=1; }
 		done

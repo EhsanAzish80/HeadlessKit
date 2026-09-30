@@ -9,12 +9,13 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 derived="${1:-$(mktemp -d)/DerivedData}"
+mkdir -p "$derived"
+derived="$(cd "$derived" && pwd)"   # the builds run from the example's directory
 products="$derived/Build/Products"
 
 for configuration in Debug Release; do
 	echo "Building FootprintApp ($configuration)..."
 	log="$derived/build-$configuration.log"
-	mkdir -p "$derived"
 	if ! (cd "$root/Examples/FootprintApp" && xcodebuild build \
 		-scheme FootprintApp \
 		-configuration "$configuration" \

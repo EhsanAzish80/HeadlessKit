@@ -1,12 +1,14 @@
 #!/bin/bash
 # Checks that a Release product carries nothing of HeadlessKit.
 #
-#   scripts/check-footprint.sh <product> [--control <product>] [--string <text>]... [--dsym-dir <dir>]...
+#   scripts/check-footprint.sh <product> [--control <product>] [--string <text>]...
+#                              [--dsym-dir <dir>]... [--allow-no-dsym <file name>]...
 #
 # <product> is an .app, an .xcarchive (its app and its dSYMs), a directory, or a single Mach-O
-# file. Every Mach-O inside it is checked for:
+# file. Every Mach-O inside it (dSYM bundles excluded) is checked for:
 #   symbols  defined symbols that name a kit module (nm -U, raw and demangled), read from the
-#            file's dSYM when one matches its UUID, because a Release product is usually stripped;
+#            file's dSYM when every architecture's UUID has one, because a Release product is
+#            usually stripped;
 #   imports  imported NWListener / nw_listener symbols (nm -u; plain nm -U hides imports);
 #   modules  strings naming a kit module (strings -a), which survive stripping;
 #   each --string, for example an adopter's endpoint path. Swift keeps literals of 16 bytes or
@@ -16,24 +18,27 @@
 # from a Debug build, and every one of them must be above 0: a counter that sees nothing in a
 # build that does contain the kit proves nothing about the Release build.
 #
-# A stripped Swift Mach-O whose dSYM is not found fails the check, since its symbols cannot be
-# counted. Run it on a build product next to its dSYMs, or on the .xcarchive.
+# Fails closed. A stripped Mach-O whose dSYMs do not cover every architecture fails, since its
+# symbols cannot be counted: run the check on an .xcarchive, or on a build product beside its
+# dSYMs. A prebuilt third-party binary that ships without a dSYM can be named with
+# --allow-no-dsym; its imports and strings are still counted, and the output marks it. Any tool
+# failure stops the check.
 #
 # Exit status: 0 pass, 1 footprint found or the control saw nothing, 2 usage or inspection error.
 set -euo pipefail
 
-readonly kit_modules='HeadlessKit|HeadlessKitTransport|HeadlessScenario'
-# Mangled module names (`$s11HeadlessKit…`) and demangled ones (`HeadlessKit.Route`,
-# `module descriptor HeadlessKit`), matched as whole words so `MyHeadlessKitty` does not count.
-readonly symbol_pattern="(11HeadlessKit|20HeadlessKitTransport|16HeadlessScenario)|(^|[^A-Za-z0-9_])(${kit_modules})([^A-Za-z0-9_]|\$)"
+# Kit module names, mangled (`$s11HeadlessKit…`, `11HeadlessKit5RouteV` in reflection strings) or
+# demangled (`HeadlessKit.Route`, `module descriptor HeadlessKit`), matched as whole words so
+# `MyHeadlessKitty` does not count.
+readonly kit_pattern='(11HeadlessKit|20HeadlessKitTransport|16HeadlessScenario)|(^|[^A-Za-z0-9_])(HeadlessKit|HeadlessKitTransport|HeadlessScenario)([^A-Za-z0-9_]|$)'
 readonly import_pattern='NWListener|nw_listener'
 
 usage() {
-	sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//' >&2
+	sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//' >&2
 	exit 2
 }
 
-fail_usage() {
+die() {
 	echo "error: $*" >&2
 	exit 2
 }
@@ -42,33 +47,62 @@ product=""
 control=""
 strings_to_find=()
 dsym_dirs=()
+allowed_without_dsym=()
 while (( $# > 0 )); do
 	case "$1" in
 		--control) [[ $# -ge 2 ]] || usage; control="$2"; shift 2 ;;
 		--string) [[ $# -ge 2 && -n "$2" ]] || usage; strings_to_find+=("$2"); shift 2 ;;
 		--dsym-dir) [[ $# -ge 2 ]] || usage; dsym_dirs+=("$2"); shift 2 ;;
+		--allow-no-dsym) [[ $# -ge 2 && -n "$2" ]] || usage; allowed_without_dsym+=("$2"); shift 2 ;;
 		-h|--help) usage ;;
-		-*) fail_usage "unknown option $1" ;;
-		*) [[ -z "$product" ]] || fail_usage "one product only (got '$product' and '$1')"; product="$1"; shift ;;
+		-*) die "unknown option $1" ;;
+		*) [[ -z "$product" ]] || die "one product only (got '$product' and '$1')"; product="$1"; shift ;;
 	esac
 done
 [[ -n "$product" ]] || usage
 
 for tool in nm strings otool dwarfdump swift-demangle; do
-	xcrun --find "$tool" >/dev/null 2>&1 || fail_usage "xcrun cannot find $tool; install Xcode or its command-line tools."
+	xcrun --find "$tool" >/dev/null 2>&1 || die "xcrun cannot find $tool; install Xcode or its command-line tools."
 done
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# Resolves a product argument to the path to scan, and adds its default dSYM location.
-# Prints the scan root.
+# Runs a command with its output in a file; any failure stops the check with the tool's message.
+# Usage: run_to <output file> <command…>. Stdin passes through.
+run_to() {
+	local out="$1"; shift
+	if ! "$@" > "$out" 2> "$work/stderr"; then
+		echo "error: '$*' failed:" >&2
+		head -n 5 "$work/stderr" >&2
+		exit 2
+	fi
+}
+
+# Counts the lines of a file matching a pattern. grep exits 1 for no match, which is a result;
+# anything above is an error. Runs in a command substitution, so the caller checks the status.
+count_in() {
+	local flag="$1" pattern="$2" file="$3" n rc=0
+	n="$(grep -c "$flag" -- "$pattern" "$file")" || rc=$?
+	(( rc <= 1 )) || return 2
+	echo "$n"
+}
+
+is_allowed_without_dsym() {
+	local name
+	for name in "${allowed_without_dsym[@]+"${allowed_without_dsym[@]}"}"; do
+		[[ "$name" == "$(basename "$1")" ]] && return 0
+	done
+	return 1
+}
+
+# The path to scan for a product: an archive's single app, or the product itself.
 scan_root() {
 	local path="${1%/}"
-	[[ -e "$path" ]] || fail_usage "no such product: $path"
+	[[ -e "$path" ]] || die "no such product: $path"
 	if [[ "$path" == *.xcarchive ]]; then
 		local apps=("$path"/Products/Applications/*.app)
-		[[ -d "${apps[0]}" && ${#apps[@]} -eq 1 ]] || fail_usage "$path: expected exactly one app in Products/Applications"
+		[[ -d "${apps[0]}" && ${#apps[@]} -eq 1 ]] || die "$path: expected exactly one app in Products/Applications"
 		echo "${apps[0]}"
 	else
 		echo "$path"
@@ -87,91 +121,109 @@ default_dsym_dirs() {
 	[[ ! -d "$path" ]] || echo "$path"
 }
 
-# Writes "UUID<TAB>DWARF path" for every dSYM under the given directories.
+# Writes "UUID<TAB>DWARF path" for every dSYM directly under the given directories.
 index_dsyms() {
 	local out="$1"; shift
 	: > "$out"
-	local dir
+	local dir dsym dwarf
 	for dir in "$@"; do
 		[[ -d "$dir" ]] || continue
-		find "$dir" -maxdepth 1 -name '*.dSYM' -print0 | while IFS= read -r -d '' dsym; do
-			find "$dsym/Contents/Resources/DWARF" -type f -print0 2>/dev/null | while IFS= read -r -d '' dwarf; do
-				xcrun dwarfdump --uuid "$dwarf" | awk -v p="$dwarf" '$1 == "UUID:" { print $2 "\t" p }'
-			done
-		done >> "$out"
+		run_to "$work/dsym-bundles" find "$dir" -maxdepth 1 -name '*.dSYM' -print0
+		while IFS= read -r -d '' dsym; do
+			[[ -d "$dsym/Contents/Resources/DWARF" ]] || continue
+			run_to "$work/dwarf-files" find "$dsym/Contents/Resources/DWARF" -type f -print0
+			while IFS= read -r -d '' dwarf; do
+				run_to "$work/uuids" xcrun dwarfdump --uuid "$dwarf"
+				awk -v p="$dwarf" '$1 == "UUID:" { print $2 "\t" p }' "$work/uuids" >> "$out"
+			done < "$work/dwarf-files"
+		done < "$work/dsym-bundles"
 	done
 }
 
-# Lists every Mach-O file under a path (or the path itself), NUL-separated.
+# Writes every Mach-O file under a path (or the path itself), NUL-separated. dSYM bundles are
+# debug information, not payload, and are skipped.
 list_machos() {
-	local root="$1"
-	# `file -F` puts a separator of our choosing after the name; a fat binary's extra
-	# "(for architecture …)" lines lack it and are skipped.
-	find "$root" -type f -size +0 -print0 \
-		| xargs -0 file --mime-type -F $'\x1f' \
-		| awk -F $'\x1f' 'NF == 2 && $2 ~ /application\/x-mach-binary/ { printf "%s%c", $1, 0 }'
+	local root="$1" out="$2" file
+	: > "$out"
+	run_to "$work/all-files" find "$root" -name '*.dSYM' -prune -o -type f -size +0 -print0
+	while IFS= read -r -d '' file; do
+		run_to "$work/mime" file -b --mime-type "$file"
+		[[ "$(head -n 1 "$work/mime")" != application/x-mach-binary ]] || printf '%s\0' "$file" >> "$out"
+	done < "$work/all-files"
 }
 
-# Prints the dSYM DWARF file whose UUID matches the Mach-O, or nothing.
-matching_dsym() {
-	local macho="$1" index="$2" uuid
-	for uuid in $(xcrun dwarfdump --uuid "$macho" | awk '$1 == "UUID:" { print $2 }'); do
-		awk -F '\t' -v u="$uuid" '$1 == u { print $2; exit }' "$index"
-	done | head -n 1
+# Writes to $3 the dSYM DWARF files covering every architecture UUID of a Mach-O, one per line;
+# leaves it empty when any architecture has no dSYM or the file has no UUID.
+covering_dsyms() {
+	local macho="$1" index="$2" out="$3" uuid match
+	: > "$out"
+	run_to "$work/macho-uuids" xcrun dwarfdump --uuid "$macho"
+	awk '$1 == "UUID:" { print $2 }' "$work/macho-uuids" > "$work/uuid-list"
+	: > "$work/covering"
+	while IFS= read -r uuid; do
+		match="$(awk -F '\t' -v u="$uuid" '$1 == u { print $2; exit }' "$index")"
+		[[ -n "$match" ]] || return 0
+		echo "$match" >> "$work/covering"
+	done < "$work/uuid-list"
+	sort -u "$work/covering" > "$out"
 }
 
-count_matches() {
-	# grep -c prints 0 and exits 1 when nothing matches; that is a result, not an error.
-	grep -cE "$1" || true
-}
-
-# Takes the counts for one product. Prints one line per Mach-O and writes totals to "$2".
-# Returns 3 when a stripped Swift Mach-O has no dSYM.
+# Counts one product. Prints one line per Mach-O and writes "<name> <count>" totals to $2.
+# Sets `unreadable` to the number of stripped Mach-Os whose symbols could not be counted.
+# Called outside any `if`, so `set -e` stays in force for every step.
+unreadable=0
 measure() {
 	local label="$1" totals="$2" root="$3"; shift 3
-	local index="$work/$label.dsyms"
+	local index="$work/$label.dsyms" machos="$work/$label.machos"
 	index_dsyms "$index" "$@"
-
-	local machos="$work/$label.machos"
-	list_machos "$root" > "$machos"
+	list_machos "$root" "$machos"
 	local count
 	count="$(tr -cd '\0' < "$machos" | wc -c | tr -d ' ')"
-	(( count > 0 )) || fail_usage "$label: no Mach-O file found under $root"
+	(( count > 0 )) || die "$label: no Mach-O file found under $root"
 
-	local total_symbols=0 total_imports=0 total_modules=0 unreadable=0
+	local total_symbols=0 total_imports=0 total_modules=0 i
 	local total_strings=()
-	local i
 	for i in "${!strings_to_find[@]}"; do total_strings[i]=0; done
+	unreadable=0
 
 	echo "$label: $root ($count Mach-O files)"
+	local macho name dsym note symbols imports modules non_external n line
 	while IFS= read -r -d '' macho; do
-		local symbol_source dsym symbols imports modules note=""
-		dsym="$(matching_dsym "$macho" "$index")"
-		if [[ -n "$dsym" ]]; then
-			symbol_source="$dsym"
+		note=""
+		covering_dsyms "$macho" "$index" "$work/dsyms"
+		: > "$work/symbols"
+		if [[ -s "$work/dsyms" ]]; then
 			note=" (symbols from dSYM)"
+			while IFS= read -r dsym; do
+				run_to "$work/part" xcrun nm -U -j "$dsym"
+				cat "$work/part" >> "$work/symbols"
+			done < "$work/dsyms"
 		else
-			symbol_source="$macho"
-			local non_external swift_sections
-			non_external="$(xcrun nm -m "$macho" 2>/dev/null | count_matches 'non-external')"
-			swift_sections="$(xcrun otool -l "$macho" | count_matches 'sectname __swift5_')"
-			if (( non_external == 0 && swift_sections > 0 )); then
-				note=" (STRIPPED, no dSYM: symbols cannot be counted)"
-				unreadable=$(( unreadable + 1 ))
+			run_to "$work/symbols" xcrun nm -U -j "$macho"
+			run_to "$work/all-symbols" xcrun nm -m "$macho"
+			non_external="$(count_in -E 'non-external' "$work/all-symbols")"
+			if (( non_external == 0 )); then
+				if is_allowed_without_dsym "$macho"; then
+					note=" (stripped, no dSYM, allowed: symbols not counted)"
+				else
+					note=" (STRIPPED, no dSYM: symbols cannot be counted)"
+					unreadable=$(( unreadable + 1 ))
+				fi
 			fi
 		fi
-		symbols="$(xcrun nm -U -j "$symbol_source" 2>/dev/null | paste - <(xcrun nm -U -j "$symbol_source" 2>/dev/null | xcrun swift-demangle) | count_matches "$symbol_pattern")"
-		imports="$(xcrun nm -u -j "$macho" 2>/dev/null | count_matches "$import_pattern")"
-		local text="$work/strings"
-		xcrun strings -a "$macho" > "$text"
-		modules="$(count_matches "$kit_modules" < "$text")"
+		run_to "$work/demangled" xcrun swift-demangle < "$work/symbols"
+		paste "$work/symbols" "$work/demangled" > "$work/paired"
+		symbols="$(count_in -E "$kit_pattern" "$work/paired")"
+		run_to "$work/imports" xcrun nm -u -j "$macho"
+		imports="$(count_in -E "$import_pattern" "$work/imports")"
+		run_to "$work/strings" xcrun strings -a "$macho"
+		modules="$(count_in -E "$kit_pattern" "$work/strings")"
 
-		local name="${macho#"$root"/}"
+		name="${macho#"$root"/}"
 		[[ "$macho" != "$root" ]] || name="$(basename "$macho")"
-		local line="  $name: symbols $symbols, imports $imports, modules $modules"
+		line="  $name: symbols $symbols, imports $imports, modules $modules"
 		for i in "${!strings_to_find[@]}"; do
-			local n
-			n="$(grep -cF -- "${strings_to_find[i]}" "$text" || true)"
+			n="$(count_in -F "${strings_to_find[i]}" "$work/strings")"
 			line+=", \"${strings_to_find[i]}\" $n"
 			total_strings[i]=$(( total_strings[i] + n ))
 		done
@@ -190,30 +242,30 @@ measure() {
 		done
 	} > "$totals"
 	sed 's/^/  total /' "$totals"
-	(( unreadable == 0 )) || return 3
 }
 
 status=0
 
-release_root="$(scan_root "$product")"
 release_dsyms=()
 while IFS= read -r dir; do release_dsyms+=("$dir"); done < <(default_dsym_dirs "$product")
-(( ${#dsym_dirs[@]} == 0 )) || release_dsyms+=("${dsym_dirs[@]}")
-if ! measure release "$work/release.totals" "$release_root" "${release_dsyms[@]}"; then
-	echo "FAIL: a stripped Swift Mach-O has no matching dSYM. Pass --dsym-dir, or check the .xcarchive." >&2
+release_dsyms+=("${dsym_dirs[@]+"${dsym_dirs[@]}"}")
+release_root="$(scan_root "$product")"
+measure release "$work/release.totals" "$release_root" "${release_dsyms[@]}"
+if (( unreadable > 0 )); then
+	echo "FAIL: $unreadable stripped Mach-O file(s) have no dSYM for every architecture. Check the .xcarchive, pass --dsym-dir, or name a third-party binary with --allow-no-dsym." >&2
 	status=1
 fi
-# The totals file names each counter "<name> <count>"; a string's name may contain spaces.
-if awk '{ n = $NF } n != 0 { found = 1 } END { exit found ? 0 : 1 }' "$work/release.totals"; then
+# Each totals line is "<name> <count>"; a string's name may contain spaces, the count is last.
+if awk '$NF != 0 { found = 1 } END { exit found ? 0 : 1 }' "$work/release.totals"; then
 	echo "FAIL: the product carries HeadlessKit (every count must be 0)." >&2
 	status=1
 fi
 
 if [[ -n "$control" ]]; then
-	control_root="$(scan_root "$control")"
 	control_dsyms=()
 	while IFS= read -r dir; do control_dsyms+=("$dir"); done < <(default_dsym_dirs "$control")
-	measure control "$work/control.totals" "$control_root" "${control_dsyms[@]}" || true
+	control_root="$(scan_root "$control")"
+	measure control "$work/control.totals" "$control_root" "${control_dsyms[@]}"
 	if awk '$NF == 0 { found = 1 } END { exit found ? 0 : 1 }' "$work/control.totals"; then
 		echo "FAIL: the control saw 0 in at least one count, so this check cannot see the kit there." >&2
 		status=1

@@ -45,8 +45,17 @@ func serveHeadless() async throws {
 	}
 }
 
+/// Checks a scenario without running it, so the example uses all three products.
+func checkScenario(at path: String) throws {
+	let scenario = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+	print(scenario.name)
+}
+
 if CommandLine.arguments.contains("--headless") {
 	try await serveHeadless()
+}
+if let index = CommandLine.arguments.firstIndex(of: "--scenario"), index + 1 < CommandLine.arguments.count {
+	try checkScenario(at: CommandLine.arguments[index + 1])
 }
 
 #endif
