@@ -37,7 +37,7 @@ final class HeadlessCommandTypingTests: XCTestCase {
 			["title": "2024", "count": 3, "loud": true, "weight": 0.5],
 			"title=2024 stays a string: it is declared one, whatever it looks like"
 		)
-		XCTAssertEqual(driver.sent.map(\.name), ["actions", "perform"])
+		XCTAssertEqual(driver.sent.map(\.name), ["state", "perform"])
 	}
 
 	func testWaitConvertsItsArgumentsAndKeepsTheTimeout() async throws {

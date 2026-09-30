@@ -25,7 +25,7 @@ import Network
 public final class HeadlessServer {
 
 	/// How long a connection may stay open without a valid hello, by default.
-	public nonisolated static let defaultHandshakeTimeout: Duration = .seconds(10)
+	@usableFromInline package nonisolated static let defaultHandshakeTimeout: Duration = .seconds(10)
 
 	public let session: HeadlessSession
 	public let token: String
@@ -57,7 +57,7 @@ public final class HeadlessServer {
 	}
 
 	/// 256 random bits as hex, from the system's cryptographically secure generator.
-	public nonisolated static func makeToken() -> String {
+	@usableFromInline package nonisolated static func makeToken() -> String {
 		var generator = SystemRandomNumberGenerator()
 		return (0..<4).map { _ in
 			let word: UInt64 = generator.next()

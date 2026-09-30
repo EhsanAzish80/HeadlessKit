@@ -26,6 +26,11 @@ public struct Route: RawRepresentable, Hashable, Codable, Sendable, ExpressibleB
 		self.rawValue = value
 	}
 
+	/// The route an adopter's own route type names, such as a `String`-backed enum's case.
+	public init(_ route: some RawRepresentable<String>) {
+		self.rawValue = route.rawValue
+	}
+
 	public var description: String { rawValue }
 }
 
@@ -102,6 +107,18 @@ public struct HeadlessAction: Sendable {
 		self.spec = ActionSpec(name: name, summary: summary, parameters: parameters, navigatesTo: navigatesTo)
 		self.handler = handler
 	}
+
+	/// An action that leads to a route of the adopter's own route type, such as a `String`-backed enum.
+	public init(
+		_ name: String,
+		summary: String,
+		parameters: [ParameterSpec] = [],
+		navigatesTo route: some RawRepresentable<String>,
+		handler: @escaping Handler
+	) {
+		self.spec = ActionSpec(name: name, summary: summary, parameters: parameters, navigatesTo: Route(route))
+		self.handler = handler
+	}
 }
 
 /// What a client sees of a wait condition.
@@ -151,6 +168,12 @@ extension HeadlessScreen {
 }
 
 /// The adopter's app, as the session drives it.
+///
+/// A property is a declaration that holds for a whole connection: `metadata` is read only at the
+/// handshake, and `navigationMap` is sent in the handshake — a client keeps its routes — and
+/// consulted again by commands, so it must not change while a client is connected. A function is
+/// read afresh each time it is needed: `currentScreen()` and `context()` for every response,
+/// `waitConditions()` for every `wait` and `help`.
 @MainActor
 public protocol HeadlessApplication: AnyObject {
 	/// Facts about this process, sent once in the handshake — build, environment, launch options.

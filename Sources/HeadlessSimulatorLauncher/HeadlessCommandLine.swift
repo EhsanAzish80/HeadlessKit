@@ -26,7 +26,8 @@ enum HeadlessCommandLine {
 		switch verb {
 		case "help", "state", "actions":
 			guard rest.isEmpty else { throw Invalid(description: "'\(verb)' takes no arguments") }
-			return verb == "help" ? .help : verb == "state" ? .state : .actions
+			// `actions` is `state`: every response lists the current actions.
+			return verb == "help" ? .help : .state
 		case "map":
 			// `exec` passes everything after the command through verbatim, so `exec map --format dot`
 			// arrives here with the option as a word.
@@ -59,7 +60,7 @@ enum HeadlessCommandLine {
 	/// `command` with its `name=value` text converted to the types the app declares.
 	///
 	/// The protocol takes native JSON types only, so the command line asks first: `perform` reads the
-	/// current screen's `actions`, `wait` reads `help`'s conditions (the built-in `route` included).
+	/// current screen's actions (from `state`), `wait` reads `help`'s conditions (the built-in `route` included).
 	/// Text becomes the declared kind and is never guessed from its look: `title=2024` stays a string
 	/// for a string parameter. A command without arguments needs no conversion and costs no extra
 	/// request. An action or parameter the app does not declare is left as text, so the app's own
@@ -67,7 +68,7 @@ enum HeadlessCommandLine {
 	static func typed(_ command: Command, via driver: any HeadlessDriving) async throws -> Command {
 		switch command {
 		case .perform(let action, let arguments) where arguments.isEmpty == false:
-			let offered = try await driver.send(.actions).actions
+			let offered = try await driver.send(.state).actions
 			guard let spec = offered.first(where: { $0.name == action }) else { return command }
 			return .perform(action: action, arguments: try typed(arguments, against: spec.parameters, subject: "'\(action)'"))
 		case .wait(let condition, let arguments, let timeout) where arguments.isEmpty == false:
@@ -78,7 +79,7 @@ enum HeadlessCommandLine {
 				arguments: try typed(arguments, against: spec.parameters, subject: "condition '\(condition)'"),
 				timeout: timeout
 			)
-		case .help, .state, .actions, .map, .perform, .goto, .wait:
+		case .help, .state, .map, .perform, .goto, .wait:
 			return command
 		}
 	}

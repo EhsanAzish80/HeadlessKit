@@ -12,6 +12,7 @@ final class HeadlessCommandLineTests: XCTestCase {
 
 	func testCommands() throws {
 		XCTAssertEqual(try HeadlessCommandLine.parse(["state"]), .state)
+		XCTAssertEqual(try HeadlessCommandLine.parse(["actions"]), .state, "every response lists the actions")
 		XCTAssertEqual(try HeadlessCommandLine.parse(["help"]), .help)
 		XCTAssertEqual(try HeadlessCommandLine.parse(["goto", "drawer"]), .goto("drawer"))
 		XCTAssertEqual(try HeadlessCommandLine.parse(["perform", "enable", "id=abc"]), .perform(action: "enable", arguments: ["id": "abc"]))

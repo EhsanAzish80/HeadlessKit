@@ -52,7 +52,7 @@ public actor HeadlessClient: HeadlessDriving {
 	}
 
 	/// How long `close()` waits for the server to finish the connection before dropping it.
-	public nonisolated static let closeGracePeriod: Duration = .seconds(1)
+	nonisolated static let closeGracePeriod: Duration = .seconds(1)
 
 	/// Ends the connection; the next call reconnects.
 	///

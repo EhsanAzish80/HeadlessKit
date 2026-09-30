@@ -59,7 +59,7 @@ final class JSONValueAndWireTests: XCTestCase {
 		let requests = [
 			Request(id: "1", command: .help),
 			Request(id: "2", command: .state),
-			Request(id: "3", command: .actions),
+			Request(id: "3", command: .map),
 			Request(id: "4", command: .perform(action: "enable", arguments: ["id": "x"])),
 			Request(id: "5", command: .goto("drawer")),
 			Request(id: "6", command: .wait(condition: "loaded", arguments: ["id": "x"], timeout: 2.5))
@@ -72,6 +72,11 @@ final class JSONValueAndWireTests: XCTestCase {
 			#"{"action":"enable","arguments":{"id":"x"},"command":"perform","id":"4"}"#
 		)
 		XCTAssertEqual(try encode(requests[4]), #"{"command":"goto","id":"5","route":"drawer"}"#)
+	}
+
+	func testTheActionsWordReadsAsState() throws {
+		XCTAssertEqual(try decode(Request.self, #"{"id":"1","command":"actions"}"#), Request(id: "1", command: .state))
+		XCTAssertEqual(Command.state.name, "state")
 	}
 
 	func testAnUnknownCommandIsReportedAsSuch() {

@@ -22,6 +22,11 @@ public struct TransitionDeclaration: Codable, Hashable, Sendable {
 		self.to = to
 		self.condition = condition
 	}
+
+	/// An edge to a route of the adopter's own route type, such as a `String`-backed enum.
+	public init(action: String?, to route: some RawRepresentable<String>, condition: String) {
+		self.init(action: action, to: Route(route), condition: condition)
+	}
 }
 
 /// A route of the app and the transitions that can leave it.
@@ -34,6 +39,11 @@ public struct RouteDeclaration: Codable, Hashable, Sendable {
 		self.route = route
 		self.summary = summary
 		self.transitions = transitions
+	}
+
+	/// A route of the adopter's own route type, such as a `String`-backed enum.
+	public init(route: some RawRepresentable<String>, summary: String, transitions: [TransitionDeclaration] = []) {
+		self.init(route: Route(route), summary: summary, transitions: transitions)
 	}
 }
 
@@ -88,12 +98,12 @@ public struct NavigationMap: Codable, Hashable, Sendable {
 	}
 
 	/// The declared route closest to `text`, for a "did you mean" hint; `nil` for an empty map.
-	public func closest(to text: String) -> Route? {
+	package func closest(to text: String) -> Route? {
 		Self.closest(to: text, among: routeNames)
 	}
 
 	/// Why `route` is rejected, in the wording every reporter of an unknown route uses.
-	public func unknownRouteMessage(_ route: String) -> String {
+	package func unknownRouteMessage(_ route: String) -> String {
 		Self.unknownRouteMessage(route, known: routeNames)
 	}
 
@@ -101,7 +111,7 @@ public struct NavigationMap: Codable, Hashable, Sendable {
 
 	/// The route in `known` closest to `text` by edit distance, ignoring case; ties go to the earlier
 	/// one. `nil` when `known` is empty.
-	public static func closest(to text: String, among known: [Route]) -> Route? {
+	package static func closest(to text: String, among known: [Route]) -> Route? {
 		let target = Array(text.lowercased())
 		var best: (route: Route, distance: Int)?
 		for route in known {
@@ -113,13 +123,13 @@ public struct NavigationMap: Codable, Hashable, Sendable {
 	}
 
 	/// `unknown route 'hme'; did you mean 'home'? (known: launching, home, …)`
-	public static func unknownRouteMessage(_ route: String, known: [Route]) -> String {
+	package static func unknownRouteMessage(_ route: String, known: [Route]) -> String {
 		"unknown route '\(route)'; \(suggestion(for: route, known: known))"
 	}
 
 	/// `did you mean 'home'? (known: launching, home, …)` — the part of every unknown-route message
 	/// that helps fix it.
-	public static func suggestion(for route: String, known: [Route]) -> String {
+	package static func suggestion(for route: String, known: [Route]) -> String {
 		let list = "(known: \(known.map(\.rawValue).joined(separator: ", ")))"
 		guard let closest = closest(to: route, among: known) else { return list }
 		return "did you mean '\(closest)'? \(list)"
