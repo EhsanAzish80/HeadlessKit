@@ -5,6 +5,9 @@
 //  AIA-0970.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 import Foundation
 import HeadlessKit
 
@@ -522,3 +525,5 @@ enum StrictKeys {
 		}
 	}
 }
+
+#endif

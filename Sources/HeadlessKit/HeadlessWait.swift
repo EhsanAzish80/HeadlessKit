@@ -5,6 +5,9 @@
 //  AIA-0970.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 import Foundation
 
 /// Waiting for a condition, for sessions and for action handlers that must return only once their
@@ -31,3 +34,5 @@ public enum HeadlessWait {
 		}
 	}
 }
+
+#endif

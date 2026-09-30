@@ -5,6 +5,9 @@
 //  AIA-0983.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 import Foundation
 import HeadlessKit
 
@@ -131,3 +134,5 @@ public enum RouteCheck {
 		[("steps", scenario.steps), ("teardown", scenario.teardown)]
 	}
 }
+
+#endif

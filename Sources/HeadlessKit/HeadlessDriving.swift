@@ -5,6 +5,9 @@
 //  AIA-0970.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 import Foundation
 
 /// Something that sends commands to one running app and returns its responses — a socket client
@@ -42,3 +45,5 @@ public final class InProcessDriver: HeadlessDriving {
 		session.serverHello.routes
 	}
 }
+
+#endif
