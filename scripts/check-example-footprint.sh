@@ -1,8 +1,8 @@
 #!/bin/bash
 # Builds Examples/FootprintApp in Debug and in Release with xcodebuild, which defines DEBUG as it
 # does for an app, and runs check-footprint.sh on the Release build with the Debug build as the
-# control. It passes only when the Release build carries nothing of the kit and the Debug build
-# shows every counter above 0.
+# control. It passes only when the Release build carries nothing of the kit, imports no
+# NWListener, and the Debug build shows every counter above 0.
 #
 #   scripts/check-example-footprint.sh [derived data directory]
 set -euo pipefail
@@ -29,4 +29,8 @@ done
 
 "$root/scripts/check-footprint.sh" "$products/Release/FootprintApp" \
 	--control "$products/Debug/FootprintApp" \
-	--string "Headless/endpoint.json"
+	--string "Headless/endpoint.json" | tee "$derived/footprint.txt"
+
+# The example links nothing but the kit, so here any NWListener import is the kit's.
+grep -m 1 '^  total imports ' "$derived/footprint.txt" | grep -q ' 0$' \
+	|| { echo "FAIL: the Release example imports NWListener; only the kit could have brought it." >&2; exit 1; }

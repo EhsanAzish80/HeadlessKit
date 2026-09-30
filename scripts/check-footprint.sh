@@ -9,14 +9,18 @@
 #   symbols  defined symbols that name a kit module (nm -U, raw and demangled), read from the
 #            file's dSYM when every architecture's UUID has one, because a Release product is
 #            usually stripped;
-#   imports  imported NWListener / nw_listener symbols (nm -u; plain nm -U hides imports);
+#   imports  imported NWListener / nw_listener symbols (nm -u; plain nm -U hides imports). Printed
+#            but not judged: another dependency may use NWListener too (ML Browser's
+#            swift-nio-transport-services does), so only an app known to link nothing else can
+#            require 0, as check-example-footprint.sh does;
 #   modules  strings naming a kit module (strings -a, the whole file), which survive stripping;
 #   each --string, for example an adopter's endpoint path. Swift keeps literals of 16 bytes or
 #            more in the binary; shorter ones become immediates and are invisible to this count.
 #
-# The product passes when every count is 0. With --control <product>, the same counts are taken
-# from a Debug build, and every one of them must be above 0: a counter that sees nothing in a
-# build that does contain the kit proves nothing about the Release build.
+# The product passes when its symbols, modules and --string counts are 0. With --control
+# <product>, the same counts are taken from a Debug build, and every one of them, imports
+# included, must be above 0: a counter that sees nothing in a build that does contain the kit
+# proves nothing about the Release build.
 #
 # Fails closed. A stripped Mach-O whose dSYMs do not cover every architecture fails, since its
 # symbols cannot be counted. Every architecture of a universal file is read and judged on its own.
@@ -276,8 +280,9 @@ if (( unreadable > 0 )); then
 	status=1
 fi
 # Each totals line is "<name> <count>"; a string's name may contain spaces, the count is last.
-if awk '$NF != 0 { found = 1 } END { exit found ? 0 : 1 }' "$work/release.totals"; then
-	echo "FAIL: the product carries HeadlessKit (every count must be 0)." >&2
+# Imports are reported, not judged (see the header).
+if awk '$1 != "imports" && $NF != 0 { found = 1 } END { exit found ? 0 : 1 }' "$work/release.totals"; then
+	echo "FAIL: the product carries HeadlessKit (symbols, modules and strings must be 0)." >&2
 	status=1
 fi
 

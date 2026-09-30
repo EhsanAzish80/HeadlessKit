@@ -50,8 +50,9 @@ type metadata, so gating the app's own calls alone would not remove the kit.
   a configuration named `Debug`; any other name (a custom `Staging`, say) gets empty modules. Only
   `Debug` and `Release` are tested.
 - **Check it.** `scripts/check-footprint.sh <Release product> --control <Debug product>` scans
-  every Mach-O for symbols naming the kit, imported `NWListener` symbols, kit module-name strings
-  and any `--string` you pass, such as your endpoint path. Run it on an `.xcarchive`, or on a build
+  every Mach-O for symbols naming the kit, kit module-name strings and any `--string` you pass,
+  such as your endpoint path, and requires 0 of each. It also prints imported `NWListener`
+  symbols without judging them, since another dependency of your app may use `NWListener` too. Run it on an `.xcarchive`, or on a build
   product beside its dSYMs: a Release product is stripped, so symbols come from the dSYM, and a
   stripped binary without one fails the check. The Debug control must show every count above 0.
   CI runs it on `Examples/FootprintApp` (`scripts/check-example-footprint.sh`) and checks the
