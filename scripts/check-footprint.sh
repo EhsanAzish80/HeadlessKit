@@ -10,8 +10,8 @@
 #            file's dSYM when every architecture's UUID has one, because a Release product is
 #            usually stripped;
 #   imports  imported NWListener / nw_listener symbols (nm -u; plain nm -U hides imports). Printed
-#            but not judged: another dependency may use NWListener too (ML Browser's
-#            swift-nio-transport-services does), so only an app known to link nothing else can
+#            but not judged: another dependency may use NWListener too (for example
+#            swift-nio-transport-services), so only an app known to link nothing else can
 #            require 0, as check-example-footprint.sh does;
 #   modules  strings naming a kit module (strings -a, the whole file), which survive stripping;
 #   strings  the kit's own endpoint path, Headless/endpoint.json (HeadlessEndpoint.defaultFile),
