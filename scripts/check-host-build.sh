@@ -22,7 +22,8 @@ objects() {
 # failure stops the script; grep's "no match" (status 1) is a count of 0.
 count_defined() {
 	local bin="$1" module="$2" pattern="$3" object total=0 n rc
-	objects "$bin" "$module" > "$scratch/objects"
+	objects "$bin" "$module" > "$scratch/objects" || { echo "error: listing $module's objects failed" >&2; exit 2; }
+	[[ -s "$scratch/objects" ]] || { echo "error: no objects for $module under $bin" >&2; exit 2; }
 	while IFS= read -r object; do
 		xcrun nm -U -j "$object" > "$scratch/symbols" || { echo "error: nm failed on $object" >&2; exit 2; }
 		xcrun swift-demangle < "$scratch/symbols" > "$scratch/demangled" || { echo "error: swift-demangle failed" >&2; exit 2; }
@@ -40,9 +41,6 @@ for variant in trait plain; do
 	echo "swift build ${args[*]}"
 	swift build "${args[@]}" > "$scratch/$variant.log" 2>&1 || { tail -n 40 "$scratch/$variant.log" >&2; exit 2; }
 	bin="$(swift build "${args[@]}" --show-bin-path)"
-	for module in "${modules[@]}"; do
-		[[ -n "$(objects "$bin" "$module")" ]] || { echo "error: no objects for $module under $bin" >&2; exit 2; }
-	done
 
 	if [[ "$variant" == trait ]]; then
 		for check in "HeadlessKitTransport HeadlessClient" "HeadlessKitTransport HeadlessServer" "HeadlessScenario ScenarioRunner"; do

@@ -10,7 +10,7 @@
 #            file's dSYM when every architecture's UUID has one, because a Release product is
 #            usually stripped;
 #   imports  imported NWListener / nw_listener symbols (nm -u; plain nm -U hides imports);
-#   modules  strings naming a kit module (strings -a), which survive stripping;
+#   modules  strings naming a kit module (strings -a, the whole file), which survive stripping;
 #   each --string, for example an adopter's endpoint path. Swift keeps literals of 16 bytes or
 #            more in the binary; shorter ones become immediates and are invisible to this count.
 #
@@ -19,7 +19,8 @@
 # build that does contain the kit proves nothing about the Release build.
 #
 # Fails closed. A stripped Mach-O whose dSYMs do not cover every architecture fails, since its
-# symbols cannot be counted: run the check on an .xcarchive, or on a build product beside its
+# symbols cannot be counted. Every architecture of a universal file is read and judged on its own.
+# Run the check on an .xcarchive, or on a build product beside its
 # dSYMs. A prebuilt third-party binary that ships without a dSYM can be named with
 # --allow-no-dsym; its imports and strings are still counted, and the output marks it. Any tool
 # failure stops the check.
@@ -61,7 +62,7 @@ while (( $# > 0 )); do
 done
 [[ -n "$product" ]] || usage
 
-for tool in nm strings otool dwarfdump swift-demangle; do
+for tool in nm strings lipo dwarfdump swift-demangle; do
 	xcrun --find "$tool" >/dev/null 2>&1 || die "xcrun cannot find $tool; install Xcode or its command-line tools."
 done
 
@@ -187,22 +188,38 @@ measure() {
 	unreadable=0
 
 	echo "$label: $root ($count Mach-O files)"
-	local macho name dsym note symbols imports modules non_external n line
+	local macho name dsym arch stripped macho_archs dsym_archs note symbols imports modules non_external n line
 	while IFS= read -r -d '' macho; do
 		note=""
+		# nm reads only the host architecture of a universal file unless told otherwise, so every
+		# read below names each architecture in turn.
+		run_to "$work/macho-archs" xcrun lipo -archs "$macho"
+		read -r -a macho_archs < "$work/macho-archs"
+		(( ${#macho_archs[@]} > 0 )) || die "lipo found no architecture in $macho"
 		covering_dsyms "$macho" "$index" "$work/dsyms"
 		: > "$work/symbols"
+		: > "$work/imports"
 		if [[ -s "$work/dsyms" ]]; then
 			note=" (symbols from dSYM)"
 			while IFS= read -r dsym; do
-				run_to "$work/part" xcrun nm -U -j "$dsym"
-				cat "$work/part" >> "$work/symbols"
+				run_to "$work/dsym-archs" xcrun lipo -archs "$dsym"
+				read -r -a dsym_archs < "$work/dsym-archs"
+				for arch in "${dsym_archs[@]}"; do
+					run_to "$work/part" xcrun nm -U -j -arch "$arch" "$dsym"
+					cat "$work/part" >> "$work/symbols"
+				done
 			done < "$work/dsyms"
 		else
-			run_to "$work/symbols" xcrun nm -U -j "$macho"
-			run_to "$work/all-symbols" xcrun nm -m "$macho"
-			non_external="$(count_in -E 'non-external' "$work/all-symbols")"
-			if (( non_external == 0 )); then
+			stripped=0
+			for arch in "${macho_archs[@]}"; do
+				run_to "$work/part" xcrun nm -U -j -arch "$arch" "$macho"
+				cat "$work/part" >> "$work/symbols"
+				# A stripped slice keeps no local symbols; one unstripped slice must not vouch for another.
+				run_to "$work/all-symbols" xcrun nm -m -arch "$arch" "$macho"
+				non_external="$(count_in -E 'non-external' "$work/all-symbols")"
+				(( non_external > 0 )) || stripped=1
+			done
+			if (( stripped == 1 )); then
 				if is_allowed_without_dsym "$macho"; then
 					note=" (stripped, no dSYM, allowed: symbols not counted)"
 				else
@@ -211,10 +228,13 @@ measure() {
 				fi
 			fi
 		fi
+		for arch in "${macho_archs[@]}"; do
+			run_to "$work/part" xcrun nm -u -j -arch "$arch" "$macho"
+			cat "$work/part" >> "$work/imports"
+		done
 		run_to "$work/demangled" xcrun swift-demangle < "$work/symbols"
 		paste "$work/symbols" "$work/demangled" > "$work/paired"
 		symbols="$(count_in -E "$kit_pattern" "$work/paired")"
-		run_to "$work/imports" xcrun nm -u -j "$macho"
 		imports="$(count_in -E "$import_pattern" "$work/imports")"
 		run_to "$work/strings" xcrun strings -a "$macho"
 		modules="$(count_in -E "$kit_pattern" "$work/strings")"
