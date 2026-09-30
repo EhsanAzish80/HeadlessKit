@@ -59,8 +59,7 @@ struct CounterScreen: HeadlessScreen {
 WindowGroup {
     #if DEBUG
     CounterView(counter: counter)
-        // Its own file: an unsandboxed Mac app shares Application Support with every other.
-        .headless(endpointFile: .applicationSupportDirectory.appending(path: "CounterApp/endpoint.json")) { counter }
+        .headless { counter }
     #else
     CounterView(counter: counter)
     #endif
@@ -74,7 +73,7 @@ WindowGroup {
   `HeadlessServer`. It publishes `{host, port, token}` to `HeadlessEndpoint.defaultFile`
   (`Headless/endpoint.json` in Application Support), where the launching tool reads it. An
   unsandboxed Mac app shares that directory with every other app, so it passes its own
-  `endpointFile:`, as CounterApp does.
+  `endpointFile:`.
 - The server belongs to the process: it starts once, the first time the view appears, and runs
   until the process ends. A second window shows the same status. `application` runs once; throw
   `HeadlessRefusal` from it to refuse serving (say, against a production backend). `onStatus`
