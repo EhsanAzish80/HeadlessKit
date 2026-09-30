@@ -248,7 +248,7 @@ version 2 server may still serve a version 1 client at version 1. See [CHANGELOG
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 203 tests, none skipped
+scripts/test.sh                     # swift test, at least 206 tests, none skipped
 scripts/check-example-footprint.sh  # builds the iOS example in Debug and Release; checks the Release footprint
 scripts/check-host-build.sh         # -c release with and without the HeadlessHost trait, headless included
 ```

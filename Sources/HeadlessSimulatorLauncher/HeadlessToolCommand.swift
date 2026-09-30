@@ -26,6 +26,7 @@ enum HeadlessToolCommand: Equatable {
 	case test(noBuild: Bool, lint: Bool, appMoves: AppMoves, files: [String])
 
 	static func parse(_ arguments: [String], upOptions: [HeadlessUpOption]) throws -> HeadlessToolCommand {
+		try checkNames(of: upOptions)
 		guard let verb = arguments.first else { return .help }
 		let rest = Array(arguments.dropFirst())
 		switch verb {
@@ -115,6 +116,28 @@ enum HeadlessToolCommand: Equatable {
 	}
 
 	// MARK: - Scanning
+
+	/// The names `up` and help already use. A project option with one of them would take the same
+	/// value as the built-in, or never be reached.
+	static let reservedOptionNames: Set<String> = ["state", "app-moves", "help", "h"]
+
+	/// Refuses project options a command line could not tell apart: reserved, repeated, or not a
+	/// plain `--lowercase-name`.
+	static func checkNames(of upOptions: [HeadlessUpOption]) throws {
+		var seen: Set<String> = []
+		let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789-")
+		for option in upOptions {
+			guard option.name.isEmpty == false, option.name.first != "-", option.name.allSatisfy(allowed.contains) else {
+				throw HeadlessUsageError("the project's up option '\(option.name)' must be lowercase letters, digits and '-', without leading dashes")
+			}
+			guard reservedOptionNames.contains(option.name) == false else {
+				throw HeadlessUsageError("the project's up option --\(option.name) is one of the tool's own")
+			}
+			guard seen.insert(option.name).inserted else {
+				throw HeadlessUsageError("the project declares the up option --\(option.name) twice")
+			}
+		}
+	}
 
 	private struct OptionSpec {
 		let name: String

@@ -89,6 +89,18 @@ struct HeadlessSimulator: Sendable {
 		return prefix + installation
 	}
 
+	/// The launch arguments the tool sets itself: headless mode and the run's `--app-moves`. The app
+	/// reads the last occurrence of each, so one among a project's arguments would silently override
+	/// the run's rule, and a map audit would pass for the wrong reason.
+	static let reservedArguments = Set(HeadlessLaunch(isRequested: true, appMoves: .off).arguments.filter { $0.hasPrefix("-") })
+
+	static func refuseReservedArguments(_ arguments: [String]) throws {
+		let reserved = arguments.filter(reservedArguments.contains)
+		guard reserved.isEmpty else {
+			throw HeadlessUsageError("launch arguments must not include \(Set(reserved).sorted().joined(separator: ", ")): the tool sets headless mode itself, and the transition rule with --app-moves")
+		}
+	}
+
 	static func isToolDevice(named name: String, prefix: String) -> Bool {
 		name.hasPrefix(prefix) && name.count > prefix.count
 	}
@@ -101,6 +113,7 @@ struct HeadlessSimulator: Sendable {
 		}
 		let bundleIdentifier = try project.bundleIdentifier
 		let preparation = try project.prepareLaunch(options)
+		try Self.refuseReservedArguments(preparation.arguments)
 		let udid = try ensureDevice()
 		if fresh {
 			_ = try? simctl(["shutdown", udid]) // Already shut down is fine.
@@ -166,11 +179,11 @@ struct HeadlessSimulator: Sendable {
 
 	func readEndpoint() throws -> HeadlessEndpoint {
 		guard let udid = try existingDevice() else {
-			throw Failure(description: "\(deviceName) does not exist; run `\(project.invocation) up` first")
+			throw HeadlessUsageError("\(deviceName) does not exist; run `\(project.invocation) up` first")
 		}
 		let file = try endpointFile(udid: udid, bundleIdentifier: try project.bundleIdentifier)
 		guard FileManager.default.fileExists(atPath: file.path) else {
-			throw Failure(description: "the app on \(deviceName) is not running")
+			throw HeadlessUsageError("the app on \(deviceName) is not running")
 		}
 		return try HeadlessEndpoint.read(from: file)
 	}

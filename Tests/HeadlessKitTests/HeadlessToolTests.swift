@@ -461,6 +461,22 @@ final class HeadlessSimulatorTests: XCTestCase {
 		XCTAssertFalse(processes.calls.contains { $0.contains("OTHER") }, "another device is never touched")
 	}
 
+	func testUpRefusesArgumentsThatWouldOverrideTheRunsRuleBeforeTouchingADevice() async throws {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		var project = ToolTestProject(app: app)
+		project.upOptions = [HeadlessUpOption("arg", help: "An argument.", repeatable: true) { launch, value in
+			launch["arguments"] = .array((launch["arguments"]?.arrayValue ?? []) + [.string(value)])
+		}]
+		do {
+			try await HeadlessTool.run(["up", "--app-moves", "off", "--arg=-headlessAppMoves", "--arg=oneHop"], project: project, environment: environment(processes))
+			XCTFail("the launch went ahead")
+		} catch {
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 64)
+		}
+		XCTAssertEqual(processes.simctl, [], "refused before any simctl call")
+	}
+
 	func testARefusedHandshakeTerminatesTheAppOnFirstLaunchAndOnRelaunch() async throws {
 		let (processes, app) = try await launchingProcesses()
 		try makeApp(app)
@@ -607,3 +623,32 @@ private actor Destination {
 }
 
 #endif
+
+// MARK: - What a project may not declare
+
+final class HeadlessProjectLimitsTests: XCTestCase {
+
+	/// A project's own arguments cannot override the run's headless mode or `--app-moves`: the app
+	/// reads the last occurrence, so `test --app-moves off` would otherwise audit nothing.
+	func testLaunchArgumentsMayNotSetWhatTheToolSets() throws {
+		XCTAssertEqual(HeadlessSimulator.reservedArguments, ["-interface", "-headlessAppMoves"])
+		XCTAssertNoThrow(try HeadlessSimulator.refuseReservedArguments(["-mode", "fast"]))
+		for arguments in [["-headlessAppMoves", "oneHop"], ["-x", "1", "-interface", "ui"]] {
+			XCTAssertThrowsError(try HeadlessSimulator.refuseReservedArguments(arguments), "\(arguments)") { error in
+				XCTAssertEqual(HeadlessTool.exitCode(for: error), 64)
+			}
+		}
+	}
+
+	func testUpOptionsMayNotShadowTheToolsOwnOrEachOther() {
+		func option(_ name: String) -> HeadlessUpOption {
+			HeadlessUpOption(name, help: "") { _, _ in }
+		}
+		XCTAssertNoThrow(try HeadlessToolCommand.parse(["up"], upOptions: [option("flag"), option("free-access-2")]))
+		for options in [[option("state")], [option("app-moves")], [option("help")], [option("flag"), option("flag")], [option("--flag")], [option("Flag")], [option("")]] {
+			XCTAssertThrowsError(try HeadlessToolCommand.parse(["up"], upOptions: options), "\(options.map(\.name))") { error in
+				XCTAssertTrue(error is HeadlessUsageError)
+			}
+		}
+	}
+}
