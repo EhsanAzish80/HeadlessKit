@@ -14,10 +14,12 @@
 #            swift-nio-transport-services does), so only an app known to link nothing else can
 #            require 0, as check-example-footprint.sh does;
 #   modules  strings naming a kit module (strings -a, the whole file), which survive stripping;
-#   each --string, for example an adopter's endpoint path. Swift keeps literals of 16 bytes or
-#            more in the binary; shorter ones become immediates and are invisible to this count.
+#   strings  the kit's own endpoint path, Headless/endpoint.json (HeadlessEndpoint.defaultFile),
+#            and each --string, for example an adopter's own endpoint path. Swift keeps literals
+#            of 16 bytes or more in the binary; shorter ones become immediates and are invisible
+#            to this count.
 #
-# The product passes when its symbols, modules and --string counts are 0. With --control
+# The product passes when its symbols, modules and string counts are 0. With --control
 # <product>, the same counts are taken from a Debug build, and every one of them, imports
 # included, must be above 0: a counter that sees nothing in a build that does contain the kit
 # proves nothing about the Release build.
@@ -35,7 +37,11 @@ set -euo pipefail
 # Kit module names, mangled (`$s11HeadlessKit…`, `11HeadlessKit5RouteV` in reflection strings) or
 # demangled (`HeadlessKit.Route`, `module descriptor HeadlessKit`), matched as whole words so
 # `MyHeadlessKitty` does not count.
-readonly kit_pattern='(11HeadlessKit|20HeadlessKitTransport|16HeadlessScenario)|(^|[^A-Za-z0-9_])(HeadlessKit|HeadlessKitTransport|HeadlessScenario)([^A-Za-z0-9_]|$)'
+readonly kit_pattern='(11HeadlessKit|20HeadlessKitTransport|16HeadlessScenario|13HeadlessKitUI)|(^|[^A-Za-z0-9_])(HeadlessKit|HeadlessKitTransport|HeadlessScenario|HeadlessKitUI)([^A-Za-z0-9_]|$)'
+# The endpoint path the kit declares (HeadlessEndpoint in Sources/HeadlessKitTransport), always
+# counted. Keep the two in step: SourceGateTests has no reach here, so a rename there makes the
+# control's count 0 and the check fails closed.
+readonly kit_endpoint_string='Headless/endpoint.json'
 readonly import_pattern='NWListener|nw_listener'
 
 usage() {
@@ -50,13 +56,17 @@ die() {
 
 product=""
 control=""
-strings_to_find=()
+strings_to_find=("$kit_endpoint_string")
 dsym_dirs=()
 allowed_without_dsym=()
 while (( $# > 0 )); do
 	case "$1" in
 		--control) [[ $# -ge 2 ]] || usage; control="$2"; shift 2 ;;
-		--string) [[ $# -ge 2 && -n "$2" ]] || usage; strings_to_find+=("$2"); shift 2 ;;
+		--string)
+			[[ $# -ge 2 && -n "$2" ]] || usage
+			# The kit's own path is already counted; passing it again changes nothing.
+			[[ "$2" == "$kit_endpoint_string" ]] || strings_to_find+=("$2")
+			shift 2 ;;
 		--dsym-dir) [[ $# -ge 2 ]] || usage; dsym_dirs+=("$2"); shift 2 ;;
 		--allow-no-dsym) [[ $# -ge 2 && -n "$2" ]] || usage; allowed_without_dsym+=("$2"); shift 2 ;;
 		-h|--help) usage ;;
