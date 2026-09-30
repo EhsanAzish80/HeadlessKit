@@ -1,0 +1,16 @@
+{
+	"schemaVersion": 1,
+	"name": "counter",
+	"installations": { "a": {} },
+	"steps": [
+		{ "on": "a", "expect": [ { "route": "counter" }, { "equals": { "pointer": "/state/count", "value": 0 } } ] },
+		{ "on": "a", "perform": { "action": "increment" } },
+		{ "on": "a", "perform": { "action": "increment" },
+			"expect": [ { "equals": { "pointer": "/state/count", "value": 2 } } ] },
+		{ "name": "the count lives in memory", "on": "a", "relaunch": true,
+			"expect": [ { "route": "counter" }, { "equals": { "pointer": "/state/count", "value": 0 } } ] },
+		{ "on": "a", "perform": { "action": "increment" } },
+		{ "on": "a", "perform": { "action": "reset" },
+			"expect": [ { "equals": { "pointer": "/state/count", "value": 0 } } ] }
+	]
+}

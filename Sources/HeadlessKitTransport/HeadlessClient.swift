@@ -2,8 +2,6 @@
 //  HeadlessClient.swift
 //  HeadlessKitTransport
 //
-//  AIA-0970.
-//
 
 // Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
 #if DEBUG || HeadlessHost
@@ -54,11 +52,11 @@ public actor HeadlessClient: HeadlessDriving {
 	}
 
 	/// How long `close()` waits for the server to finish the connection before dropping it.
-	public nonisolated static let closeGracePeriod: Duration = .seconds(1)
+	nonisolated static let closeGracePeriod: Duration = .seconds(1)
 
 	/// Ends the connection; the next call reconnects.
 	///
-	/// Graceful (AIA-0992): it stops sending, then waits — at most ``closeGracePeriod`` — for the
+	/// Graceful: it stops sending, then waits — at most ``closeGracePeriod`` — for the
 	/// server to close its side, which it does once it has answered everything already sent. By then
 	/// the server has given up this client's controller slot, so a client that connects right after
 	/// this returns (`up`, then `exec`) is not refused as `busy`. A server still busy with an
