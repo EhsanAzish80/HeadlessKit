@@ -1,0 +1,176 @@
+//
+//  HeadlessProject.swift
+//  HeadlessSimulatorLauncher
+//
+
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+#if os(macOS)
+
+import Foundation
+import HeadlessKit
+
+/// What the host tooling needs to know about one app. Every requirement except `app` has a default.
+public protocol HeadlessProject: Sendable {
+	/// The Debug build to install: an iOS Simulator `.app` bundle.
+	var app: URL { get }
+	/// Default: `CFBundleIdentifier` from `app`'s Info.plist (throws a clear error when unreadable).
+	var bundleIdentifier: String { get throws }
+	/// Default "headless-". Every device the tool touches is named prefix + installation.
+	var devicePrefix: String { get }
+	/// How users run the tool, for hints such as "run `<invocation> up` first". Default "headless".
+	var invocation: String { get }
+	/// Default: `HeadlessScenarios` in the working directory. `test` with no files runs its *.json,
+	/// sorted by name.
+	var scenariosDirectory: URL { get }
+	/// The checked-in navigation map for the static route check. Default nil: `test` skips the
+	/// pre-check (the runner still checks routes after each launch) and `test --lint` fails with a
+	/// usage error saying no map is configured.
+	var navigationMap: URL? { get }
+	/// Extra `up` options, each filling the same JSON launch block a scenario's `launch` holds.
+	/// Default [].
+	var upOptions: [HeadlessUpOption] { get }
+	/// Runs before any command. Default: nothing.
+	func validateWorkingDirectory() throws
+	/// `headless build`, and `test` without `--no-build`. `destination` resolves (creating if needed)
+	/// installation "a"'s simulator and returns its UDID; call it only after your own preflight.
+	/// Default: throws `HeadlessUsageError` saying no build is configured.
+	func build(destination: () async throws -> String) async throws
+	/// Before every install. Default: nothing.
+	func willInstall() throws
+	/// A launch block (a scenario's `launch`, or what `up` options built) → the app's arguments and
+	/// staging. Default: accepts only `{}` or `{"arguments": [String]}`; any other key throws
+	/// (strict, like scenarios).
+	func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation
+	/// Checks the app's handshake. Throw to refuse: the tool then closes the connection, terminates
+	/// the app, and rethrows. Default: nothing.
+	func accept(_ hello: ServerHello, appMoves: AppMoves) throws
+}
+
+/// What one launch passes to the app, and what it puts in the app's container first.
+public struct HeadlessLaunchPreparation: Sendable {
+	/// The app's launch arguments, after the ones that request headless mode.
+	public var arguments: [String]
+	/// Runs before every launch, relaunches included, with the app's data container (the directory
+	/// `simctl get_app_container … data` reports; it exists once the app is installed). Nil: nothing
+	/// to stage, and the container is not looked up.
+	public var stage: (@Sendable (_ dataContainer: URL) throws -> Void)?
+
+	public init(arguments: [String] = [], stage: (@Sendable (_ dataContainer: URL) throws -> Void)? = nil) {
+		self.arguments = arguments
+		self.stage = stage
+	}
+}
+
+/// One extra `up` option: `--<name> <value>`, which fills the launch block `up` hands to
+/// `prepareLaunch`.
+public struct HeadlessUpOption: Sendable {
+	/// Without dashes, e.g. "flag" → `--flag`.
+	public let name: String
+	public let help: String
+	/// Whether the option may be given more than once; `apply` then runs once per value, in order.
+	public let isRepeatable: Bool
+	/// Adds `value` to the launch block. Throw `HeadlessUsageError` for a value the option refuses.
+	public let apply: @Sendable (_ launch: inout [String: JSONValue], _ value: String) throws -> Void
+
+	public init(
+		_ name: String,
+		help: String,
+		repeatable: Bool = false,
+		apply: @escaping @Sendable (_ launch: inout [String: JSONValue], _ value: String) throws -> Void
+	) {
+		self.name = name
+		self.help = help
+		self.isRepeatable = repeatable
+		self.apply = apply
+	}
+}
+
+/// A command line or configuration the tool cannot use; exits 64.
+public struct HeadlessUsageError: Error, CustomStringConvertible {
+	public let description: String
+
+	public init(_ description: String) {
+		self.description = description
+	}
+}
+
+extension HeadlessProject {
+
+	public var bundleIdentifier: String {
+		get throws { try HeadlessProjectDefaults.bundleIdentifier(of: app) }
+	}
+
+	public var devicePrefix: String { "headless-" }
+
+	public var invocation: String { "headless" }
+
+	public var scenariosDirectory: URL {
+		URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("HeadlessScenarios", isDirectory: true)
+	}
+
+	public var navigationMap: URL? { nil }
+
+	public var upOptions: [HeadlessUpOption] { [] }
+
+	public func validateWorkingDirectory() throws {}
+
+	public func build(destination: () async throws -> String) async throws {
+		throw HeadlessUsageError("no build is configured; build the app yourself and run `\(invocation) test --no-build`")
+	}
+
+	public func willInstall() throws {}
+
+	public func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation {
+		try HeadlessProjectDefaults.prepareLaunch(options)
+	}
+
+	public func accept(_ hello: ServerHello, appMoves: AppMoves) throws {}
+}
+
+/// The protocol's defaults, also used by `HeadlessProjectFile` when a key is absent.
+enum HeadlessProjectDefaults {
+
+	struct Invalid: Error, CustomStringConvertible {
+		let description: String
+	}
+
+	static func bundleIdentifier(of app: URL) throws -> String {
+		let plist = app.appendingPathComponent("Info.plist")
+		let info: Any
+		do {
+			info = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil)
+		} catch {
+			throw Invalid(description: "cannot read the bundle identifier from \(plist.path): \(error)")
+		}
+		guard let identifier = (info as? [String: Any])?["CFBundleIdentifier"] as? String, identifier.isEmpty == false else {
+			throw Invalid(description: "\(plist.path) has no CFBundleIdentifier")
+		}
+		return identifier
+	}
+
+	/// `{}` or `{"arguments": [String]}`; anything else is refused, as the scenario format refuses
+	/// an unknown key.
+	static func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation {
+		guard let members = options.objectValue else {
+			throw Invalid(description: "launch options must be an object")
+		}
+		let unknown = Set(members.keys).subtracting(["arguments"])
+		guard unknown.isEmpty else {
+			throw Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\" is accepted")
+		}
+		guard let arguments = members["arguments"] else { return HeadlessLaunchPreparation() }
+		guard let entries = arguments.arrayValue else {
+			throw Invalid(description: "arguments must be an array of strings")
+		}
+		return HeadlessLaunchPreparation(arguments: try entries.map { entry in
+			guard let text = entry.stringValue else {
+				throw Invalid(description: "arguments must be strings, got \(entry.jsonString)")
+			}
+			return text
+		})
+	}
+}
+
+#endif
+#endif

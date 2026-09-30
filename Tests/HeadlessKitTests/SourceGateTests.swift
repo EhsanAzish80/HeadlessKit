@@ -19,7 +19,11 @@ final class SourceGateTests: XCTestCase {
 		.standardizedFileURL
 
 	/// Every module the kit ships. A module missing here, or with no file, fails the scan closed.
-	private static let modules = ["HeadlessKit", "HeadlessKitTransport", "HeadlessScenario", "HeadlessKitUI"]
+	private static let modules = ["HeadlessKit", "HeadlessKitTransport", "HeadlessScenario", "HeadlessKitUI", "HeadlessSimulatorLauncher", "HeadlessCLI"]
+
+	/// The one file allowed an `#else` of the gate: the `headless` executable's entry point. A release
+	/// build without the trait still links the executable, so that branch must exit with an error.
+	private static let releaseStub = "HeadlessCLI/main.swift"
 
 	func testEverySourceFileIsWhollyGated() throws {
 		let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: Self.sources, includingPropertiesForKeys: nil))
@@ -30,13 +34,31 @@ final class SourceGateTests: XCTestCase {
 		}
 		XCTAssertEqual(Set(files.map { $0.deletingLastPathComponent().lastPathComponent }), Set(Self.modules), "a module directory the scan does not know")
 
+		XCTAssertTrue(files.contains(where: Self.isReleaseStub), "found no \(Self.releaseStub) under \(Self.sources.path)")
 		for file in files {
-			let code = try String(contentsOf: file, encoding: .utf8)
-				.components(separatedBy: .newlines)
-				.map { $0.trimmingCharacters(in: .whitespaces) }
-				.filter { !$0.isEmpty && !$0.hasPrefix("//") }
-			XCTAssertTrue(Self.isWhollyGated(code), "\(file.lastPathComponent) must open with \(Self.gate) before any import and close it on its last line, with no #else, #elseif or early #endif of it")
+			let code = try Self.code(of: file)
+			if Self.isReleaseStub(file) {
+				XCTAssertTrue(Self.isGatedWithReleaseStub(code), "\(Self.releaseStub) must be one \(Self.gate) block whose only #else exits with exit(1)")
+			} else {
+				XCTAssertTrue(Self.isWhollyGated(code), "\(file.lastPathComponent) must open with \(Self.gate) before any import and close it on its last line, with no #else, #elseif or early #endif of it")
+			}
 		}
+	}
+
+	/// The exception is used, and only in its own form: the executable's entry point has an `#else` of
+	/// the gate (so it is not wholly gated), and that branch exits with an error.
+	func testOnlyTheExecutablesEntryPointHasAReleaseBranch() throws {
+		let code = try Self.code(of: Self.sources.appendingPathComponent(Self.releaseStub))
+		XCTAssertFalse(Self.isWhollyGated(code), "\(Self.releaseStub) no longer has its release branch")
+		XCTAssertTrue(Self.isGatedWithReleaseStub(code))
+
+		XCTAssertTrue(Self.isGatedWithReleaseStub([Self.gate, "#if os(macOS)", "run()", "#else", "skip()", "#endif", "#else", "import Foundation", "exit(1)", "#endif"]))
+		XCTAssertFalse(Self.isGatedWithReleaseStub([Self.gate, "run()", "#else", "print(\"nothing\")", "#endif"]), "a release branch that does not exit(1)")
+		XCTAssertFalse(Self.isGatedWithReleaseStub([Self.gate, "run()", "exit(1)", "#endif"]), "exit(1) only in the gated branch")
+		XCTAssertFalse(Self.isGatedWithReleaseStub([Self.gate, "run()", "#else", "exit(1)", "#else", "run()", "#endif"]), "two #else of the gate")
+		XCTAssertFalse(Self.isGatedWithReleaseStub([Self.gate, "run()", "#elseif os(Linux)", "run()", "#else", "exit(1)", "#endif"]), "an #elseif of the gate")
+		XCTAssertFalse(Self.isGatedWithReleaseStub([Self.gate, "run()", "#else", "exit(1)", "#endif", "run()"]), "code after the gate")
+		XCTAssertFalse(Self.isGatedWithReleaseStub(["import Foundation", Self.gate, "run()", "#else", "exit(1)", "#endif"]), "code before the gate")
 	}
 
 	func testTheScanRejectsCodeThatEscapesTheGate() {
@@ -46,6 +68,42 @@ final class SourceGateTests: XCTestCase {
 		XCTAssertFalse(Self.isWhollyGated([Self.gate, "struct A {}", "#else", "struct B {}", "#endif"]), "an #else of the gate")
 		XCTAssertFalse(Self.isWhollyGated([Self.gate, "struct A {}", "#elseif os(macOS)", "struct B {}", "#endif"]), "an #elseif of the gate")
 		XCTAssertFalse(Self.isWhollyGated([Self.gate, "#endif", "struct B {}", Self.gate, "#endif"]), "closed and reopened")
+	}
+
+	/// The file's non-blank, non-comment lines, trimmed.
+	private static func code(of file: URL) throws -> [String] {
+		try String(contentsOf: file, encoding: .utf8)
+			.components(separatedBy: .newlines)
+			.map { $0.trimmingCharacters(in: .whitespaces) }
+			.filter { !$0.isEmpty && !$0.hasPrefix("//") }
+	}
+
+	private static func isReleaseStub(_ file: URL) -> Bool {
+		file.standardizedFileURL.path.hasSuffix("/Sources/" + releaseStub)
+	}
+
+	/// Whether `code` is one `gate` block with exactly one `#else` of it, whose branch contains
+	/// `exit(1)`: no `#elseif` of the gate, no early `#endif`, nothing before or after the block.
+	private static func isGatedWithReleaseStub(_ code: [String]) -> Bool {
+		guard code.first == gate, code.last?.hasPrefix("#endif") == true else { return false }
+		var depth = 0
+		var releaseBranch: [String]?
+		for (index, line) in code.enumerated() {
+			if line.hasPrefix("#if") {
+				depth += 1
+			} else if line.hasPrefix("#endif") {
+				depth -= 1
+				if depth == 0, index != code.count - 1 { return false }
+			} else if depth == 1, line.hasPrefix("#elseif") {
+				return false
+			} else if depth == 1, line.hasPrefix("#else") {
+				guard releaseBranch == nil else { return false }
+				releaseBranch = []
+			} else if depth >= 1, releaseBranch != nil {
+				releaseBranch?.append(line)
+			}
+		}
+		return depth == 0 && releaseBranch?.contains("exit(1)") == true
 	}
 
 	/// Whether `code` (non-blank, non-comment lines) is one `gate` block: it opens on the first

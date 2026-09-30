@@ -11,10 +11,10 @@ import HeadlessKit
 
 /// Finds the routes a scenario names that the app does not declare — before anything runs, so a
 /// typo fails in a second instead of after a launch and a whole wait timeout.
-public enum RouteCheck {
+package enum RouteCheck {
 
 	/// How a step names a route.
-	public enum Kind: String, Hashable, Sendable {
+	package enum Kind: String, Hashable, Sendable {
 		/// `"goto": "home"`
 		case goto
 		/// `"wait": {"condition": "route", "arguments": {"route": "home"}}`
@@ -26,18 +26,18 @@ public enum RouteCheck {
 	}
 
 	/// One route a step names, as written.
-	public struct Reference: Hashable, Sendable {
+	package struct Reference: Hashable, Sendable {
 		/// `steps[3] "wait for home"`, as a step report says where it happened.
-		public let location: String
-		public let kind: Kind
-		public let route: String
+		package let location: String
+		package let kind: Kind
+		package let route: String
 
 		/// Whether the route is filled in at run time, and so can only be checked then.
-		public var isPlaceholder: Bool { route.contains("${") }
+		package var isPlaceholder: Bool { route.contains("${") }
 	}
 
 	/// Every route reference in the scenario's steps and teardown, in order.
-	public static func references(in scenario: Scenario) -> [Reference] {
+	package static func references(in scenario: Scenario) -> [Reference] {
 		phases(of: scenario).flatMap { phase, steps in
 			steps.enumerated().flatMap { index, step in references(in: step, phase: phase, index: index) }
 		}
@@ -45,7 +45,7 @@ public enum RouteCheck {
 
 	/// One line per literal route the scenario names that is not in `known`. An empty `known` means
 	/// the app declares no routes, so nothing can be checked and nothing fails.
-	public static func failures(in scenario: Scenario, known: [Route]) -> [String] {
+	package static func failures(in scenario: Scenario, known: [Route]) -> [String] {
 		phases(of: scenario).flatMap { phase, steps in
 			steps.enumerated().flatMap { index, step in failures(in: step, phase: phase, index: index, known: known) }
 		}

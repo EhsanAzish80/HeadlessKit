@@ -8,9 +8,21 @@
 
 import Foundation
 
-/// Version of the request/response protocol. Bump it only for a change an older peer would
-/// misread; adding an optional field is not one.
+/// Version of the request/response protocol.
 public enum HeadlessProtocol {
+	/// The version this build speaks, sent in both hellos.
+	///
+	/// Version 1 is frozen from HeadlessKit 1.0.0 on. An additive change stays version 1: a new
+	/// command, a new optional field, a new error code, new metadata. A peer must therefore ignore
+	/// fields it does not know and accept error codes it does not know (``HeadlessError/Code`` is an
+	/// open set). Only a change an older peer would misread bumps the version, to 2.
+	///
+	/// Negotiation: the client sends its version in ``ClientHello``. A server that cannot serve it
+	/// answers the hello with a `protocolMismatch` error naming the version it speaks and the
+	/// client's, and closes the connection; the client drops it and reports the rejection.
+	/// Today a server serves exactly its own version. A version 2 server may also serve a version 1
+	/// client by answering its hello at version 1 — and must then send that client nothing only
+	/// version 2 defines.
 	public static let version = 1
 }
 
@@ -74,10 +86,9 @@ public struct HeadlessError: Error, Codable, Hashable, Sendable, CustomStringCon
 public enum Command: Sendable, Equatable {
 	/// The built-in commands, the current actions and the wait conditions.
 	case help
-	/// The current screen, unchanged.
+	/// The current screen, unchanged. The wire word `actions` reads as this command too: every
+	/// response already lists the current actions, so listing them is asking for the screen.
 	case state
-	/// The current screen, unchanged; kept distinct from `state` for clients that only list.
-	case actions
 	/// The navigation map: every declared route and the transitions that are possible from it,
 	/// with which of the current route's transitions are open now.
 	case map
@@ -92,7 +103,6 @@ public enum Command: Sendable, Equatable {
 		switch self {
 		case .help: "help"
 		case .state: "state"
-		case .actions: "actions"
 		case .map: "map"
 		case .perform: "perform"
 		case .goto: "goto"
@@ -126,10 +136,8 @@ public struct Request: Codable, Sendable, Equatable {
 		switch name {
 		case "help":
 			command = .help
-		case "state":
+		case "state", "actions":
 			command = .state
-		case "actions":
-			command = .actions
 		case "map":
 			command = .map
 		case "perform":
@@ -157,7 +165,7 @@ public struct Request: Codable, Sendable, Equatable {
 		try container.encode(id, forKey: .id)
 		try container.encode(command.name, forKey: .command)
 		switch command {
-		case .help, .state, .actions, .map:
+		case .help, .state, .map:
 			break
 		case .perform(let action, let arguments):
 			try container.encode(action, forKey: .action)

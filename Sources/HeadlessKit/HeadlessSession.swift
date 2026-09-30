@@ -62,13 +62,13 @@ public final class HeadlessSession {
 	/// Synchronous, so the order of calls is the order the commands run in. A transport that queues
 	/// each request as it arrives keeps a client's commands ahead of the next client's, even when the
 	/// first client has already given up the controller slot.
-	public func enqueue(_ request: Request) -> Task<Response, Never> {
+	package func enqueue(_ request: Request) -> Task<Response, Never> {
 		schedule { session in await session.execute(request) }
 	}
 
 	/// ``reject(id:error:)``, taken in its turn in the queue: for a request the transport could not
 	/// decode, answered in order with the requests around it.
-	public func enqueueRejection(id: String, error: HeadlessError) -> Task<Response, Never> {
+	package func enqueueRejection(id: String, error: HeadlessError) -> Task<Response, Never> {
 		schedule { session in session.reject(id: id, error: error) }
 	}
 
@@ -84,7 +84,7 @@ public final class HeadlessSession {
 
 	/// A failure response that still carries the current screen — for a request the transport could
 	/// not even decode.
-	public func reject(id: String, error: HeadlessError) -> Response {
+	package func reject(id: String, error: HeadlessError) -> Response {
 		snapshot(id: id, result: nil, error: error)
 	}
 
@@ -103,7 +103,7 @@ public final class HeadlessSession {
 
 	private func run(_ command: Command) async throws -> JSONValue? {
 		switch command {
-		case .state, .actions:
+		case .state:
 			return nil
 		case .help:
 			return help()

@@ -8,9 +8,7 @@
 
 import Observation
 import SwiftUI
-#if DEBUG
 import HeadlessKitUI
-#endif
 
 @MainActor
 @Observable
@@ -44,8 +42,7 @@ struct CounterApp: App {
 		WindowGroup {
 			#if DEBUG
 			CounterView(counter: counter)
-				// Its own file: an unsandboxed Mac app shares Application Support with every other.
-				.headless(endpointFile: .applicationSupportDirectory.appending(path: "CounterApp/endpoint.json")) { counter }
+				.headless { counter }
 			#else
 			CounterView(counter: counter)
 			#endif

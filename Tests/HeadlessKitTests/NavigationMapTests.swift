@@ -251,4 +251,36 @@ final class NavigationMapTests: XCTestCase {
 		XCTAssertEqual(automaticJSON, #"{"condition":"Once ready.","to":"home"}"#, "no action key, not null")
 		XCTAssertEqual(try decode(TransitionDeclaration.self, automaticJSON), automatic)
 	}
+
+	// MARK: - An adopter's own route type
+
+	private enum AppRoute: String {
+		case home
+		case drawer
+	}
+
+	func testAStringBackedRouteTypeNeedsNoConversion() {
+		XCTAssertEqual(Route(AppRoute.home), "home")
+		XCTAssertEqual(
+			RouteDeclaration(route: AppRoute.home, summary: "Home."),
+			RouteDeclaration(route: "home", summary: "Home.")
+		)
+		XCTAssertEqual(
+			TransitionDeclaration(action: "open-drawer", to: AppRoute.drawer, condition: "Always."),
+			TransitionDeclaration(action: "open-drawer", to: "drawer", condition: "Always.")
+		)
+		let action = HeadlessAction("open-drawer", summary: "Opens the drawer.", navigatesTo: AppRoute.drawer) { _ in nil }
+		XCTAssertEqual(action.spec.navigatesTo, "drawer")
+
+		// A `Route`, a string literal and `nil` still take the existing initializers.
+		let route: Route = "drawer"
+		XCTAssertEqual(Route(route), route)
+		XCTAssertEqual(Route("home"), "home")
+		XCTAssertEqual(RouteDeclaration(route: route, summary: "").route, route)
+		XCTAssertEqual(TransitionDeclaration(action: nil, to: route, condition: "").to, route)
+		XCTAssertEqual(HeadlessAction("a", summary: "", navigatesTo: route) { _ in nil }.spec.navigatesTo, route)
+		XCTAssertEqual(HeadlessAction("b", summary: "", navigatesTo: "home") { _ in nil }.spec.navigatesTo, "home")
+		XCTAssertNil(HeadlessAction("c", summary: "", navigatesTo: nil) { _ in nil }.spec.navigatesTo)
+		XCTAssertNil(HeadlessAction("d", summary: "") { _ in nil }.spec.navigatesTo)
+	}
 }

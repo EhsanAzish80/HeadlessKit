@@ -18,7 +18,9 @@ let package = Package(
 		.library(name: "HeadlessKit", targets: ["HeadlessKit"]),
 		.library(name: "HeadlessKitTransport", targets: ["HeadlessKitTransport"]),
 		.library(name: "HeadlessScenario", targets: ["HeadlessScenario"]),
-		.library(name: "HeadlessKitUI", targets: ["HeadlessKitUI"])
+		.library(name: "HeadlessKitUI", targets: ["HeadlessKitUI"]),
+		.library(name: "HeadlessSimulatorLauncher", targets: ["HeadlessSimulatorLauncher"]),
+		.executable(name: "headless", targets: ["HeadlessCLI"])
 	],
 	traits: [
 		.trait(
@@ -33,9 +35,13 @@ let package = Package(
 		// The in-app wiring for a SwiftUI app: the status view that owns the server. Separate, so
 		// the other products stay free of SwiftUI.
 		.target(name: "HeadlessKitUI", dependencies: ["HeadlessKit", "HeadlessKitTransport"]),
+		// Host tools only, never linked by an app: the macOS side that drives an app in the Simulator,
+		// and the `headless` command built on it. Gated like the rest, so a release build needs the trait.
+		.target(name: "HeadlessSimulatorLauncher", dependencies: ["HeadlessKit", "HeadlessKitTransport", "HeadlessScenario"]),
+		.executableTarget(name: "HeadlessCLI", dependencies: ["HeadlessSimulatorLauncher"]),
 		.testTarget(
 			name: "HeadlessKitTests",
-			dependencies: ["HeadlessKit", "HeadlessKitTransport", "HeadlessScenario", "HeadlessKitUI"]
+			dependencies: ["HeadlessKit", "HeadlessKitTransport", "HeadlessScenario", "HeadlessKitUI", "HeadlessSimulatorLauncher"]
 		)
 	]
 )
