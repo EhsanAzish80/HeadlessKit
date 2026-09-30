@@ -197,6 +197,32 @@ final class HeadlessToolCommandTests: XCTestCase {
 		XCTAssertEqual(processes.calls, [], "the working directory is checked before anything runs")
 	}
 
+	func testHelpPrintsWhenTheProjectDoesNotLoadAndEveryOtherCommandThrowsItsFailure() async throws {
+		let processes = FakeProcesses()
+		func unloadable() throws -> ToolTestProject { throw HeadlessUsageError("no headless.json here") }
+		for words in [[], ["help"], ["-h"], ["up", "--help"]] {
+			let output = OutputLines()
+			let environment = HeadlessToolEnvironment(processes: processes, isProcessRunning: { _ in true }, write: output.write)
+			try await HeadlessTool.run(words, project: try unloadable(), environment: environment)
+			XCTAssertTrue(output.lines.first?.hasPrefix("USAGE: headless") == true, "\(words): \(output.lines)")
+		}
+		// A project that loads lists its up options.
+		var project = ToolTestProject(app: URL(fileURLWithPath: "/nonexistent.app"))
+		project.upOptions = [HeadlessUpOption("flag", help: "A flag.") { _, _ in }]
+		let output = OutputLines()
+		let environment = HeadlessToolEnvironment(processes: processes, isProcessRunning: { _ in true }, write: output.write)
+		try await HeadlessTool.run(["help"], project: project, environment: environment)
+		XCTAssertTrue(output.lines.joined(separator: "\n").contains("--flag <value>"), "\(output.lines)")
+		do {
+			try await HeadlessTool.run(["down"], project: try unloadable(), environment: environment)
+			XCTFail("down ran without a project")
+		} catch {
+			XCTAssertEqual("\(error)", "no headless.json here")
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 64)
+		}
+		XCTAssertEqual(processes.calls, [])
+	}
+
 	func testExitCodesAndWhichErrorsAreAlreadyReported() {
 		XCTAssertEqual(HeadlessTool.exitCode(for: HeadlessUsageError("x")), 64)
 		XCTAssertEqual(HeadlessTool.message(for: HeadlessUsageError("x")), "x")
@@ -504,6 +530,29 @@ final class HeadlessSimulatorTests: XCTestCase {
 		let relaunch = Array(processes.simctl.dropFirst(before))
 		XCTAssertEqual(relaunch.last, terminate)
 		XCTAssertFalse(relaunch.contains { ["erase", "install"].contains($0.first) }, "a relaunch keeps the installation: \(relaunch)")
+	}
+
+	func testARefusalIsReportedEvenWhenTerminatingTheAppFails() async throws {
+		struct ListFailed: Error {}
+		let (launching, app) = try await launchingProcesses()
+		try makeApp(app)
+		// Every device lookup after the launch fails, so terminating the refused app fails too.
+		let processes = FakeProcesses { arguments in
+			if arguments.dropFirst().first == "list", launching.simctl.contains(where: { $0.first == "launch" }) {
+				throw ListFailed()
+			}
+			return try launching.run(executable: "/usr/bin/xcrun", arguments: arguments)
+		}
+		var project = ToolTestProject(app: app)
+		project.refusal = Refused()
+		let launcher = SimulatorLauncher(project: project, environment: environment(processes), appMoves: .oneHop)
+		do {
+			_ = try await launcher.launch(installation: "a", options: [:], relaunch: false)
+			XCTFail("a refused handshake launched")
+		} catch {
+			XCTAssertEqual(error as? Refused, Refused(), "\(error)")
+		}
+		XCTAssertEqual(processes.simctl.last?.first, "list", "the terminate was attempted: \(processes.simctl)")
 	}
 
 	func testExecPrintsANonOkResponseAndFailsWithoutAnotherMessage() async throws {

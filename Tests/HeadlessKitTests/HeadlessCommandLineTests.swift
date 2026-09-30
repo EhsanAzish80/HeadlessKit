@@ -29,6 +29,15 @@ final class HeadlessCommandLineTests: XCTestCase {
 		}
 	}
 
+	func testATimeoutIsAFiniteNonNegativeNumberOfSeconds() throws {
+		for timeout in ["nan", "inf", "-inf", "-1"] {
+			XCTAssertThrowsError(try HeadlessCommandLine.parse(["wait", "c", "timeout=\(timeout)"]), timeout) { error in
+				XCTAssertEqual("\(error)", "timeout must be a number of seconds", timeout)
+			}
+		}
+		XCTAssertEqual(try HeadlessCommandLine.parse(["wait", "c", "timeout=0"]), .wait(condition: "c", arguments: [:], timeout: 0))
+	}
+
 	private func rejection(_ words: [String]) -> String? {
 		do {
 			_ = try HeadlessCommandLine.parse(words)

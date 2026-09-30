@@ -46,7 +46,8 @@ enum HeadlessSimulatorChoice {
 		let cap = version(sdkVersion)
 		let candidates = list.runtimes
 			.filter { runtime in
-				let runtimeVersion = version(runtime.version)
+				// Only as precise as the SDK: a patch runtime (26.0.1) runs under its SDK (26.0).
+				let runtimeVersion = Array(version(runtime.version).prefix(cap.count))
 				let isDrivable = runtimeVersion == cap || runtimeVersion.lexicographicallyPrecedes(cap)
 				return runtime.isAvailable && (runtime.platform ?? "iOS") == "iOS" && isDrivable
 			}

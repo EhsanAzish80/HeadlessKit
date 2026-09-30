@@ -10,7 +10,8 @@ every 1.x release speaks version 1.
   launches and drives an app in the iOS Simulator, on devices named `<devicePrefix><installation>`
   that it creates and erases and no others. `HeadlessProject` describes one app; every
   requirement but `app` has a default. `HeadlessTool.run(_:project:)` runs `build`, `up`, `exec`,
-  `down`, `reset` and `test`, and `HeadlessTool.exitCode(for:)` maps usage errors to 64 and other
+  `down`, `reset` and `test`, reading its project only when a command needs it, so `help` works
+  where the project does not load, and `HeadlessTool.exitCode(for:)` maps usage errors to 64 and other
   failures to 1.
 - **The `headless` executable** reads `headless.json` from the working directory, so an adopter
   writes no host code: `swift run --package-path <kit> headless test`. A release build without

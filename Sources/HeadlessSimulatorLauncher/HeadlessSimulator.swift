@@ -146,7 +146,7 @@ struct HeadlessSimulator: Sendable {
 			try project.accept(hello, appMoves: appMoves)
 		} catch {
 			await client.close()
-			try terminate()
+			try? terminate() // Best effort: the refusal is what the user must see.
 			throw error
 		}
 		return client

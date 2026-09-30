@@ -20,8 +20,14 @@ public enum HeadlessTool {
 	/// Runs one command line (without the program name): `build`, `up`, `exec`, `down`, `reset`,
 	/// `test`, or `help`/`-h`/`--help`. Prints results to stdout; never prints errors and never
 	/// exits: it throws.
-	public static func run(_ arguments: [String], project: some HeadlessProject) async throws {
-		try await run(arguments, project: project, environment: .system)
+	///
+	/// `project` is read when the command line is: a failure to read it is thrown by any command but
+	/// help, which then prints without the project's `up` options, so `help` works anywhere.
+	/// `isolation` is the caller's, so `project` is read there and never sent to another.
+	public static func run<P: HeadlessProject>(
+		_ arguments: [String], project: @autoclosure () throws -> P, isolation: isolated (any Actor)? = #isolation
+	) async throws {
+		try await run(arguments, project: try project(), environment: .system)
 	}
 
 	/// 64 for a `HeadlessUsageError`, 1 for anything else (a failed scenario, a non-ok exec
@@ -41,16 +47,24 @@ public enum HeadlessTool {
 		var description: String { "the failure is reported above" }
 	}
 
-	static func run(_ arguments: [String], project: some HeadlessProject, environment: HeadlessToolEnvironment) async throws {
-		let command = try HeadlessToolCommand.parse(arguments, upOptions: project.upOptions)
-		let tool = Runner(project: project, environment: environment)
+	static func run<P: HeadlessProject>(
+		_ arguments: [String], project: @autoclosure () throws -> P, environment: HeadlessToolEnvironment,
+		isolation: isolated (any Actor)? = #isolation
+	) async throws {
+		// Read once, its failure kept: help lists the project's `up` options when it loads and prints
+		// without them when it does not; every other command needs it.
+		let loaded = Result { try project() }
+		let upOptions = (try? loaded.get())?.upOptions ?? []
+		let command = try HeadlessToolCommand.parse(arguments, upOptions: upOptions)
 		// Before the working directory is checked: help needs no project.
 		if command == .help {
-			environment.write(HeadlessToolCommand.usage(invocation: project.invocation, upOptions: project.upOptions))
+			let invocation = (try? loaded.get())?.invocation ?? "headless"
+			environment.write(HeadlessToolCommand.usage(invocation: invocation, upOptions: upOptions))
 			return
 		}
+		let project = try loaded.get()
 		try project.validateWorkingDirectory()
-		try await tool.run(command)
+		try await Runner(project: project, environment: environment).run(command)
 	}
 
 	private struct Runner {

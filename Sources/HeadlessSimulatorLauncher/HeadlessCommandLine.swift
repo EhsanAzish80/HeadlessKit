@@ -46,7 +46,7 @@ enum HeadlessCommandLine {
 			var arguments = try pairs(Array(rest.dropFirst()))
 			var timeout: Double?
 			if let raw = arguments.removeValue(forKey: "timeout") {
-				guard let text = raw.stringValue, let seconds = Double(text) else {
+				guard let text = raw.stringValue, let seconds = Double(text), seconds.isFinite, seconds >= 0 else {
 					throw Invalid(description: "timeout must be a number of seconds")
 				}
 				timeout = seconds

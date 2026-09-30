@@ -161,8 +161,12 @@ Run it from the directory that holds `headless.json`:
   the app's command: `exec --format dot map`.
 - `--no-build` (`test`) uses the app already built. `--lint` (`test`) only checks the scenarios'
   routes against the navigation map: no build, no Simulator.
-- Exit codes: 0 on success; 1 for a failed scenario, a non-ok `exec` response, a refused
-  handshake or any other failure; 64 for a usage error, a bad `headless.json` included.
+- Exit codes: 0 on success; 64 for a usage error: a bad command line (an unknown command or
+  option, a missing or bad option value), a `headless.json` that is missing or cannot be read
+  (an unknown key included), or a step the tool cannot take yet (no build, no device, the app not
+  running, no scenarios); 1 for everything else: a failed scenario, a non-ok `exec` response, an
+  `exec` command the command line rejects (`exec frob`, `exec --format dot state`), a refused
+  handshake.
 
 `headless.json` keys. Relative paths resolve against the file's directory; an unknown key is an
 error.
@@ -248,7 +252,7 @@ version 2 server may still serve a version 1 client at version 1. See [CHANGELOG
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 206 tests, none skipped
+scripts/test.sh                     # swift test, at least 210 tests, none skipped
 scripts/check-example-footprint.sh  # builds the iOS example in Debug and Release; checks the Release footprint
 scripts/check-host-build.sh         # -c release with and without the HeadlessHost trait, headless included
 ```

@@ -110,4 +110,19 @@ final class HeadlessSimulatorChoiceTests: XCTestCase {
 	func testNoDrivableRuntimeIsAnError() {
 		XCTAssertThrowsError(try HeadlessSimulatorChoice.choose(runtimesJSON: runtimes, sdkVersion: "25.0"))
 	}
+
+	func testAPatchRuntimeRunsUnderItsSDKAndTheNewestPatchWins() throws {
+		let patches = Data(#"""
+		{ "runtimes": [
+		  { "identifier": "rt.iOS-26-1", "version": "26.1", "platform": "iOS", "isAvailable": true,
+		    "supportedDeviceTypes": [ { "identifier": "dt.iPhone-B", "productFamily": "iPhone", "minRuntimeVersion": 1 } ] },
+		  { "identifier": "rt.iOS-26-0-1", "version": "26.0.1", "platform": "iOS", "isAvailable": true,
+		    "supportedDeviceTypes": [ { "identifier": "dt.iPhone-A", "productFamily": "iPhone", "minRuntimeVersion": 1 } ] },
+		  { "identifier": "rt.iOS-26-0", "version": "26.0", "platform": "iOS", "isAvailable": true,
+		    "supportedDeviceTypes": [ { "identifier": "dt.iPhone-A", "productFamily": "iPhone", "minRuntimeVersion": 1 } ] }
+		] }
+		"""#.utf8)
+		let choice = try HeadlessSimulatorChoice.choose(runtimesJSON: patches, sdkVersion: "26.0")
+		XCTAssertEqual(choice, .init(runtimeIdentifier: "rt.iOS-26-0-1", deviceTypeIdentifier: "dt.iPhone-A"), "26.1 stays beyond SDK 26.0")
+	}
 }
