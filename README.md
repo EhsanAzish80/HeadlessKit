@@ -64,7 +64,7 @@ type metadata, so gating the app's own calls alone would not remove the kit.
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 129 tests, none skipped
+scripts/test.sh                     # swift test, at least 143 tests, none skipped
 scripts/check-example-footprint.sh  # Release footprint of the example adopter
 scripts/check-host-build.sh         # -c release with and without the HeadlessHost trait
 ```
