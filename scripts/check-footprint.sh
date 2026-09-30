@@ -22,7 +22,8 @@
 # The product passes when its symbols, modules and string counts are 0. With --control
 # <product>, the same counts are taken from a Debug build, and every one of them, imports
 # included, must be above 0: a counter that sees nothing in a build that does contain the kit
-# proves nothing about the Release build.
+# proves nothing about the Release build. The kit's endpoint path is the exception: an app that
+# publishes to its own file may never reference it, so its control count is printed, not judged.
 #
 # Fails closed. A stripped Mach-O whose dSYMs do not cover every architecture fails, since its
 # symbols cannot be counted. Every architecture of a universal file is read and judged on its own.
@@ -301,13 +302,13 @@ if [[ -n "$control" ]]; then
 	while IFS= read -r dir; do control_dsyms+=("$dir"); done < <(default_dsym_dirs "$control")
 	control_root="$(scan_root "$control")"
 	measure control "$work/control.totals" "$control_root" "${control_dsyms[@]}"
-	if awk '$NF == 0 { found = 1 } END { exit found ? 0 : 1 }' "$work/control.totals"; then
+	if awk -v own="string:$kit_endpoint_string" '$1 != own && $NF == 0 { found = 1 } END { exit found ? 0 : 1 }' "$work/control.totals"; then
 		echo "FAIL: the control saw 0 in at least one count, so this check cannot see the kit there." >&2
 		status=1
 	fi
 fi
 
 if (( status == 0 )); then
-	echo "PASS: no HeadlessKit footprint${control:+ (control above 0 in every count)}."
+	echo "PASS: no HeadlessKit footprint${control:+ (control above 0 in every judged count)}."
 fi
 exit "$status"

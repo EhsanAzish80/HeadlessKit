@@ -112,8 +112,9 @@ type metadata, so gating the app's own calls alone would not remove the kit.
   symbols without judging them, since another dependency of your app may use `NWListener` too. Run it on an `.xcarchive`, or on a build
   product beside its dSYMs: a Release product is stripped, so symbols come from the dSYM, and a
   stripped binary without one fails the check. The Debug control must show every count above 0.
-  CI runs it on `Examples/CounterApp` (`scripts/check-example-footprint.sh`) and checks the
-  trait build (`scripts/check-host-build.sh`). `SourceGateTests` fails when a source file under
+  CI runs it on `Examples/CounterApp` (`scripts/check-example-footprint.sh`), which links the
+  products an app does, and checks the trait build (`scripts/check-host-build.sh`), which also
+  shows every module, `HeadlessScenario` included, empty in a release build without the trait. `SourceGateTests` fails when a source file under
   `Sources/` is not gated from its first line of code to its last.
 - **Tests** build in Debug. A release test build needs the trait:
   `swift test -c release --traits HeadlessHost`.

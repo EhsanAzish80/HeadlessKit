@@ -4,6 +4,8 @@
 # control. It passes only when the Release build carries nothing of the kit or of the app's own
 # headless endpoint path, imports no NWListener, and the Debug build shows every counter above 0
 # and symbols from every module the app links, directly or through HeadlessKitUI.
+# HeadlessScenario is a host product an app does not link; check-host-build.sh shows it empty in
+# a release build without the HeadlessHost trait.
 #
 #   scripts/check-example-footprint.sh [derived data directory]
 set -euo pipefail
@@ -46,3 +48,8 @@ for module in HeadlessKit HeadlessKitTransport HeadlessKitUI; do
 	echo "control: $module defines $n symbols"
 	(( n > 0 )) || { echo "FAIL: the Debug example has no $module symbols, so the Release zero does not cover it." >&2; exit 1; }
 done
+
+# The kit's endpoint path is printed but not judged in a control (check-footprint.sh). CounterApp
+# links HeadlessKitUI, which references it, so here it must show.
+grep -A 20 '^control:' "$derived/footprint.txt" | grep -m 1 '^  total string:Headless/endpoint.json ' | grep -qv ' 0$' \
+	|| { echo "FAIL: the Debug example does not carry the kit's endpoint path, so its Release zero proves nothing." >&2; exit 1; }

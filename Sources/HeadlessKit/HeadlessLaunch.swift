@@ -13,8 +13,8 @@ import Foundation
 /// Read from launch arguments, which are key/value pairs as `UserDefaults` reads them:
 /// - `-interface headless` selects headless mode; `-interface ui`, or no `-interface`, is the UI.
 ///   The last `-interface` wins, and only it is checked.
-/// - `-headlessAppMoves oneHop|off` sets the session's `AppMoves`. Absent is `oneHop`. It is read
-///   only in headless mode, so a UI launch never stops on a stale one.
+/// - `-headlessAppMoves oneHop|off` sets the session's `AppMoves`. Absent is `oneHop`; the last one
+///   wins. It is read only in headless mode, so a UI launch never stops on a stale one.
 ///
 /// A host launching the app passes ``arguments``; the app reads ``current``.
 public struct HeadlessLaunch: Equatable, Sendable {
@@ -55,21 +55,15 @@ public struct HeadlessLaunch: Equatable, Sendable {
 		if environment["XCTestConfigurationFilePath"] != nil {
 			throw HeadlessRefusal("-interface headless in a test host: turn off the scheme's -interface argument before running tests")
 		}
-		var appMoves = AppMoves.oneHop
-		var index = arguments.startIndex
-		while index < arguments.endIndex {
-			guard arguments[index] == "-headlessAppMoves" else {
-				index += 1
-				continue
+		switch Self.lastValue(of: "-headlessAppMoves", in: arguments) {
+		case .none:
+			self.init(isRequested: true)
+		case .some(let value):
+			guard let appMoves = value.flatMap(AppMoves.init(rawValue:)) else {
+				throw HeadlessRefusal("-headlessAppMoves needs oneHop or off, got \(value ?? "nothing")")
 			}
-			let next = arguments.index(after: index)
-			guard next < arguments.endIndex, let parsed = AppMoves(rawValue: arguments[next]) else {
-				throw HeadlessRefusal("-headlessAppMoves needs oneHop or off, got \(next < arguments.endIndex ? arguments[next] : "nothing")")
-			}
-			appMoves = parsed
-			index = arguments.index(after: next)
+			self.init(isRequested: true, appMoves: appMoves)
 		}
-		self.init(isRequested: true, appMoves: appMoves)
 	}
 
 	/// This process's launch. A refused launch stops here with the refusal's message: an
@@ -86,8 +80,8 @@ public struct HeadlessLaunch: Equatable, Sendable {
 	/// Whether this process was launched headless.
 	public static var isRequested: Bool { current.isRequested }
 
-	/// The launch arguments that ask for this launch, as a host passes them. They read back as
-	/// the same launch.
+	/// The launch arguments that ask for this launch, as a host passes them. A headless launch reads
+	/// back as the same launch; a UI launch needs none, and reads back with the default `appMoves`.
 	public var arguments: [String] {
 		guard isRequested else { return [] }
 		switch appMoves {
