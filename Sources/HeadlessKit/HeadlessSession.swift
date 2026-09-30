@@ -5,6 +5,9 @@
 //  AIA-0970.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 import Foundation
 
 /// Executes commands against a `HeadlessApplication`, one at a time.
@@ -334,3 +337,5 @@ public final class HeadlessSession {
 		return .milliseconds(Int64((seconds * 1000).rounded(.up)))
 	}
 }
+
+#endif

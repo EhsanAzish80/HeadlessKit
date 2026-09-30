@@ -5,6 +5,9 @@
 //  AIA-0970.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 import Foundation
 
 /// A screen's identity, e.g. `home` or `settings.account`.
@@ -174,3 +177,5 @@ extension HeadlessApplication {
 	public func context() -> JSONValue { .object([:]) }
 	public func waitConditions() -> [WaitCondition] { [] }
 }
+
+#endif

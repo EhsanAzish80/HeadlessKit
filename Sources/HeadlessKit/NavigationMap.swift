@@ -5,6 +5,9 @@
 //  AIA-0982, AIA-0983.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 import Foundation
 
 /// One edge of the navigation map: from the route that declares it to `to`.
@@ -141,3 +144,5 @@ public struct NavigationMap: Codable, Hashable, Sendable {
 		return previous[b.count]
 	}
 }
+
+#endif

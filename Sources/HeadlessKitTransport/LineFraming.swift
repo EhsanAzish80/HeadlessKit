@@ -5,6 +5,9 @@
 //  AIA-0970.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 import Foundation
 import HeadlessKit
 
@@ -102,3 +105,5 @@ public struct HeadlessTransportError: Error, Hashable, Sendable, CustomStringCon
 
 	public var description: String { "\(kind.rawValue): \(message)" }
 }
+
+#endif

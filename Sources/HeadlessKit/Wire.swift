@@ -5,6 +5,9 @@
 //  AIA-0970.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 import Foundation
 
 /// Version of the request/response protocol. Bump it only for a change an older peer would
@@ -271,3 +274,5 @@ public struct ServerHello: Codable, Sendable, Equatable {
 		self.routes = routes
 	}
 }
+
+#endif

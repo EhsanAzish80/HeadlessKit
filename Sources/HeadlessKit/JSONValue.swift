@@ -5,6 +5,9 @@
 //  AIA-0970.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 import Foundation
 
 /// A JSON document as a value: the currency of every screen state, action result and scenario
@@ -171,3 +174,5 @@ extension JSONValue {
 		return text
 	}
 }
+
+#endif

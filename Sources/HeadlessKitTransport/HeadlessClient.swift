@@ -5,6 +5,9 @@
 //  AIA-0970.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 #if canImport(Network)
 import Foundation
 import HeadlessKit
@@ -309,4 +312,6 @@ private final class ResumeOnce: @unchecked Sendable {
 		pending?.resume(with: result)
 	}
 }
+#endif
+
 #endif

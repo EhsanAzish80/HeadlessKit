@@ -5,6 +5,9 @@
 //  AIA-0994.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 import Foundation
 
 /// Whether the session also accepts the app's own moves after an action (AIA-0994).
@@ -71,3 +74,5 @@ struct AcceptedLandings: Equatable {
 		appMoves = map.ordered(accepted.subtracting(base))
 	}
 }
+
+#endif

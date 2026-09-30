@@ -5,6 +5,9 @@
 //  AIA-0970.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 import Foundation
 
 /// The arguments of one action or wait, already validated against its parameters.
@@ -138,3 +141,5 @@ public struct Arguments: Sendable, Equatable {
 		}
 	}
 }
+
+#endif

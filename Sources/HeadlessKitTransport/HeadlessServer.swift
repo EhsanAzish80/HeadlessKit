@@ -5,6 +5,9 @@
 //  AIA-0970.
 //
 
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
 #if canImport(Network)
 import Darwin
 import Foundation
@@ -454,4 +457,6 @@ private extension String {
 		count >= length ? self : String(repeating: "0", count: length - count) + self
 	}
 }
+#endif
+
 #endif
