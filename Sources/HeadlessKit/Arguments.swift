@@ -11,7 +11,7 @@ import Foundation
 /// The arguments of one action or wait, already validated against its parameters.
 ///
 /// The session validates before any handler runs: unknown names, missing required values and
-/// values of the wrong type never reach adopter code. Typed accessors still throw, so a handler
+/// values of the wrong type or outside the declared `allowed` and bounds never reach adopter code. Typed accessors still throw, so a handler
 /// that asks for a parameter it did not declare fails loudly instead of reading nothing.
 public struct Arguments: Sendable, Equatable {
 
@@ -55,8 +55,11 @@ public struct Arguments: Sendable, Equatable {
 	/// is the command line's job (it can read the declared types first), not the
 	/// protocol's: `"3"` for an integer is rejected, as is `7` for a string.
 	///
+	/// The per-argument-set half of the one validator: unknown names, then missing required names,
+	/// then ``problem(with:for:)`` for each present value.
+	///
 	/// - Parameter subject: names the action or condition in error messages.
-	static func validated(
+	package static func validated(
 		_ raw: [String: JSONValue],
 		against parameters: [ParameterSpec],
 		subject: String
@@ -80,15 +83,38 @@ public struct Arguments: Sendable, Equatable {
 				}
 				continue
 			}
-			guard let converted = convert(value, to: parameter.kind) else {
-				throw HeadlessError(
-					.invalidArgument,
-					"\(subject): '\(parameter.name)' must be \(parameter.kind.rawValue), got \(value.jsonString)"
-				)
+			if let problem = problem(with: value, for: parameter) {
+				throw HeadlessError(.invalidArgument, "\(subject): \(problem)")
 			}
-			result[parameter.name] = converted
+			result[parameter.name] = value
 		}
 		return Arguments(result)
+	}
+
+	/// The per-value half of the one validator: why `value` is not acceptable for `parameter`, or
+	/// `nil` when it is. The type first, then `allowed`, then the bounds — each only on the kind it
+	/// applies to; a constraint on another kind is a declaration problem, not the value's.
+	package static func problem(with value: JSONValue, for parameter: ParameterSpec) -> String? {
+		let name = parameter.name
+		guard convert(value, to: parameter.kind) != nil else {
+			return "'\(name)' must be \(parameter.kind.rawValue), got \(value.jsonString)"
+		}
+		if parameter.kind == .string, let allowed = parameter.allowed, let text = value.stringValue,
+		   allowed.contains(text) == false {
+			return "'\(name)' must be one of: \(allowed.joined(separator: ", ")); got '\(text)'"
+		}
+		guard parameter.kind == .integer || parameter.kind == .number, let number = value.numberValue else { return nil }
+		let got = ParameterSpec.format(number)
+		switch (parameter.minimum, parameter.maximum) {
+		case let (minimum?, maximum?) where number < minimum || number > maximum:
+			return "'\(name)' must be \(ParameterSpec.format(minimum)) to \(ParameterSpec.format(maximum)), got \(got)"
+		case let (minimum?, nil) where number < minimum:
+			return "'\(name)' must be at least \(ParameterSpec.format(minimum)), got \(got)"
+		case let (nil, maximum?) where number > maximum:
+			return "'\(name)' must be at most \(ParameterSpec.format(maximum)), got \(got)"
+		default:
+			return nil
+		}
 	}
 
 	/// `value` when it is of `kind`, or `nil` when it is not. Written with explicit branches: every

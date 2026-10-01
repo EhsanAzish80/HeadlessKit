@@ -109,6 +109,8 @@ public struct ScenarioRunner: Sendable {
 		// Why `unless` could not be evaluated, when it could not: kept only if the step then fails.
 		var unlessDoubt: String?
 		let command = Self.commandName(step)
+		// As written until the command resolves: a step that fails before then still names it.
+		var action = step.perform?.action
 		do {
 			let installation = try run.scenario.installation(for: step, label: label)
 			installationName = installation
@@ -139,6 +141,10 @@ public struct ScenarioRunner: Sendable {
 					substitution: substitution
 				)
 				if evaluation.holds {
+					// Best effort: a variable an earlier, failed step never captured leaves it as written.
+					let skippedAction = step.perform.map { perform in
+						(try? substitution.apply(to: perform.action)) ?? perform.action
+					}
 					return StepReport(
 						phase: phase,
 						index: index,
@@ -148,12 +154,16 @@ public struct ScenarioRunner: Sendable {
 						route: evaluation.route,
 						failures: [],
 						bestEffort: step.bestEffort,
-						skipped: true
+						skipped: true,
+						action: skippedAction
 					)
 				}
 				unlessDoubt = evaluation.doubt
 			}
 			let request = try Self.command(for: step, substitution: substitution)
+			if case .perform(let resolved, _) = request {
+				action = resolved
+			}
 			// Resolved values — `${…}` included — are checked here, before anything is sent. An
 			// `expect route` is compared locally and would otherwise never reach the app's check.
 			let undeclared = try Self.undeclaredRoutes(
@@ -167,6 +177,9 @@ public struct ScenarioRunner: Sendable {
 			let sent = try await driver.send(request)
 			response = sent
 			failures = try Self.check(step.expect, against: sent, substitution: substitution)
+			// Whatever the step expects, an error included: an offered action the app cannot use is the
+			// adapter's bug, found by the first step that reaches its screen.
+			failures += Self.undeclaredActions(in: sent)
 			if failures.isEmpty {
 				let document = sent.document
 				for (variable, pointer) in step.capture.sorted(by: { $0.key < $1.key }) {
@@ -195,8 +208,18 @@ public struct ScenarioRunner: Sendable {
 			failures: failures,
 			response: failures.isEmpty ? nil : response?.document,
 			bestEffort: step.bestEffort,
-			execution: response?.execution
+			execution: response?.execution,
+			action: action,
+			errorCode: response?.error?.code.rawValue
 		)
+	}
+
+	/// One failure per action `response` offers with a `problem`: its declaration does not resolve,
+	/// so the app refuses it.
+	static func undeclaredActions(in response: Response) -> [String] {
+		response.actions.compactMap { spec in
+			spec.problem.map { "offered action '\(spec.name)' on '\(response.route)' is not declared: \($0)" }
+		}
 	}
 
 	private static func commandName(_ step: Step) -> String {

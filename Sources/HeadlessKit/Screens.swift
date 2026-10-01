@@ -48,12 +48,29 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 	public let kind: Kind
 	public let isRequired: Bool
 	public let summary: String
+	/// The only values a `string` parameter accepts, in the order a client should show them.
+	public let allowed: [String]?
+	/// The smallest value an `integer` or `number` parameter accepts, inclusive.
+	public let minimum: Double?
+	/// The largest value an `integer` or `number` parameter accepts, inclusive.
+	public let maximum: Double?
 
-	public init(_ name: String, _ kind: Kind, required isRequired: Bool = true, summary: String = "") {
+	public init(
+		_ name: String,
+		_ kind: Kind,
+		required isRequired: Bool = true,
+		summary: String = "",
+		allowed: [String]? = nil,
+		minimum: Double? = nil,
+		maximum: Double? = nil
+	) {
 		self.name = name
 		self.kind = kind
 		self.isRequired = isRequired
 		self.summary = summary
+		self.allowed = allowed
+		self.minimum = minimum
+		self.maximum = maximum
 	}
 
 	private enum CodingKeys: String, CodingKey {
@@ -61,26 +78,285 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 		case kind = "type"
 		case isRequired = "required"
 		case summary
+		case allowed, minimum, maximum
+	}
+
+	public init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		name = try container.decode(String.self, forKey: .name)
+		kind = try container.decode(Kind.self, forKey: .kind)
+		isRequired = try container.decode(Bool.self, forKey: .isRequired)
+		summary = try container.decode(String.self, forKey: .summary)
+		// Constraints are optional and newer than protocol version 1's first release: a value this
+		// build cannot read is dropped, so the parameter is still offered, only unconstrained.
+		allowed = (try? container.decodeIfPresent([String].self, forKey: .allowed)) ?? nil
+		minimum = (try? container.decodeIfPresent(Double.self, forKey: .minimum)) ?? nil
+		maximum = (try? container.decodeIfPresent(Double.self, forKey: .maximum)) ?? nil
+	}
+
+	public func encode(to encoder: Encoder) throws {
+		var container = encoder.container(keyedBy: CodingKeys.self)
+		try container.encode(name, forKey: .name)
+		try container.encode(kind, forKey: .kind)
+		try container.encode(isRequired, forKey: .isRequired)
+		try container.encode(summary, forKey: .summary)
+		try container.encodeIfPresent(allowed, forKey: .allowed)
+		// JSON cannot carry a non-finite number, and encoding one would fail the whole response. Such
+		// a bound is a declaration problem (``problems``), reported on the action that has it.
+		try container.encodeIfPresent(minimum.flatMap { $0.isFinite ? $0 : nil }, forKey: .minimum)
+		try container.encodeIfPresent(maximum.flatMap { $0.isFinite ? $0 : nil }, forKey: .maximum)
+	}
+
+	/// What is wrong with this declaration itself, never with a value: a constraint on a kind it
+	/// does not apply to, an empty `allowed`, or bounds that no value, or no integer, can meet.
+	package var problems: [String] {
+		var problems: [String] = []
+		if let allowed {
+			if kind != .string {
+				problems.append("allowed applies only to a string parameter, not \(kind.rawValue)")
+			} else if allowed.isEmpty {
+				problems.append("allowed is empty, so no value is accepted")
+			}
+		}
+		let bounds = [("minimum", minimum), ("maximum", maximum)].compactMap { name, bound in bound.map { (name, $0) } }
+		guard bounds.isEmpty == false else { return problems }
+		guard kind == .integer || kind == .number else {
+			problems.append("minimum and maximum apply only to integer and number parameters, not \(kind.rawValue)")
+			return problems
+		}
+		for (name, bound) in bounds where bound.isFinite == false {
+			problems.append("\(name) is not finite")
+		}
+		if let minimum, let maximum, minimum.isFinite, maximum.isFinite, minimum > maximum {
+			problems.append("minimum \(Self.format(minimum)) is greater than maximum \(Self.format(maximum))")
+		}
+		if kind == .integer {
+			for (name, bound) in bounds where bound.isFinite && bound.rounded() != bound {
+				problems.append("\(name) \(Self.format(bound)) is not an integer")
+			}
+		}
+		return problems
+	}
+
+	/// The problems of a parameter list: a name declared twice, then each parameter's own, each
+	/// naming the parameter.
+	package static func problems(of parameters: [ParameterSpec]) -> [String] {
+		var seen: Set<String> = []
+		var twice: [String] = []
+		for parameter in parameters {
+			if seen.insert(parameter.name).inserted == false, twice.contains(parameter.name) == false {
+				twice.append(parameter.name)
+			}
+		}
+		return twice.map { "parameter '\($0)' is declared twice" }
+			+ parameters.flatMap { parameter in parameter.problems.map { "parameter '\(parameter.name)': \($0)" } }
+	}
+
+	/// A number as a person writes it: `5`, not `5.0`; `2.5` stays `2.5`.
+	package static func format(_ number: Double) -> String {
+		JSONValue.exactInteger(number).map(String.init) ?? String(number)
+	}
+}
+
+/// One way an action can end: on another route, or where it started.
+///
+/// An outcome's identity is its **target**: `route`, or the route the action runs on for
+/// ``stays``. Every rule of the session compares targets, never two outcomes with `==`, which also
+/// compares their conditions.
+public struct ActionOutcome: Hashable, Codable, Sendable, CustomStringConvertible {
+
+	/// Where the app lands; `nil` when it stays on the route the action ran on.
+	public let route: Route?
+	/// When this outcome happens, for people and the map's graph; no rule reads it. `""` when there
+	/// is nothing to say.
+	public let condition: String
+
+	private init(route: Route?, condition: String) {
+		self.route = route
+		self.condition = condition
+	}
+
+	/// The app stays on the route the action ran on.
+	public static let stays = ActionOutcome(route: nil, condition: "")
+
+	/// The app stays on the route the action ran on, when `condition` holds.
+	public static func stays(when condition: String) -> ActionOutcome {
+		ActionOutcome(route: nil, condition: condition)
+	}
+
+	/// The app lands on `route`.
+	public static func route(_ route: Route, when condition: String = "") -> ActionOutcome {
+		ActionOutcome(route: route, condition: condition)
+	}
+
+	/// The app lands on a route of the adopter's own route type, such as a `String`-backed enum.
+	public static func route(_ route: some RawRepresentable<String>, when condition: String = "") -> ActionOutcome {
+		ActionOutcome(route: Route(route), condition: condition)
+	}
+
+	/// Where this outcome lands for an action that runs on `origin`.
+	package func target(from origin: Route) -> Route {
+		route ?? origin
+	}
+
+	public var description: String { route?.rawValue ?? "stays" }
+
+	private enum CodingKeys: String, CodingKey {
+		case to, stays, condition
+	}
+
+	public init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		let route = try container.decodeIfPresent(Route.self, forKey: .to)
+		let stays = try container.decodeIfPresent(Bool.self, forKey: .stays) ?? false
+		// Exactly one: an outcome that both moves and stays, or does neither, says nothing.
+		guard (route != nil) != stays else {
+			throw DecodingError.dataCorruptedError(
+				forKey: .to,
+				in: container,
+				debugDescription: "an outcome needs exactly one of 'to' and 'stays': true"
+			)
+		}
+		self.route = route
+		self.condition = try container.decodeIfPresent(String.self, forKey: .condition) ?? ""
+	}
+
+	public func encode(to encoder: Encoder) throws {
+		var container = encoder.container(keyedBy: CodingKeys.self)
+		if let route {
+			try container.encode(route, forKey: .to)
+		} else {
+			try container.encode(true, forKey: .stays)
+		}
+		if condition.isEmpty == false {
+			try container.encode(condition, forKey: .condition)
+		}
 	}
 }
 
 /// What a client sees of an action: enough to decide to call it, never how it works.
+///
+/// One type for both places a declaration can live: inline on a ``HeadlessAction``, or as an entry
+/// of the navigation map's catalog (``RouteDeclaration/actions``).
 public struct ActionSpec: Codable, Hashable, Sendable {
 
 	public let name: String
 	public let summary: String
 	public let parameters: [ParameterSpec]
-	/// The route the app shows once the action succeeds, when the action is a transition.
+	/// Every way the action can end. `nil` only when decoded from a peer older than 1.0.0-rc.3,
+	/// which sent at most a `navigatesTo`: unknown, never read as ``ActionOutcome/stays``.
 	///
-	/// This is what makes `goto` honest: it can only ever take a transition the current screen
-	/// offers, so a client cannot reach a screen a user could not have reached from here.
-	public let navigatesTo: Route?
+	/// This is what makes `goto` honest: it can only ever take an action the current screen offers
+	/// with the one target asked for, so a client cannot reach a screen a user could not have
+	/// reached from here.
+	public let outcomes: [ActionOutcome]?
+	/// Why the session cannot use this action, when it is offered but its declaration fails to
+	/// resolve; the action is refused until the adapter is fixed.
+	public let problem: String?
 
-	public init(name: String, summary: String, parameters: [ParameterSpec] = [], navigatesTo: Route? = nil) {
+	public init(_ name: String, summary: String, parameters: [ParameterSpec] = [], outcomes: [ActionOutcome] = [.stays]) {
+		self.init(name: name, summary: summary, parameters: parameters, outcomes: outcomes, problem: nil)
+	}
+
+	package init(name: String, summary: String, parameters: [ParameterSpec], outcomes: [ActionOutcome]?, problem: String?) {
 		self.name = name
 		self.summary = summary
 		self.parameters = parameters
-		self.navigatesTo = navigatesTo
+		self.outcomes = outcomes
+		self.problem = problem
+	}
+
+	/// The one route the action leads to, when `outcomes` is exactly one `.route`: what a peer older
+	/// than 1.0.0-rc.3 reads. Any other set has no single destination, so it is `nil`.
+	public var navigatesTo: Route? {
+		guard let outcomes, outcomes.count == 1 else { return nil }
+		return outcomes[0].route
+	}
+
+	/// This spec, marked with why it cannot be used.
+	package func withProblem(_ problem: String?) -> ActionSpec {
+		ActionSpec(name: name, summary: summary, parameters: parameters, outcomes: outcomes, problem: problem)
+	}
+
+	/// This spec with `outcomes` replaced, for a live refinement the caller has already checked.
+	package func narrowed(to outcomes: [ActionOutcome]) -> ActionSpec {
+		ActionSpec(name: name, summary: summary, parameters: parameters, outcomes: outcomes, problem: problem)
+	}
+
+	/// What is wrong with this declaration for an action that runs on `origin`: no outcomes, two
+	/// outcomes with one target, an outcome to a route outside `declaredRoutes` (unchecked when
+	/// `nil`), and its parameters' problems.
+	package func problems(on origin: Route, declaredRoutes: [Route]?) -> [String] {
+		var problems: [String] = []
+		if let outcomes {
+			if outcomes.isEmpty {
+				problems.append("declares no outcomes")
+			}
+			var seen: Set<Route> = []
+			var twice: [Route] = []
+			for outcome in outcomes {
+				let target = outcome.target(from: origin)
+				if seen.insert(target).inserted == false, twice.contains(target) == false {
+					twice.append(target)
+				}
+			}
+			for target in twice {
+				problems.append(target == origin
+					? "two outcomes stay on '\(origin)' (.stays and .route(\"\(origin)\") are the same target)"
+					: "two outcomes land on '\(target)'")
+			}
+			if let declaredRoutes {
+				var reported: Set<Route> = []
+				for route in outcomes.compactMap(\.route) where declaredRoutes.contains(route) == false {
+					if reported.insert(route).inserted {
+						problems.append("an outcome leads to '\(route)', which the map does not declare")
+					}
+				}
+			}
+		} else {
+			problems.append("its outcomes are missing or could not be read")
+		}
+		return problems + ParameterSpec.problems(of: parameters)
+	}
+
+	private enum CodingKeys: String, CodingKey {
+		case name, summary, parameters, outcomes, navigatesTo, problem
+	}
+
+	public init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		name = try container.decode(String.self, forKey: .name)
+		summary = try container.decode(String.self, forKey: .summary)
+		parameters = try container.decode([ParameterSpec].self, forKey: .parameters)
+		// Read defensively, like `execution`: an outcome set this build cannot read is unknown,
+		// never a failed response. An older peer's `navigatesTo` is the singleton it meant.
+		if let outcomes = (try? container.decodeIfPresent([ActionOutcome].self, forKey: .outcomes)) ?? nil {
+			self.outcomes = outcomes
+		} else if let target = (try? container.decodeIfPresent(Route.self, forKey: .navigatesTo)) ?? nil {
+			self.outcomes = [.route(target)]
+		} else {
+			self.outcomes = nil
+		}
+		problem = (try? container.decodeIfPresent(String.self, forKey: .problem)) ?? nil
+	}
+
+	public func encode(to encoder: Encoder) throws {
+		try encode(to: encoder, navigatesTo: true)
+	}
+
+	/// The wire form, with `navigatesTo` or without it: a map file's catalog entry leaves it out.
+	package func encode(to encoder: Encoder, navigatesTo includesNavigatesTo: Bool) throws {
+		var container = encoder.container(keyedBy: CodingKeys.self)
+		try container.encode(name, forKey: .name)
+		try container.encode(summary, forKey: .summary)
+		try container.encode(parameters, forKey: .parameters)
+		try container.encodeIfPresent(outcomes, forKey: .outcomes)
+		// Sent only for an honest singleton, so an older peer never sees a destination that is one
+		// of several.
+		if includesNavigatesTo {
+			try container.encodeIfPresent(navigatesTo, forKey: .navigatesTo)
+		}
+		try container.encodeIfPresent(problem, forKey: .problem)
 	}
 }
 
@@ -90,33 +366,46 @@ public struct ActionSpec: Codable, Hashable, Sendable {
 /// check that, the adopter's review can. It returns once the action's own effect has completed —
 /// awaiting a readiness signal, never a duration — so the state in the response is the state
 /// after the action, not a guess at it.
+///
+/// Its declaration lives in exactly one place: inline here when the app's navigation map has no
+/// catalog, or in the catalog when it has one, referenced here by name.
 public struct HeadlessAction: Sendable {
 
 	public typealias Handler = @MainActor @Sendable (Arguments) async throws -> JSONValue?
 
-	public let spec: ActionSpec
+	/// Where the action's spec comes from.
+	package enum Declaration: Sendable {
+		/// The spec travels with the handler.
+		case inline(ActionSpec)
+		/// The catalog entry for (current route, name) is the spec; `narrowedTo`, when set, is the
+		/// subset of the entry's outcomes that holds right now.
+		case reference(narrowedTo: [ActionOutcome]?)
+	}
+
+	public let name: String
+	package let declaration: Declaration
 	public let handler: Handler
 
+	/// An action that declares its spec inline. Only valid when the map has no catalog.
 	public init(
 		_ name: String,
 		summary: String,
 		parameters: [ParameterSpec] = [],
-		navigatesTo: Route? = nil,
+		outcomes: [ActionOutcome] = [.stays],
 		handler: @escaping Handler
 	) {
-		self.spec = ActionSpec(name: name, summary: summary, parameters: parameters, navigatesTo: navigatesTo)
+		self.name = name
+		self.declaration = .inline(ActionSpec(name, summary: summary, parameters: parameters, outcomes: outcomes))
 		self.handler = handler
 	}
 
-	/// An action that leads to a route of the adopter's own route type, such as a `String`-backed enum.
-	public init(
-		_ name: String,
-		summary: String,
-		parameters: [ParameterSpec] = [],
-		navigatesTo route: some RawRepresentable<String>,
-		handler: @escaping Handler
-	) {
-		self.spec = ActionSpec(name: name, summary: summary, parameters: parameters, navigatesTo: Route(route))
+	/// An action whose spec is its catalog entry on the current route. Only valid with a catalog.
+	///
+	/// `narrowedTo` is a live refinement: a non-empty subset of the entry's outcomes that holds
+	/// right now, such as the one screen an authorized start leads to. It never widens the entry.
+	public init(_ name: String, narrowedTo: [ActionOutcome]? = nil, handler: @escaping Handler) {
+		self.name = name
+		self.declaration = .reference(narrowedTo: narrowedTo)
 		self.handler = handler
 	}
 }
@@ -188,7 +477,7 @@ public protocol HeadlessApplication: AnyObject {
 	/// The app's routes and the transitions that are **possible** between them, each with the
 	/// condition under which it applies — not a promise that any of them is open now; the current
 	/// screen's actions say that. A non-empty map also makes `goto` and `wait route` reject a route
-	/// it does not declare.
+	/// it does not declare. The session reads it once, on first use, and keeps that value.
 	var navigationMap: NavigationMap { get }
 }
 

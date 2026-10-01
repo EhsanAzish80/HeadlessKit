@@ -107,8 +107,8 @@ public enum HeadlessTool {
 				try simulator.shutdown()
 			case .reset(let installation):
 				try await simulator(installation).erase()
-			case .test(let noBuild, let lint, let appMoves, let report, let files):
-				try await test(noBuild: noBuild, lint: lint, appMoves: appMoves, report: report, files: files)
+			case .test(let noBuild, let lint, let coverage, let appMoves, let report, let files):
+				try await test(noBuild: noBuild, lint: lint, coverage: coverage, appMoves: appMoves, report: report, files: files)
 			}
 		}
 
@@ -136,11 +136,27 @@ public enum HeadlessTool {
 			if response.ok == false { throw Reported() }
 		}
 
-		private func test(noBuild: Bool, lint: Bool, appMoves: AppMoves, report reportFile: String?, files: [String]) async throws {
+		private func test(
+			noBuild: Bool, lint: Bool, coverage: Bool, appMoves: AppMoves, report reportFile: String?, files: [String]
+		) async throws {
 			let map = try project.navigationMap.map { try HeadlessRouteLint(mapFile: $0) }
+			// Coverage is measured against the catalog: without one there is nothing it could count.
+			if coverage, map?.map.hasCatalog != true {
+				throw HeadlessUsageError(
+					map == nil
+						? #"--coverage needs a navigation map with a catalog; none is configured (headless.json "map")"#
+						: "--coverage needs a navigation map with a catalog; the configured map has none (regenerate it with exec --format declaration map)"
+				)
+			}
 			let paths = files.isEmpty ? try defaultScenarios() : files.map { URL(fileURLWithPath: $0) }
 			guard paths.isEmpty == false else {
 				throw HeadlessUsageError("no scenarios found")
+			}
+			// An invalid map checks no scenario, and the app would refuse every perform and goto.
+			if let problems = map?.mapProblems, problems.isEmpty == false {
+				problems.forEach(write)
+				write("The navigation map has \(problems.count) problem(s); fix the adapter's declaration and regenerate the map file. No scenario was checked.")
+				throw Reported()
 			}
 			// Without a map no route is checked before the run; the schema, the pointers and the
 			// placeholders still are, and the runner checks routes after each launch.
@@ -149,7 +165,9 @@ public enum HeadlessTool {
 			if lint {
 				outcomes.forEach(printLint)
 				if map == nil {
-					write(#"Route checks skipped: no navigation map is configured (headless.json "map")."#)
+					write(#"Route and action checks skipped: no navigation map is configured (headless.json "map")."#)
+				} else if map?.map.hasCatalog == false {
+					write("Action checks skipped: the map has no catalog.")
 				}
 				guard failing.isEmpty else {
 					write("\(failing.count) of \(paths.count) scenario(s) failed the check.")
@@ -238,12 +256,16 @@ public enum HeadlessTool {
 			}
 			let mode = appMoves == .off ? " with --app-moves off" : ""
 			// The summary first: a report that cannot be written must not hide which scenarios failed.
+			// Coverage after the summary, and it never changes the exit status: it is a measure, not a gate.
+			let coverageReport = coverage ? map.map { AdapterActionCoverage(map: $0.map, reports: reports).report() } : nil
 			if failed.isEmpty == false {
 				write("\(failed.count) of \(paths.count) scenario(s) failed\(mode): \(failed.joined(separator: ", "))")
+				coverageReport.map(write)
 				try reportFile.map { try Self.writeReports(reports, to: $0) }
 				throw Reported()
 			}
 			write("All \(paths.count) scenario(s) passed\(mode).")
+			coverageReport.map(write)
 			try reportFile.map { try Self.writeReports(reports, to: $0) }
 		}
 

@@ -87,7 +87,7 @@ final class HeadlessRouteLintTests: XCTestCase {
 			id: "1",
 			route: "home",
 			state: .object([:]),
-			actions: [ActionSpec(name: "open", summary: "Open.")],
+			actions: [ActionSpec("open", summary: "Open.")],
 			context: .object([:]),
 			result: .object([:]),
 			error: HeadlessError(.unreachable, "no"),

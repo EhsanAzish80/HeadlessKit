@@ -41,7 +41,8 @@ let package = Package(
 		.executableTarget(name: "HeadlessCLI", dependencies: ["HeadlessSimulatorLauncher"]),
 		.testTarget(
 			name: "HeadlessKitTests",
-			dependencies: ["HeadlessKit", "HeadlessKitTransport", "HeadlessScenario", "HeadlessKitUI", "HeadlessSimulatorLauncher"]
+			dependencies: ["HeadlessKit", "HeadlessKitTransport", "HeadlessScenario", "HeadlessKitUI", "HeadlessSimulatorLauncher"],
+			exclude: ["Fixtures"]
 		)
 	]
 )

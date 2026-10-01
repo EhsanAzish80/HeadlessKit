@@ -18,59 +18,39 @@ public enum AppMoves: String, Sendable, CaseIterable {
 	case off
 }
 
-/// The routes an action may land on.
+/// The routes an action may land on, snapshotted from its effective outcomes before the handler
+/// runs.
 ///
-/// Let hop1(S) be the targets of the map's action-less edges out of the routes in S — **one** hop:
-/// a transitive closure would accept a `close` that did nothing, by way of a chain of the app's own
-/// moves back to where it started.
-/// 1. The action declares `navigatesTo` t: {t} ∪ hop1({t}), minus the origin.
-/// 2. Otherwise the map declares edges for (origin, action): their targets ∪ hop1(targets), minus the
-///    origin.
-/// 3. Otherwise: {origin} ∪ hop1({origin}) — an action without an edge stays on its screen.
+/// ```
+/// D        = { o.route ?? origin | o in outcomes }    -- the declared targets
+/// explicit = origin ∈ D                               -- .stays or .route(origin)
+/// hop      = (map non-empty and appMoves == .oneHop) ? appMoves(D) : ∅
+/// accepted = D ∪ hop, minus origin unless explicit
+/// ```
 ///
-/// A declared transition that does not move always fails. With no map, only a set `navigatesTo`
-/// is checked, exactly, as before maps existed.
-struct AcceptedLandings: Equatable {
-	/// What the action declares, in map order; empty when it declares nothing (rule 3).
-	let declared: [Route]
-	/// The origin, when the action declares nothing and so stays (rule 3).
-	let staysOn: Route?
+/// `appMoves(D)` is **one** hop: a transitive closure would accept a `close` that did nothing, by
+/// way of a chain of the app's own moves back to where it started. Only a declared target counts
+/// as staying: an action that declares only moves and lands where it started fails, even when an
+/// app move would lead back there.
+package struct AcceptedLandings: Equatable {
+	/// What the action declares, for a message: `stays` first when it declares `.stays`, then its
+	/// other targets in map order.
+	package let declared: [String]
 	/// What the app's own moves add, in map order.
-	let appMoves: [Route]
-	let accepted: Set<Route>
+	package let appMoves: [Route]
+	package let accepted: Set<Route>
 
-	/// `nil` when nothing is checked: no map and no `navigatesTo`.
-	init?(action: ActionSpec, origin: Route, map: NavigationMap, appMoves mode: AppMoves) {
-		if map.isEmpty {
-			guard let target = action.navigatesTo else { return nil }
-			declared = [target]
-			staysOn = nil
-			appMoves = []
-			accepted = [target]
-			return
-		}
-		let base: [Route]
-		if let target = action.navigatesTo {
-			base = [target]
-			staysOn = nil
-		} else {
-			let targets = map.targets(of: action.name, from: origin)
-			if targets.isEmpty {
-				base = [origin]
-				staysOn = origin
-			} else {
-				base = targets
-				staysOn = nil
-			}
-		}
-		let hop = mode == .oneHop ? map.appMoves(from: Set(base)) : []
-		var accepted = Set(base).union(hop)
-		if staysOn == nil {
+	package init(outcomes: [ActionOutcome], origin: Route, map: NavigationMap, appMoves mode: AppMoves) {
+		let targets = Set(outcomes.map { $0.target(from: origin) })
+		let hop = map.isEmpty == false && mode == .oneHop ? map.appMoves(from: targets) : []
+		var accepted = targets.union(hop)
+		if targets.contains(origin) == false {
 			accepted.remove(origin)
 		}
 		self.accepted = accepted
-		declared = staysOn == nil ? map.ordered(Set(base)) : []
-		appMoves = map.ordered(accepted.subtracting(base))
+		let stays = outcomes.contains { $0.route == nil }
+		declared = (stays ? ["stays"] : []) + map.ordered(stays ? targets.subtracting([origin]) : targets).map(\.rawValue)
+		appMoves = map.ordered(accepted.subtracting(targets))
 	}
 }
 

@@ -1,6 +1,45 @@
 {
   "routes" : [
     {
+      "actions" : [
+        {
+          "name" : "increment",
+          "outcomes" : [
+            {
+              "stays" : true
+            }
+          ],
+          "parameters" : [
+
+          ],
+          "summary" : "Add the step."
+        },
+        {
+          "name" : "reset",
+          "outcomes" : [
+            {
+              "stays" : true
+            }
+          ],
+          "parameters" : [
+
+          ],
+          "summary" : "Back to zero."
+        },
+        {
+          "name" : "open-settings",
+          "outcomes" : [
+            {
+              "condition" : "Settings is always shown.",
+              "to" : "settings"
+            }
+          ],
+          "parameters" : [
+
+          ],
+          "summary" : "Show the settings."
+        }
+      ],
       "route" : "counter",
       "summary" : "The count and its buttons.",
       "transitions" : [
@@ -12,6 +51,40 @@
       ]
     },
     {
+      "actions" : [
+        {
+          "name" : "set-step",
+          "outcomes" : [
+            {
+              "stays" : true
+            }
+          ],
+          "parameters" : [
+            {
+              "maximum" : 10,
+              "minimum" : 1,
+              "name" : "value",
+              "required" : true,
+              "summary" : "",
+              "type" : "integer"
+            }
+          ],
+          "summary" : "How much increment adds, 1 to 10."
+        },
+        {
+          "name" : "done",
+          "outcomes" : [
+            {
+              "condition" : "Done closes the sheet.",
+              "to" : "counter"
+            }
+          ],
+          "parameters" : [
+
+          ],
+          "summary" : "Close the settings."
+        }
+      ],
       "route" : "settings",
       "summary" : "The step, in a sheet.",
       "transitions" : [

@@ -102,7 +102,7 @@ final class JSONValueAndWireTests: XCTestCase {
 			id: "9",
 			route: "home",
 			state: ["count": 2],
-			actions: [ActionSpec(name: "open-drawer", summary: "Open.", navigatesTo: "drawer")],
+			actions: [ActionSpec("open-drawer", summary: "Open.", outcomes: [.route("drawer")])],
 			context: ["env": "development"],
 			error: HeadlessError(.unreachable, "no")
 		)
@@ -110,6 +110,7 @@ final class JSONValueAndWireTests: XCTestCase {
 		XCTAssertEqual(document.value(at: "/ok"), false)
 		XCTAssertEqual(document.value(at: "/state/count"), 2)
 		XCTAssertEqual(document.value(at: "/actions/0/navigatesTo"), "drawer")
+		XCTAssertEqual(document.value(at: "/actions/0/outcomes"), [["to": "drawer"]])
 		XCTAssertEqual(document.value(at: "/error/code"), "unreachable")
 		XCTAssertNil(document.value(at: "/result"), "an absent result is absent, not null")
 		XCTAssertEqual(try decode(Response.self, try encode(response)), response)

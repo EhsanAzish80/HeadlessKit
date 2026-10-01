@@ -96,8 +96,8 @@ With more than one installation, every step needs `on`.
 { "on": "a", "goto": "settings", "expect": [ { "route": "settings" } ] }
 ```
 
-Takes the one action the current screen offers that leads to the route; see "Navigation in
-1.0.0-rc.2" in `docs/API.md`. The output names the action it took:
+Takes the one action the current screen offers whose outcomes lead only to the route; see
+[goto](API.md#goto) in `docs/API.md`. The output names the action it took:
 `goto settings via open-settings`.
 
 ### perform
@@ -134,7 +134,8 @@ the screen after the launch. See [The run](#the-run) for what the termination do
 ```
 
 Every expectation is checked and every failure is reported, not just the first. A response with an
-error fails the step unless the step expects an `error`.
+error fails the step unless the step expects an `error`. A response that offers an action with a
+`problem` fails the step whatever it expects; see [The run](#the-run).
 
 ### capture
 
@@ -191,7 +192,7 @@ Each expectation has exactly one key.
 { "equals": { "pointer": "/state/step", "value": 3 } }
 { "exists": "/execution" }
 { "absent": "/error" }
-{ "matches": { "pointer": "/error/message", "regex": "^'value' must be 1 to 10" } }
+{ "matches": { "pointer": "/error/message", "regex": "'value' must be 1 to 10" } }
 { "error": "invalidArgument" }
 ```
 
@@ -232,12 +233,47 @@ not set, fails the step.
   keys, escapes `~` only as `~0` or `~1`, and contains no `${`;
 - captures: every `${name}` is captured by an earlier step;
 - routes, when `headless.json` names a `map`: every route in `goto`, `wait route`, `expect` and
-  `unless` is declared, with a "did you mean" suggestion.
+  `unless` is declared, with a "did you mean" suggestion;
+- actions and arguments, when the map has a catalog (below).
 
-Without a map it prints `Route checks skipped: no navigation map is configured (headless.json "map").`
-It cannot know the app's state keys (`/state/nope` passes), its action names, or its parameter
-names; those fail only in a run. `headless test` runs the same check first; a scenario that fails
-it is reported and not run, and the others run. `HeadlessRouteLint` runs it from a unit test.
+Without a map it prints `Route and action checks skipped: no navigation map is configured (headless.json "map").`
+With a map that has no catalog it prints `Action checks skipped: the map has no catalog.` It
+cannot know the app's state keys: `/state/nope` passes, and fails only in a run. `headless test`
+runs the same check first; a scenario that fails it is reported and not run, and the others run.
+`HeadlessRouteLint` runs it from a unit test.
+
+A map file with problems ([Problems](API.md#problems-invaliddeclaration)) checks no scenario:
+the app would refuse every `perform` and `goto`. The check prints each problem, prefixed with the
+map file's path, then `The navigation map has N problem(s); fix the adapter's declaration and
+regenerate the map file. No scenario was checked.`, and exits 1; `headless test` stops there
+before building.
+
+### Action checks
+
+With a catalog, the check holds the steps to it. The contract: a step fails the check only
+when sending it can never succeed. Two kinds of check:
+
+- **Catalog-wide**, on every `perform` in `steps` and `teardown`, `unless` and `bestEffort` steps
+  included: an action no route declares (`unknown action 'frob' (no route declares it)`), and
+  arguments that no entry of that name accepts on any route: an unknown name, a missing required
+  one, or a literal value its type, `allowed` or bounds refuse. The message is the app's own, as
+  `perform` would answer.
+- **Start-dependent**, only on steps in `steps` with no `unless`, no `bestEffort` and no `error`
+  expectation: the same checks, narrowed to the routes the step can start on; a `goto` to a
+  route that no action on those routes leads to; and an `expect route` that no landing from
+  there can meet, after a `perform`, a `goto`, a `wait route` or a step with no command. The
+  routes a step can start on follow from the steps before it, per installation, and include
+  every route the app's own moves reach from them. At the start, after a `relaunch`, after
+  a step that expects an error, and after a step that fails the check, the app may be on any
+  route, and these checks reduce to the catalog-wide ones: one mistake is reported once. Landings are computed as with `--app-moves oneHop`, so a run with
+  `--app-moves off` is covered too.
+
+Not checked: an action name that contains `${…}`; a value that contains `${…}`, which counts as
+present and is left to the run (argument names are never substituted); and every step that
+expects an `error`, which may test a refusal on purpose. What depends on the run (substituted
+values, an action's `narrowedTo:`, the app's own timing) is checked by the app when the step
+runs. In an app whose routes mostly declare app moves, such as a prompt that can appear over any
+screen, the start-dependent checks rarely fire; the catalog-wide ones still do.
 
 ```
 ✓ counter
@@ -256,9 +292,14 @@ All 1 scenario(s) passed the check.
   not assume a graceful shutdown: writes the app has not finished may be lost. Before a
   `relaunch`, wait for persistence, for example with a `wait` on a condition the app defines that
   holds once its data is on disk.
+- A step whose response offers an action with a `problem` fails, whatever it expects, an
+  expected error included: `offered action 'next' on 'meeting/record' is not declared: …`. So
+  the first step that reaches a screen with an undeclared action fails, whether or not it
+  performs it. The state a teardown step's `unless` reads is not a step response: a `problem`
+  seen only there fails nothing, and the next step that reaches the screen fails on it.
 - Teardown always runs, and every installation is terminated at the end.
-- `--app-moves off` launches every installation in map-audit mode; see "Navigation in 1.0.0-rc.2"
-  in `docs/API.md`. The default run is the gate.
+- `--app-moves off` launches every installation in map-audit mode; see
+  [Where an action may land](API.md#where-an-action-may-land). The default run is the gate.
 
 ### Output
 
@@ -297,6 +338,7 @@ report. `--report` and `--lint` cannot be combined.
     "scenario" : "counter",
     "steps" : [
       {
+        "action" : "set-step",
         "bestEffort" : false,
         "command" : "perform",
         "execution" : { "action" : "set-step", "milliseconds" : 0, "origin" : "settings" },
@@ -314,6 +356,40 @@ report. `--report` and `--lint` cannot be combined.
 ```
 
 A step report has `phase`, `index`, `name`, `installation`, `command`, `route` (after the step),
-`failures`, `bestEffort`, `skipped`, `execution` when a handler ran, and, for a failed step only,
-the whole `response`. A scenario report has `scenario`, `setupFailure` (why it could not start),
-`steps`, `teardown`, `completedAllSteps` and `durationSeconds`.
+`failures`, `bestEffort`, `skipped`, `execution` when a handler ran, `action` for a `perform` (the
+action's name, substituted when its `${…}` resolved), `errorCode` when the app answered with an
+error, and, for a failed step only, the whole `response`. A scenario report has `scenario`,
+`setupFailure` (why it could not start), `steps`, `teardown`, `completedAllSteps` and
+`durationSeconds`. A report written before `action` and `errorCode` existed reads without them.
+
+### --coverage
+
+`headless test --coverage` prints, after the run's summary, which `(route, action)` pairs of the
+map's catalog the scenarios executed. It needs `headless.json`'s `map` with a catalog; without a
+map, or with a map that has none, it is a usage error (exit 64). It cannot be combined with
+`--lint`, which runs nothing. It never changes the exit status: it is a measure, not a gate.
+
+```
+Adapter action coverage: 40 of 42 declared pairs executed.
+  never executed: syncUp/speechRestricted cancel, meeting/past back
+  rejected only: meeting/past edit (invalidArgument)
+  attempted but not declared there: meeting/past frob (unknownAction), syncUp cancel (skipped)
+```
+
+The headline counts the catalog's pairs whose handler ran: a step's `execution` (`origin`,
+`action`), the action a `goto` took included. Then one line for each kind of gap that has any,
+in this order, each pair once, in map order:
+
+| Line | Pairs |
+|-|-|
+| `never executed` | Declared, and neither run, rejected nor skipped. |
+| `rejected only` | A declared pair whose `perform` the app refused before its handler (`unknownAction`, `invalidArgument`, `invalidDeclaration`), at the route it answered from, with the codes seen. |
+| `skipped only` | A declared pair whose `perform` was skipped because its `unless` held, at the route the `unless` read. |
+| `attempted but not declared there` | A pair refused or skipped at a route whose catalog does not declare it, with the codes seen and `skipped`. A skip whose report names no route shows the route as `?`. |
+| `offered but undeclared` | An action a response offered with a `problem`. |
+| `executed but not declared` | A handler ran for a pair the map file's catalog lacks: the map file is stale; regenerate it with `exec --format declaration map`. |
+| `unanswered` | A `perform` the app never answered, by action name. |
+
+It is adapter action coverage: it says which declared actions the scenarios drove, not which
+controls the UI has. An entry the app no longer offers reads as never executed until the map file
+is regenerated.

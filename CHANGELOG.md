@@ -4,6 +4,102 @@ This project follows [Semantic Versioning](https://semver.org). From 1.0.0 on, o
 version breaks the Swift API. The wire protocol has its own version, `HeadlessProtocol.version`:
 every 1.x release speaks version 1.
 
+## 1.0.0-rc.3 (2026-10-01)
+
+A move model for the navigation findings of the three adoptions (`ADOPTION-FEEDBACK.md`,
+aiarcheology#1017); the design is [docs/moves.md](docs/moves.md). It breaks adapters that declare
+moves, and changes which moves pass. Wire protocol version 1: every new field is optional.
+
+**Added**
+
+- **Outcome sets.** `ActionOutcome` (`.stays`, `.stays(when:)`, `.route(_:when:)`) and
+  `outcomes:` on `HeadlessAction` and `ActionSpec`: every way an action can end, so an action can
+  stay or move, land on one of several routes, or land on its own route.
+- **An optional catalog.** `RouteDeclaration(route:summary:actions:appMoves:)` lists every
+  route's actions as `ActionSpec`s, and a screen references each by name with
+  `HeadlessAction(_:narrowedTo:handler:)`. A declaration lives in one place: inline without a
+  catalog, in the catalog with one, which is map-wide. `narrowedTo:` narrows an entry's outcomes
+  for now, so `goto` can take an action with several.
+- **`invalidDeclaration`**, a new error code: the adapter's declaration is wrong. It refuses every
+  `perform` and `goto` while the map has problems, and an offered action that does not resolve,
+  before any handler runs. `NavigationMap.problems` lists the map's problems; assert it is empty
+  in a unit test. Also new: `NavigationMap.hasCatalog`, `HeadlessRouteLint.mapProblems`.
+- **`problem`** on an offered action whose declaration does not resolve, in every response, and
+  `problems` in the `map` result. The scenario runner fails any step whose response offers such
+  an action.
+- **Parameter constraints.** `ParameterSpec(…, allowed:, minimum:, maximum:)`, sent with the spec
+  and checked by the session after the type: `'set-step': 'value' must be 1 to 10, got 31`.
+- **Action lint.** With a catalog in the map file, `test --lint`, and the check before `test`,
+  report an action no route declares, arguments no entry accepts, and an `expect route` that no
+  landing can meet. A map file with problems is refused before any scenario is checked.
+- **`test --coverage`** prints which `(route, action)` pairs of the catalog the run executed, and
+  which were rejected, skipped or never reached; a pair refused or skipped where the catalog does
+  not declare it is listed apart (`attempted but not declared there`). It needs a catalog, cannot
+  be combined with `--lint`, and never changes the exit status.
+- `StepReport.action` and `StepReport.errorCode`, in `--report` too.
+- `Examples/CounterApp` declares its actions in a catalog, and its `HeadlessMap.json` carries them;
+  `set-step` declares its 1 to 10 bounds instead of checking them in the handler.
+- **Docs.** `docs/moves.md`; `docs/API.md` "Moves" replaces "Navigation in 1.0.0-rc.2";
+  `docs/SCENARIOS.md` documents the action checks and `--coverage`. The README installs
+  `1.0.0-rc.3` and shows the inline form in the Quick start.
+
+**Changed**
+
+- `goto` takes the one offered action whose effective outcomes have the single target, declared
+  inline or in the catalog. It refuses with `invalidDeclaration` while any offered action does not
+  resolve, and its `unreachable` message names an action that may lead there among other routes.
+- `undeclaredTransition`'s message ends with the declaration that would accept the landing:
+  `if the app may do this, add .route("syncUps") to the outcomes of 'tick' on 'meeting/record'`;
+  `add .stays …` for a landing on the action's own route, and `declare route 'X' in the map, then
+  add .route("X") …` for a route the map does not declare.
+- The session reads `navigationMap` once, on first use, and keeps it.
+- `test --lint` without a map says `Route and action checks skipped: …`.
+- `RouteDeclaration.transitions` is a projection of the catalog and the app moves, never
+  authored. A map file without a catalog keeps its edges as written, so it round-trips.
+- **Breaking:** `HeadlessAction(…, navigatesTo:)`, `HeadlessAction.spec` (use `name`),
+  `ActionSpec(name:summary:parameters:navigatesTo:)` (use `ActionSpec(_:summary:parameters:outcomes:)`;
+  `navigatesTo` stays as a read-only projection), `RouteDeclaration(…, transitions:)` and
+  `TransitionDeclaration`'s public initializers are removed. `NavigationMap.declares(action:from:to:)`
+  and `NavigationMap.targets(of:from:)` are no longer public: read a route's `actions` or
+  `transitions`. `docs/API.md` has the migration table.
+
+**Behavior changes**
+
+- **An action that declares no outcomes now stays, also in an app without a map**; rc.2 did not
+  check it there. A move fails with `undeclaredTransition`, whose message names the declaration
+  to add. Migration: `navigatesTo: "x"` becomes `outcomes: [.route("x")]`; a moving action without
+  `navigatesTo` lists its outcomes.
+- A declared landing on the action's own route passes with a map; rc.2 failed it (Food Truck B1).
+- One declaration per action: rc.2's `navigatesTo` silently overrode the map's edges for the same
+  action (Backyard Birds B2).
+- A value outside a declared `allowed` or bound is refused with `invalidArgument` before the
+  handler.
+- With a catalog in the map file, `test` and `test --lint` fail scenarios rc.2 passed: an unknown
+  action or argument, an impossible `expect route`. The runner fails a step that reaches a screen
+  offering an undeclared action.
+
+**Compatibility**
+
+- Wire protocol version 1, no bump. The new fields are additive and optional: `outcomes`,
+  `problem`, `allowed`, `minimum`, `maximum`, a route's `actions`, the `map` result's `problems`,
+  `StepReport.action` and `errorCode`. An older peer decodes `invalidDeclaration` as a code it does
+  not know.
+- An rc.2 peer reads what it always read: `navigatesTo` is sent for a single `.route` outcome, and
+  `transitions` always. Old clients cannot see alternatives (an action with several outcomes shows
+  no destination) or constraints; the session still enforces both.
+- This build reads rc.2 payloads: `navigatesTo` as a single outcome, an absent `outcomes` as
+  unknown (never `.stays`), and an rc.2 map file as a map without a catalog whose action-less
+  edges are app moves. A host's route checks accept such a file; an app that serves a map with
+  its action edges fails `perform` and `goto` with `invalidDeclaration` until they are declared
+  as outcomes, and its `map` result lists them among its `problems`.
+- A map file's catalog entries carry no `navigatesTo` (the outcomes say it, and an rc.2 peer
+  ignores `actions`); one that is present is ignored. A response's actions keep it. `WireCompatibilityTests` checks both directions with real rc.2 payloads.
+
+**Known limits:** see [docs/moves.md](docs/moves.md#known-limits). Without a catalog the map has no
+action edges; a `problem` seen only by an `unless` read is not reported; apps whose routes mostly
+declare app moves get mostly catalog-wide lint; a stale catalog's extra entries read as never
+executed; `goto` still accepts one hop of the app's own moves.
+
 ## 1.0.0-rc.2 (2026-10-01)
 
 Fixes and documentation from three outside adoptions (`ADOPTION-FEEDBACK.md`), with no breaking

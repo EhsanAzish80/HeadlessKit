@@ -40,6 +40,7 @@ final class HeadlessSessionTests: XCTestCase {
 		XCTAssertEqual(response.context, ["count": 0, "drawerOpen": false])
 		XCTAssertEqual(response.actions.first?.name, "open-drawer")
 		XCTAssertEqual(response.actions.first?.navigatesTo, "drawer")
+		XCTAssertEqual(response.actions.first?.outcomes, [.route("drawer", when: "Always.")], "the catalog entry is the spec")
 	}
 
 	func testHelpListsBuiltInAndAppConditions() async {
@@ -91,7 +92,8 @@ final class HeadlessSessionTests: XCTestCase {
 		XCTAssertEqual(response.error?.code, .undeclaredTransition)
 		XCTAssertEqual(
 			response.error?.message,
-			"'broken-transition' on 'home' landed on 'home'; declared: about; accepted after the app's own moves: none",
+			"'broken-transition' on 'home' landed on 'home'; declared: about; accepted after the app's own moves: none"
+				+ "; if the app may do this, add .stays to the outcomes of 'broken-transition' on 'home'",
 			"the declared route passes the map check and fails on arrival"
 		)
 		XCTAssertEqual(response.route, "home")

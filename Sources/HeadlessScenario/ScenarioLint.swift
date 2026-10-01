@@ -18,19 +18,22 @@ import HeadlessKit
 /// the step. The lint is the stricter reading of a file before anything is built for it.
 ///
 /// It cannot tell a misspelt state key from a real one (`/state/nope`): nothing declares the state's
-/// shape. Action names and arguments are not checked either.
+/// shape. Action names, arguments and impossible expectations are checked only when the map has a
+/// catalog (``ActionLint``).
 package enum ScenarioLint {
 
 	/// The response document's top-level keys: the first token of every pointer must be one of them.
 	package static let responseKeys = ["id", "ok", "route", "state", "actions", "context", "result", "error", "execution"]
 
 	/// One line per problem, each prefixed with its step's location, in file order — steps, then
-	/// teardown; within a step its undeclared routes (checked against `known`; an empty `known`
-	/// checks none), then its pointers, then its placeholders.
-	package static func failures(in scenario: Scenario, known: [Route]) -> [String] {
+	/// teardown; within a step its undeclared routes (checked against the map's routes; an empty map
+	/// checks none), then its pointers, then its placeholders, then its actions (with a catalog).
+	package static func failures(in scenario: Scenario, map: NavigationMap) -> [String] {
+		let known = map.routeNames
+		let actions = ActionLint.failures(in: scenario, map: map)
 		var captured: Set<String> = []
 		var failures: [String] = []
-		for (phase, steps) in [("steps", scenario.steps), ("teardown", scenario.teardown)] {
+		for (phase, steps, actionFailures) in [("steps", scenario.steps, actions.steps), ("teardown", scenario.teardown, actions.teardown)] {
 			for (index, step) in steps.enumerated() {
 				let location = StepReport.location(phase: phase, index: index, name: step.name)
 				failures += RouteCheck.failures(in: step, phase: phase, index: index, known: known)
@@ -38,6 +41,7 @@ package enum ScenarioLint {
 				failures += placeholders(in: step).filter { captured.contains($0) == false }.map {
 					"\(location): '${\($0)}' is never captured before this step"
 				}
+				failures += actionFailures[index].map { "\(location): \($0)" }
 				// After the step's own uses: the runner captures only once its expectations hold.
 				captured.formUnion(step.capture.keys)
 			}

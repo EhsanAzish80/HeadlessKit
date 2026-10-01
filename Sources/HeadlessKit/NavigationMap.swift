@@ -9,6 +9,9 @@
 import Foundation
 
 /// One edge of the navigation map: from the route that declares it to `to`.
+///
+/// Derived, never authored: ``RouteDeclaration/transitions`` projects a route's catalog outcomes
+/// and app moves into edges, the shape every peer since protocol version 1 reads.
 public struct TransitionDeclaration: Codable, Hashable, Sendable {
 	/// The action that takes this edge; `nil` when the app moves there on its own, such as from
 	/// launching to home once it is ready.
@@ -17,33 +20,163 @@ public struct TransitionDeclaration: Codable, Hashable, Sendable {
 	/// One line saying when this edge applies.
 	public let condition: String
 
-	public init(action: String?, to: Route, condition: String) {
+	package init(action: String?, to: Route, condition: String) {
 		self.action = action
 		self.to = to
 		self.condition = condition
 	}
 
 	/// An edge to a route of the adopter's own route type, such as a `String`-backed enum.
-	public init(action: String?, to route: some RawRepresentable<String>, condition: String) {
+	package init(action: String?, to route: some RawRepresentable<String>, condition: String) {
 		self.init(action: action, to: Route(route), condition: condition)
 	}
 }
 
-/// A route of the app and the transitions that can leave it.
+/// A route of the app: its catalog of actions, when the map has one, and where the app can move
+/// from it on its own.
 public struct RouteDeclaration: Codable, Hashable, Sendable {
 	public let route: Route
 	public let summary: String
-	public let transitions: [TransitionDeclaration]
+	/// The route's catalog entries: every action it can offer, with every way each can end. `nil`
+	/// when the map has no catalog; `[]` when the route offers no actions.
+	public let actions: [ActionSpec]?
+	/// Where the app can move from this route on its own, such as from launching to home once it
+	/// is ready, or to a prompt it raises by itself.
+	public let appMoves: [ActionOutcome]
+	/// Every edge of a map file written before catalogs existed, in its order, kept verbatim so it
+	/// round-trips; only ever set by decoding a route without `actions` that has action edges.
+	package let legacyEdges: [TransitionDeclaration]
 
-	public init(route: Route, summary: String, transitions: [TransitionDeclaration] = []) {
+	public init(route: Route, summary: String, actions: [ActionSpec]? = nil, appMoves: [ActionOutcome] = []) {
 		self.route = route
 		self.summary = summary
-		self.transitions = transitions
+		self.actions = actions
+		self.appMoves = appMoves
+		self.legacyEdges = []
 	}
 
 	/// A route of the adopter's own route type, such as a `String`-backed enum.
-	public init(route: some RawRepresentable<String>, summary: String, transitions: [TransitionDeclaration] = []) {
-		self.init(route: Route(route), summary: summary, transitions: transitions)
+	public init(
+		route: some RawRepresentable<String>,
+		summary: String,
+		actions: [ActionSpec]? = nil,
+		appMoves: [ActionOutcome] = []
+	) {
+		self.init(route: Route(route), summary: summary, actions: actions, appMoves: appMoves)
+	}
+
+	/// The route's edges, as every peer since protocol version 1 reads them: one per catalog entry's
+	/// **route** outcome (`.stays` is no edge; `.route` to this route itself is one), then one
+	/// action-less edge per app move. A route decoded from an older map file keeps that file's edges,
+	/// in its order.
+	public var transitions: [TransitionDeclaration] {
+		guard legacyEdges.isEmpty else { return legacyEdges }
+		let catalog = (actions ?? []).flatMap { entry in
+			(entry.outcomes ?? []).compactMap { outcome in
+				outcome.route.map { TransitionDeclaration(action: entry.name, to: $0, condition: outcome.condition) }
+			}
+		}
+		let moves = appMoves.compactMap { move in
+			move.route.map { TransitionDeclaration(action: nil, to: $0, condition: move.condition) }
+		}
+		return catalog + moves
+	}
+
+	private enum CodingKeys: String, CodingKey {
+		case route, summary, actions, transitions
+	}
+
+	/// Strict: a map file must decode whole, its catalog included (``CatalogEntry``). App moves are
+	/// its action-less edges; its action edges are recomputed from the catalog when it has one, and
+	/// kept as legacy edges when it has none.
+	public init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		route = try container.decode(Route.self, forKey: .route)
+		summary = try container.decode(String.self, forKey: .summary)
+		actions = try container.decodeIfPresent([CatalogEntry].self, forKey: .actions)?.map(\.spec)
+		let edges = try container.decode([TransitionDeclaration].self, forKey: .transitions)
+		appMoves = edges.filter { $0.action == nil }.map { ActionOutcome.route($0.to, when: $0.condition) }
+		legacyEdges = actions == nil && edges.contains { $0.action != nil } ? edges : []
+	}
+
+	public func encode(to encoder: Encoder) throws {
+		var container = encoder.container(keyedBy: CodingKeys.self)
+		try container.encode(route, forKey: .route)
+		try container.encode(summary, forKey: .summary)
+		// Absent and empty differ: `[]` says the route offers no actions in a map that has a catalog.
+		// Without `navigatesTo`: the outcomes say it, and a peer that reads only `navigatesTo` ignores
+		// `actions`.
+		try container.encodeIfPresent(actions?.map(CatalogEntry.init(spec:)), forKey: .actions)
+		// Always sent: an older peer requires it.
+		try container.encode(transitions, forKey: .transitions)
+	}
+}
+
+/// A catalog entry as a map reads it. ``ActionSpec``'s wire decoding is lenient on purpose: an
+/// older or newer peer's field is dropped, never fatal to a response. A map is the declaration
+/// itself, and a dropped outcome set or constraint would silently check less, so here `outcomes` is
+/// required (no `navigatesTo` fallback) and a constraint that is present must read. It is written
+/// without `navigatesTo`, which the outcomes already say; one that is present is ignored.
+private struct CatalogEntry: Codable {
+	let spec: ActionSpec
+
+	init(spec: ActionSpec) {
+		self.spec = spec
+	}
+
+	func encode(to encoder: Encoder) throws {
+		try spec.encode(to: encoder, navigatesTo: false)
+	}
+
+	private enum CodingKeys: String, CodingKey {
+		case outcomes, parameters
+	}
+
+	init(from decoder: Decoder) throws {
+		let lenient = try ActionSpec(from: decoder)
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		let outcomes: [ActionOutcome]
+		do {
+			outcomes = try container.decode([ActionOutcome].self, forKey: .outcomes)
+		} catch {
+			throw DecodingError.dataCorrupted(DecodingError.Context(
+				codingPath: decoder.codingPath,
+				debugDescription: "its outcomes are missing or could not be read",
+				underlyingError: error
+			))
+		}
+		let parameters = try container.decode([CatalogParameter].self, forKey: .parameters).map(\.spec)
+		spec = ActionSpec(name: lenient.name, summary: lenient.summary, parameters: parameters, outcomes: outcomes, problem: lenient.problem)
+	}
+}
+
+/// A catalog entry's parameter as a map reads it: ``ParameterSpec``'s wire decoding drops a
+/// constraint it cannot read, which would leave the parameter silently unconstrained.
+private struct CatalogParameter: Decodable {
+	let spec: ParameterSpec
+
+	private enum CodingKeys: String, CodingKey {
+		case allowed, minimum, maximum
+	}
+
+	init(from decoder: Decoder) throws {
+		spec = try ParameterSpec(from: decoder)
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		// Absent or null is no constraint, as on the wire; anything else must read.
+		func require(_ key: CodingKeys, _ read: () throws -> Void) throws {
+			do {
+				try read()
+			} catch {
+				throw DecodingError.dataCorrupted(DecodingError.Context(
+					codingPath: decoder.codingPath,
+					debugDescription: "'\(key.stringValue)' could not be read",
+					underlyingError: error
+				))
+			}
+		}
+		try require(.allowed) { _ = try container.decodeIfPresent([String].self, forKey: .allowed) }
+		try require(.minimum) { _ = try container.decodeIfPresent(Double.self, forKey: .minimum) }
+		try require(.maximum) { _ = try container.decodeIfPresent(Double.self, forKey: .maximum) }
 	}
 }
 
@@ -72,22 +205,128 @@ public struct NavigationMap: Codable, Hashable, Sendable {
 
 	/// Whether `from` declares a transition to `to` taken by `action`. The pair is what matters: an
 	/// action renamed to an already-declared target is still undeclared.
-	public func declares(action: String, from: Route, to: Route) -> Bool {
+	package func declares(action: String, from: Route, to: Route) -> Bool {
 		declaration(for: from)?.transitions.contains { $0.action == action && $0.to == to } ?? false
 	}
 
 	/// Where `action` from `route` is declared to lead, in declaration order; empty when the map
 	/// declares no edge for it.
-	public func targets(of action: String, from route: Route) -> [Route] {
+	package func targets(of action: String, from route: Route) -> [Route] {
 		declaration(for: route)?.transitions.filter { $0.action == action }.map(\.to) ?? []
 	}
 
 	/// Where the app can move on its own in **one** step from any of `routes`: the targets of their
-	/// action-less edges.
+	/// app moves.
 	public func appMoves(from routes: Set<Route>) -> Set<Route> {
 		Set(self.routes.filter { routes.contains($0.route) }.flatMap { declaration in
-			declaration.transitions.filter { $0.action == nil }.map(\.to)
+			declaration.appMoves.compactMap(\.route)
 		})
+	}
+
+	/// Whether the map is the app's catalog of actions: a route declares `actions`. A valid map has
+	/// them on every route or on none (see ``problems``).
+	public var hasCatalog: Bool {
+		routes.contains { $0.actions != nil }
+	}
+
+	/// Everything wrong with the declaration itself, one message each, in a stable order; empty for
+	/// a valid map. The session refuses every `perform` and `goto` while this is not empty.
+	public var problems: [String] {
+		var problems: [String] = []
+		var seen: Set<Route> = []
+		var twice: [Route] = []
+		for declaration in routes {
+			if seen.insert(declaration.route).inserted == false, twice.contains(declaration.route) == false {
+				twice.append(declaration.route)
+			}
+		}
+		problems += twice.map { "route '\($0)' is declared twice" }
+		// Map-wide or nothing: a route left out of the catalog would be silently skipped by every
+		// check that reads the catalog as the inventory.
+		let outside = routes.filter { $0.actions == nil }.map { "'\($0.route)'" }
+		if hasCatalog, outside.isEmpty == false {
+			problems.append(
+				"the catalog is map-wide, but these routes declare no actions: \(outside.joined(separator: ", ")) (declare actions: [] on a route that offers none)"
+			)
+		}
+		let declared = routeNames
+		for declaration in routes {
+			let route = declaration.route
+			if let actions = declaration.actions {
+				var names: Set<String> = []
+				var repeated: [String] = []
+				for entry in actions {
+					if names.insert(entry.name).inserted == false, repeated.contains(entry.name) == false {
+						repeated.append(entry.name)
+					}
+				}
+				problems += repeated.map { "'\($0)' is declared twice on '\(route)'" }
+				for entry in actions {
+					problems += entry.problems(on: route, declaredRoutes: declared).map { "'\(entry.name)' on '\(route)': \($0)" }
+				}
+			}
+			for move in declaration.appMoves {
+				guard let target = move.route else {
+					problems.append("'\(route)' lists .stays among its app moves; an app move goes somewhere else")
+					continue
+				}
+				if declared.contains(target) == false {
+					problems.append("an app move of '\(route)' leads to '\(target)', which the map does not declare")
+				}
+			}
+		}
+		return problems
+	}
+
+	/// The catalog entry for `action` on `route`, when the map has one.
+	package func catalogEntry(_ action: String, on route: Route) -> ActionSpec? {
+		declaration(for: route)?.actions?.first { $0.name == action }
+	}
+
+	/// The **effective spec** of a live action on `route`: the one the session lists, validates
+	/// arguments against, takes with `goto` and holds the landing to. Fails with
+	/// `invalidDeclaration` when the declaration is not where the map says it must be, or is wrong.
+	///
+	/// Does not check the map's own ``problems``; the session refuses those first.
+	package func resolve(_ action: HeadlessAction, on route: Route) -> Result<ActionSpec, HeadlessError> {
+		let subject = "'\(action.name)' on '\(route)'"
+		func failure(_ message: String) -> Result<ActionSpec, HeadlessError> {
+			.failure(HeadlessError(.invalidDeclaration, message))
+		}
+		switch action.declaration {
+		case .inline(let spec):
+			guard hasCatalog == false else {
+				return failure("\(subject) declares its spec inline, but the app has a catalog: reference its entry")
+			}
+			let problems = spec.problems(on: route, declaredRoutes: isEmpty ? nil : routeNames)
+			guard problems.isEmpty else {
+				return failure("\(subject): \(problems.joined(separator: "; "))")
+			}
+			return .success(spec)
+		case .reference(let refinement):
+			guard hasCatalog else {
+				return failure("\(subject) references the catalog, but the app declares none")
+			}
+			guard let entry = catalogEntry(action.name, on: route) else {
+				let names = declaration(for: route)?.actions?.map(\.name) ?? []
+				return failure("\(subject) has no catalog entry (catalog: \(names.isEmpty ? "none" : names.joined(separator: ", ")))")
+			}
+			guard let refinement else { return .success(entry) }
+			guard refinement.isEmpty == false else {
+				return failure("\(subject) narrows to no outcomes")
+			}
+			// By target: a refinement may restate an outcome with other words, never add a landing.
+			let declared = Set((entry.outcomes ?? []).map { $0.target(from: route) })
+			if let wider = refinement.first(where: { declared.contains($0.target(from: route)) == false }) {
+				return failure("\(subject) narrows to '\(wider.target(from: route))', which the entry does not declare")
+			}
+			let narrowed = entry.narrowed(to: refinement)
+			let problems = narrowed.problems(on: route, declaredRoutes: nil)
+			guard problems.isEmpty else {
+				return failure("\(subject): \(problems.joined(separator: "; "))")
+			}
+			return .success(narrowed)
+		}
 	}
 
 	/// `routes` in declaration order; any the map does not declare follow, sorted by name.

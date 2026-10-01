@@ -11,7 +11,8 @@ import HeadlessKit
 
 /// The static check a scenario tool runs before it builds or launches anything: every route a
 /// scenario names, against a checked-in copy of the app's navigation map; every pointer, against
-/// the response document's keys; and every `${name}`, against the captures of the steps before it.
+/// the response document's keys; every `${name}`, against the captures of the steps before it; and,
+/// when the map has a catalog, every action, its arguments and the routes it can land on.
 ///
 /// It is an early filter only. The running app's handshake is authoritative: the runner checks the
 /// routes again after each launch, against what that build declares. With `NavigationMap.empty`
@@ -53,32 +54,51 @@ public struct HeadlessRouteLint: Sendable {
 	}
 
 	public let map: NavigationMap
+	/// The file the map was read from, to say where its problems are; `nil` for a map given as a value.
+	private let mapFile: URL?
 
 	public init(map: NavigationMap) {
 		self.map = map
+		self.mapFile = nil
 	}
 
 	/// Loads the map from `mapFile`, a checked-in copy of the app's declaration. A missing,
 	/// unreadable, undecodable or empty map throws `MapUnavailable` naming the file; a caller that
-	/// knows how its map is regenerated can catch it and say so.
+	/// knows how its map is regenerated can catch it and say so. So does a catalog that does not
+	/// read whole: the map's decoding refuses an outcome set or a parameter constraint the lenient
+	/// wire decoding would drop.
 	public init(mapFile: URL) throws {
 		let decoded: NavigationMap
+		let data: Data
 		do {
-			decoded = try HeadlessCoding.makeDecoder().decode(NavigationMap.self, from: Data(contentsOf: mapFile))
+			data = try Data(contentsOf: mapFile)
+			decoded = try HeadlessCoding.makeDecoder().decode(NavigationMap.self, from: data)
 		} catch {
-			throw MapUnavailable(description: "cannot read the navigation map \(mapFile.path): \(error)")
+			throw MapUnavailable(description: "cannot read the navigation map \(mapFile.path): \(ScenarioLint.message(for: error))")
 		}
 		// An empty map declares no routes, and the check would then pass every scenario unchecked.
 		guard decoded.isEmpty == false else {
 			throw MapUnavailable(description: "the navigation map \(mapFile.path) declares no routes")
 		}
-		self.init(map: decoded)
+		self.map = decoded
+		self.mapFile = mapFile
+	}
+
+	/// The map's own problems (``NavigationMap/problems``), one line each, prefixed with its file.
+	/// A map with problems checks no scenario: the app refuses every `perform` and `goto` until
+	/// its declaration is fixed.
+	public var mapProblems: [String] {
+		map.problems.map { "\(mapFile?.path ?? "the navigation map"): \($0)" }
 	}
 
 	/// One line per problem, each with its step: a route the map does not declare, a pointer that
-	/// cannot address the response, a `${name}` no earlier step captures.
+	/// cannot address the response, a `${name}` no earlier step captures, and, when the map has a
+	/// catalog, an action or arguments no entry accepts and an expectation that cannot hold. Only
+	/// ``mapProblems`` when the map has any.
 	public func failures(in scenario: Scenario) -> [String] {
-		ScenarioLint.failures(in: scenario, known: map.routeNames)
+		let problems = mapProblems
+		guard problems.isEmpty else { return problems }
+		return ScenarioLint.failures(in: scenario, map: map)
 	}
 
 	/// Loads and checks each file, in order; a file that does not load is an outcome, not a throw.

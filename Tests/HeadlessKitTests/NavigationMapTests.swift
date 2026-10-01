@@ -84,9 +84,12 @@ final class NavigationMapTests: XCTestCase {
 		let driver = InProcessDriver(session: session)
 		let routes = await driver.declaredRoutes()
 		XCTAssertEqual(routes, CounterApp.declaredMap.routeNames)
+		// The session reads the map once; an app without one is a fresh session.
 		app.navigationMap = .empty
-		XCTAssertNil(session.serverHello.routes)
-		let none = await driver.declaredRoutes()
+		XCTAssertEqual(session.serverHello.routes, CounterApp.declaredMap.routeNames, "read once, kept for the connection")
+		let undeclared = HeadlessSession(application: app)
+		XCTAssertNil(undeclared.serverHello.routes)
+		let none = await InProcessDriver(session: undeclared).declaredRoutes()
 		XCTAssertNil(none)
 	}
 
@@ -121,6 +124,9 @@ final class NavigationMapTests: XCTestCase {
 		let drawer = transitions(of: "drawer", in: result)
 		XCTAssertNil(drawer["close"]?.value(at: "/open"), "only the current route's transitions are open")
 		XCTAssertEqual(result?.value(at: "/undeclared"), [])
+		XCTAssertEqual(result?.value(at: "/problems"), [])
+		XCTAssertEqual(result?.value(at: "/routes/0/actions/0/name"), "open-drawer", "a catalog travels with its route")
+		XCTAssertEqual(result?.value(at: "/routes/2/actions"), [], "a route that offers nothing says so")
 
 		_ = await send(.goto("drawer"))
 		let moved = await send(.map)
@@ -129,44 +135,46 @@ final class NavigationMapTests: XCTestCase {
 		XCTAssertNil(transitions(of: "home", in: moved.result)["open-drawer"]?.value(at: "/open"))
 	}
 
-	func testAnActionWithoutADestinationIsAvailableNotOpen() async {
+	func testAnActionWithSeveralOutcomesIsAvailableNotOpen() async {
+		// `increment` stays or, only in this test, opens the drawer: where it leads is decided when it runs.
+		let catalog = HomeScreen.catalog.map { entry in
+			entry.name == "increment"
+				? ActionSpec(entry.name, summary: entry.summary, parameters: entry.parameters,
+							 outcomes: [.stays, .route("drawer", when: "Only in this test.")])
+				: entry
+		} + [ActionSpec("close", summary: "", outcomes: [.route("about", when: "Not offered here.")])]
 		app.navigationMap = NavigationMap(routes: [
-			RouteDeclaration(route: "home", summary: "", transitions: [
-				TransitionDeclaration(action: "open-drawer", to: "drawer", condition: "Always."),
-				TransitionDeclaration(action: "broken-transition", to: "about", condition: "Always."),
-				// `increment` offers no `navigatesTo`: where it leads is decided when it runs.
-				TransitionDeclaration(action: "increment", to: "drawer", condition: "Only in this test."),
-				TransitionDeclaration(action: "close", to: "home", condition: "Not offered here."),
-				TransitionDeclaration(action: nil, to: "drawer", condition: "On its own.")
-			]),
-			RouteDeclaration(route: "drawer", summary: ""),
-			RouteDeclaration(route: "about", summary: "")
+			RouteDeclaration(route: "home", summary: "", actions: catalog, appMoves: [.route("drawer", when: "On its own.")]),
+			RouteDeclaration(route: "drawer", summary: "", actions: []),
+			RouteDeclaration(route: "about", summary: "", actions: [])
 		])
 		let home = transitions(of: "home", in: await send(.map).result)
 		XCTAssertEqual(home["increment"]?.value(at: "/available"), true)
 		XCTAssertNil(home["increment"]?.value(at: "/open"))
+		XCTAssertEqual(home["open-drawer"]?.value(at: "/open"), true)
 		XCTAssertNil(home["close"]?.value(at: "/open"), "an action not offered now is neither open nor available")
 		XCTAssertNil(home["close"]?.value(at: "/available"))
 		XCTAssertEqual(home["(automatic)"], ["to": "drawer", "condition": "On its own."],
 			"a transition the app takes by itself is never open or available")
 	}
 
-	func testUndeclaredListsLiveTransitionsTheMapLacks() async {
-		// (a) `broken-transition` is missing; (b) `open-drawer` is declared under another name, to
-		// the same target — the pair is what counts, so the live action is still undeclared.
+	/// Without a catalog, an inline outcome to a route the map does not declare is drift: listed
+	/// in `undeclared` and `problems`, and the action is refused before its handler runs.
+	func testUndeclaredListsLiveOutcomesToRoutesTheMapLacks() async {
 		app.navigationMap = NavigationMap(routes: [
-			RouteDeclaration(route: "home", summary: "", transitions: [
-				TransitionDeclaration(action: "show-drawer", to: "drawer", condition: "Always.")
-			]),
-			RouteDeclaration(route: "drawer", summary: ""),
+			RouteDeclaration(route: "home", summary: ""),
 			RouteDeclaration(route: "about", summary: "")
 		])
 		let result = await send(.map).result
-		XCTAssertEqual(result?.value(at: "/undeclared"), [
-			["action": "open-drawer", "to": "drawer"],
-			["action": "broken-transition", "to": "about"]
+		XCTAssertEqual(result?.value(at: "/undeclared"), [["action": "open-drawer", "to": "drawer"]])
+		XCTAssertEqual(result?.value(at: "/problems"), [
+			"'open-drawer' on 'home': an outcome leads to 'drawer', which the map does not declare"
 		])
-		XCTAssertNil(transitions(of: "home", in: result)["show-drawer"]?.value(at: "/open"))
+		XCTAssertEqual(result?.value(at: "/routes/0/transitions"), [], "no catalog, no action edges")
+		let refused = await send(.perform(action: "open-drawer", arguments: [:]))
+		XCTAssertEqual(refused.error?.code, .invalidDeclaration)
+		XCTAssertEqual(app.performed, [])
+		XCTAssertNil(refused.execution)
 	}
 
 	func testAnAppWithoutAMapStillAnswersMap() async {
@@ -251,6 +259,8 @@ final class NavigationMapTests: XCTestCase {
 	}
 
 	func testTheMapIsCodableAndAnswersQuestions() throws {
+		XCTAssertEqual(CounterApp.declaredMap.problems, [])
+		XCTAssertTrue(CounterApp.declaredMap.hasCatalog)
 		let map = CounterApp.declaredMap
 		let json = try encode(map)
 		XCTAssertEqual(try decode(NavigationMap.self, json), map)
@@ -285,18 +295,28 @@ final class NavigationMapTests: XCTestCase {
 			TransitionDeclaration(action: "open-drawer", to: AppRoute.drawer, condition: "Always."),
 			TransitionDeclaration(action: "open-drawer", to: "drawer", condition: "Always.")
 		)
-		let action = HeadlessAction("open-drawer", summary: "Opens the drawer.", navigatesTo: AppRoute.drawer) { _ in nil }
-		XCTAssertEqual(action.spec.navigatesTo, "drawer")
+		XCTAssertEqual(ActionOutcome.route(AppRoute.drawer), .route("drawer"))
+		XCTAssertEqual(
+			RouteDeclaration(route: AppRoute.home, summary: "Home.", appMoves: [.route(AppRoute.drawer, when: "On its own.")]).transitions,
+			[TransitionDeclaration(action: nil, to: "drawer", condition: "On its own.")]
+		)
+		let action = HeadlessAction("open-drawer", summary: "Opens the drawer.", outcomes: [.route(AppRoute.drawer)]) { _ in nil }
+		XCTAssertEqual(Self.inlineSpec(of: action)?.navigatesTo, "drawer")
 
-		// A `Route`, a string literal and `nil` still take the existing initializers.
+		// A `Route` and a string literal still take the existing initializers.
 		let route: Route = "drawer"
 		XCTAssertEqual(Route(route), route)
 		XCTAssertEqual(Route("home"), "home")
 		XCTAssertEqual(RouteDeclaration(route: route, summary: "").route, route)
 		XCTAssertEqual(TransitionDeclaration(action: nil, to: route, condition: "").to, route)
-		XCTAssertEqual(HeadlessAction("a", summary: "", navigatesTo: route) { _ in nil }.spec.navigatesTo, route)
-		XCTAssertEqual(HeadlessAction("b", summary: "", navigatesTo: "home") { _ in nil }.spec.navigatesTo, "home")
-		XCTAssertNil(HeadlessAction("c", summary: "", navigatesTo: nil) { _ in nil }.spec.navigatesTo)
-		XCTAssertNil(HeadlessAction("d", summary: "") { _ in nil }.spec.navigatesTo)
+		XCTAssertEqual(Self.inlineSpec(of: HeadlessAction("a", summary: "", outcomes: [.route(route)]) { _ in nil })?.navigatesTo, route)
+		XCTAssertEqual(Self.inlineSpec(of: HeadlessAction("b", summary: "", outcomes: [.route("home")]) { _ in nil })?.navigatesTo, "home")
+		XCTAssertNil(Self.inlineSpec(of: HeadlessAction("d", summary: "") { _ in nil })?.navigatesTo)
+		XCTAssertEqual(Self.inlineSpec(of: HeadlessAction("d", summary: "") { _ in nil })?.outcomes, [.stays])
+	}
+
+	private static func inlineSpec(of action: HeadlessAction) -> ActionSpec? {
+		guard case .inline(let spec) = action.declaration else { return nil }
+		return spec
 	}
 }

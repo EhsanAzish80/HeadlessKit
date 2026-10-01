@@ -63,6 +63,10 @@ public struct HeadlessError: Error, Codable, Hashable, Sendable, CustomStringCon
 		/// The action ran, and the app ended up on a route it does not declare: the adapter
 		/// and the app disagree about navigation.
 		public static let undeclaredTransition = Code(rawValue: "undeclaredTransition")
+		/// The adapter's declaration is wrong — the navigation map, or where or how a live action
+		/// declares its spec — as opposed to `undeclaredTransition`, where the app went somewhere
+		/// the declaration does not allow. Refused before any handler runs, so nothing changed.
+		public static let invalidDeclaration = Code(rawValue: "invalidDeclaration")
 		public static let timeout = Code(rawValue: "timeout")
 		public static let unauthorized = Code(rawValue: "unauthorized")
 		public static let protocolMismatch = Code(rawValue: "protocolMismatch")

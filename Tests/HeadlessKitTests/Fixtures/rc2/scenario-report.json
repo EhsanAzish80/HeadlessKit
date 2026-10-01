@@ -1,0 +1,28 @@
+[
+  {
+    "completedAllSteps" : true,
+    "durationSeconds" : 1,
+    "scenario" : "s",
+    "steps" : [
+      {
+        "bestEffort" : false,
+        "command" : "perform",
+        "execution" : {
+          "action" : "open-drawer",
+          "milliseconds" : 0,
+          "origin" : "home"
+        },
+        "failures" : [
+
+        ],
+        "index" : 0,
+        "phase" : "steps",
+        "route" : "drawer",
+        "skipped" : false
+      }
+    ],
+    "teardown" : [
+
+    ]
+  }
+]
