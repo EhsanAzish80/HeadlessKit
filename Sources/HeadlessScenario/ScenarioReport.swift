@@ -93,6 +93,11 @@ public struct StepReport: Codable, Sendable, Equatable {
 	/// The handler the app ran for the step, from its response — passing or failing; absent when
 	/// no handler ran or the step was not sent.
 	public let execution: HeadlessExecution?
+	/// A `perform`'s action name: substituted when its `${…}` resolved, else as written; absent for
+	/// any other command.
+	public let action: String?
+	/// The code of the error the app answered with, when it answered with one.
+	public let errorCode: String?
 
 	/// How a skipped step is described wherever it is listed.
 	public static let skippedNote = "skipped: unless held"
@@ -113,11 +118,11 @@ public struct StepReport: Codable, Sendable, Equatable {
 	}
 
 	private enum CodingKeys: String, CodingKey {
-		case phase, index, name, installation, command, route, failures, response, bestEffort, skipped, execution
+		case phase, index, name, installation, command, route, failures, response, bestEffort, skipped, execution, action, errorCode
 	}
 
-	/// Reads reports written before `bestEffort`, `skipped` or `execution` existed as neither, like
-	/// `Step` does.
+	/// Reads reports written before `bestEffort`, `skipped`, `execution`, `action` or `errorCode`
+	/// existed as neither, like `Step` does.
 	public init(from decoder: Decoder) throws {
 		let container = try decoder.container(keyedBy: CodingKeys.self)
 		phase = try container.decode(String.self, forKey: .phase)
@@ -131,6 +136,8 @@ public struct StepReport: Codable, Sendable, Equatable {
 		bestEffort = try container.decodeIfPresent(Bool.self, forKey: .bestEffort) ?? false
 		skipped = try container.decodeIfPresent(Bool.self, forKey: .skipped) ?? false
 		execution = try container.decodeIfPresent(HeadlessExecution.self, forKey: .execution)
+		action = try container.decodeIfPresent(String.self, forKey: .action)
+		errorCode = try container.decodeIfPresent(String.self, forKey: .errorCode)
 	}
 
 	public init(
@@ -144,7 +151,9 @@ public struct StepReport: Codable, Sendable, Equatable {
 		response: JSONValue? = nil,
 		bestEffort: Bool = false,
 		skipped: Bool = false,
-		execution: HeadlessExecution? = nil
+		execution: HeadlessExecution? = nil,
+		action: String? = nil,
+		errorCode: String? = nil
 	) {
 		self.phase = phase
 		self.index = index
@@ -157,6 +166,8 @@ public struct StepReport: Codable, Sendable, Equatable {
 		self.bestEffort = bestEffort
 		self.skipped = skipped
 		self.execution = execution
+		self.action = action
+		self.errorCode = errorCode
 	}
 }
 

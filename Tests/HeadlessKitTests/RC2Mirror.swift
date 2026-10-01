@@ -11,11 +11,13 @@
 // change being tested breaks rc.2 peers.
 //
 // Copied: `ParameterSpec` and `ActionSpec` (Screens.swift), `TransitionDeclaration`,
-// `RouteDeclaration` and `NavigationMap` (NavigationMap.swift), and `Response` (Wire.swift) —
+// `RouteDeclaration` and `NavigationMap` (NavigationMap.swift), `Response` (Wire.swift), and
+// `ScenarioReport` and `StepReport` (HeadlessScenario's ScenarioReport.swift) —
 // stored properties, initializers, `CodingKeys` and `init(from:)`. Omitted, because they do not
 // affect decoding: the `some RawRepresentable<String>` convenience initializers, `NavigationMap`'s
 // query helpers (`declaration(for:)`, `declares`, `targets`, `appMoves`, `ordered`, `closest`, …)
-// and `Response.document`. Doc comments are trimmed.
+// and `Response.document`, and the reports' memberwise initializers and derived members
+// (`passed`, `failures`, `location`, …). Doc comments are trimmed.
 //
 // `Route`, `JSONValue`, `HeadlessError` and `HeadlessExecution` are this build's: their wire shape
 // is unchanged since rc.2 (`git diff v1.0.0-rc.2 -- Sources/HeadlessKit/Wire.swift
@@ -172,5 +174,51 @@ struct RC2Response: Codable, Sendable, Equatable {
 				debugDescription: "'ok' is \(ok) but 'error' is \(error == nil ? "absent" : "present")"
 			)
 		}
+	}
+}
+
+/// v1.0.0-rc.2 `ScenarioReport`.
+struct RC2ScenarioReport: Codable, Sendable, Equatable {
+
+	public let scenario: String
+	public let setupFailure: String?
+	public let steps: [RC2StepReport]
+	public let teardown: [RC2StepReport]
+	public let completedAllSteps: Bool
+	public let durationSeconds: Double
+}
+
+/// v1.0.0-rc.2 `StepReport`.
+struct RC2StepReport: Codable, Sendable, Equatable {
+
+	public let phase: String
+	public let index: Int
+	public let name: String?
+	public let installation: String?
+	public let command: String
+	public let route: Route?
+	public let failures: [String]
+	public let response: JSONValue?
+	public let bestEffort: Bool
+	public let skipped: Bool
+	public let execution: HeadlessExecution?
+
+	private enum CodingKeys: String, CodingKey {
+		case phase, index, name, installation, command, route, failures, response, bestEffort, skipped, execution
+	}
+
+	public init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		phase = try container.decode(String.self, forKey: .phase)
+		index = try container.decode(Int.self, forKey: .index)
+		name = try container.decodeIfPresent(String.self, forKey: .name)
+		installation = try container.decodeIfPresent(String.self, forKey: .installation)
+		command = try container.decode(String.self, forKey: .command)
+		route = try container.decodeIfPresent(Route.self, forKey: .route)
+		failures = try container.decode([String].self, forKey: .failures)
+		response = try container.decodeIfPresent(JSONValue.self, forKey: .response)
+		bestEffort = try container.decodeIfPresent(Bool.self, forKey: .bestEffort) ?? false
+		skipped = try container.decodeIfPresent(Bool.self, forKey: .skipped) ?? false
+		execution = try container.decodeIfPresent(HeadlessExecution.self, forKey: .execution)
 	}
 }

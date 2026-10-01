@@ -32,15 +32,15 @@ public enum AppMoves: String, Sendable, CaseIterable {
 /// way of a chain of the app's own moves back to where it started. Only a declared target counts
 /// as staying: an action that declares only moves and lands where it started fails, even when an
 /// app move would lead back there.
-struct AcceptedLandings: Equatable {
+package struct AcceptedLandings: Equatable {
 	/// What the action declares, for a message: `stays` first when it declares `.stays`, then its
 	/// other targets in map order.
-	let declared: [String]
+	package let declared: [String]
 	/// What the app's own moves add, in map order.
-	let appMoves: [Route]
-	let accepted: Set<Route>
+	package let appMoves: [Route]
+	package let accepted: Set<Route>
 
-	init(outcomes: [ActionOutcome], origin: Route, map: NavigationMap, appMoves mode: AppMoves) {
+	package init(outcomes: [ActionOutcome], origin: Route, map: NavigationMap, appMoves mode: AppMoves) {
 		let targets = Set(outcomes.map { $0.target(from: origin) })
 		let hop = map.isEmpty == false && mode == .oneHop ? map.appMoves(from: targets) : []
 		var accepted = targets.union(hop)

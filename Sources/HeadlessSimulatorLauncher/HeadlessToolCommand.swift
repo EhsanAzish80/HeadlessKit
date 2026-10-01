@@ -23,8 +23,9 @@ enum HeadlessToolCommand: Equatable {
 	case exec(installation: String, format: HeadlessExecFormat, command: Command)
 	case down(installation: String)
 	case reset(installation: String)
-	/// `report` is the file `--report` names, relative to the working directory.
-	case test(noBuild: Bool, lint: Bool, appMoves: AppMoves, report: String?, files: [String])
+	/// `report` is the file `--report` names, relative to the working directory. `coverage` prints
+	/// the adapter action coverage after the run.
+	case test(noBuild: Bool, lint: Bool, coverage: Bool, appMoves: AppMoves, report: String?, files: [String])
 
 	static func parse(_ arguments: [String], upOptions: [HeadlessUpOption]) throws -> HeadlessToolCommand {
 		try checkNames(of: upOptions)
@@ -65,16 +66,21 @@ enum HeadlessToolCommand: Equatable {
 			if scanned.isHelp { return .help }
 			return verb == "down" ? .down(installation: scanned.state) : .reset(installation: scanned.state)
 		case "test":
-			let scanned = try scan(rest, options: [.noBuild, .lint, .appMoves, .report], positionals: .interleaved)
+			let scanned = try scan(rest, options: [.noBuild, .lint, .coverage, .appMoves, .report], positionals: .interleaved)
 			if scanned.isHelp { return .help }
 			let lint = scanned.flags.contains(OptionSpec.lint.name)
+			let coverage = scanned.flags.contains(OptionSpec.coverage.name)
 			let report = scanned.single(OptionSpec.report.name)
 			if lint, report != nil {
 				throw HeadlessUsageError("--report records a run, and --lint runs nothing; use one or the other")
 			}
+			if lint, coverage {
+				throw HeadlessUsageError("--coverage reports what a run executed, and --lint runs nothing; use one or the other")
+			}
 			return .test(
 				noBuild: scanned.flags.contains(OptionSpec.noBuild.name),
 				lint: lint,
+				coverage: coverage,
 				appMoves: try scanned.appMoves(),
 				report: report,
 				files: scanned.positionals
@@ -110,9 +116,12 @@ enum HeadlessToolCommand: Equatable {
 			"                          exec --format declaration map > HeadlessMap.json",
 			"  test:",
 			"    --no-build            Use the app already built instead of building first.",
-			"    --lint                Only check the scenarios: schema, JSON pointers, ${…} captures, and routes against the",
-			"                          navigation map when one is configured. No build, no simulator.",
+			"    --lint                Only check the scenarios: schema, JSON pointers, ${…} captures, routes against the",
+			"                          navigation map when one is configured, and actions, arguments and impossible",
+			"                          expectations when the map has a catalog. No build, no simulator.",
 			"    --report <file>       Also write every scenario's report to <file> as a JSON array, failures included.",
+			"    --coverage            After the run, print which (route, action) pairs of the map's catalog the scenarios",
+			"                          executed, and which were rejected, skipped or never reached. Needs a map with a catalog.",
 			"    <file> …              Scenario files."
 		]
 		if upOptions.isEmpty == false {
@@ -160,6 +169,7 @@ enum HeadlessToolCommand: Equatable {
 		static let format = OptionSpec(name: "format", takesValue: true, isRepeatable: false)
 		static let noBuild = OptionSpec(name: "no-build", takesValue: false, isRepeatable: false)
 		static let lint = OptionSpec(name: "lint", takesValue: false, isRepeatable: false)
+		static let coverage = OptionSpec(name: "coverage", takesValue: false, isRepeatable: false)
 		static let report = OptionSpec(name: "report", takesValue: true, isRepeatable: false)
 
 		init(name: String, takesValue: Bool, isRepeatable: Bool) {

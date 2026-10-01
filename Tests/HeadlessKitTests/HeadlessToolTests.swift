@@ -156,15 +156,28 @@ final class HeadlessToolCommandTests: XCTestCase {
 	func testTestTakesFlagsOptionsAndFilesInAnyOrderAndEverythingAfterDoubleDashAsFiles() throws {
 		XCTAssertEqual(
 			try parse(["test", "x.json", "--no-build", "y.json", "--app-moves", "off", "--lint", "--", "--z.json"]),
-			.test(noBuild: true, lint: true, appMoves: .off, report: nil, files: ["x.json", "y.json", "--z.json"])
+			.test(noBuild: true, lint: true, coverage: false, appMoves: .off, report: nil, files: ["x.json", "y.json", "--z.json"])
 		)
-		XCTAssertEqual(try parse(["test"]), .test(noBuild: false, lint: false, appMoves: .oneHop, report: nil, files: []))
+		XCTAssertEqual(try parse(["test"]), .test(noBuild: false, lint: false, coverage: false, appMoves: .oneHop, report: nil, files: []))
 		XCTAssertEqual(
 			try parse(["test", "x.json", "--report", "out.json", "--no-build"]),
-			.test(noBuild: true, lint: false, appMoves: .oneHop, report: "out.json", files: ["x.json"])
+			.test(noBuild: true, lint: false, coverage: false, appMoves: .oneHop, report: "out.json", files: ["x.json"])
+		)
+		XCTAssertEqual(
+			try parse(["test", "--coverage", "x.json"]),
+			.test(noBuild: false, lint: false, coverage: true, appMoves: .oneHop, report: nil, files: ["x.json"])
 		)
 		assertUsageError(["test", "--report", "a.json", "--report=b.json"], containing: "--report given more than once")
 		assertUsageError(["test", "--report"], containing: "--report expects a value")
+	}
+
+	/// `--lint` runs nothing, so there is nothing to measure either.
+	func testCoverageWithLintIsAUsageError() {
+		assertUsageError(["test", "--lint", "--coverage"], containing: "--coverage reports what a run executed, and --lint runs nothing")
+		assertUsageError(["test", "--coverage", "--coverage"], containing: "--coverage given more than once")
+		XCTAssertThrowsError(try parse(["test", "x.json", "--coverage", "--lint"])) { error in
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 64)
+		}
 	}
 
 	/// `--lint` runs nothing, so there is no run to report.
@@ -251,6 +264,7 @@ final class HeadlessToolCommandTests: XCTestCase {
 		XCTAssertTrue(usage.contains("--flag <value>        Pin a flag, key=true|false. (repeatable)"), usage)
 		XCTAssertTrue(usage.contains("--mode <value>        One mode."), usage)
 		XCTAssertTrue(usage.contains("--report <file>"), usage)
+		XCTAssertTrue(usage.contains("--coverage            After the run, print"), usage)
 		XCTAssertTrue(usage.contains("exec --format declaration map > HeadlessMap.json"), usage)
 	}
 
@@ -930,6 +944,119 @@ final class HeadlessSimulatorTests: XCTestCase {
 			"  ✓ teardown[0] perform increment: home → home",
 			#"  – teardown[1] "again" perform close (skipped: unless held) → home"#
 		], "\(output.lines)")
+	}
+
+	// MARK: Actions and coverage
+
+	/// Runs `words` with `map` (encoded to a file) as the project's map; what was printed, the error,
+	/// and every process call.
+	private func runTool(_ words: [String], map: NavigationMap?) async throws -> (lines: [String], error: (any Error)?, calls: [[String]]) {
+		var project = ToolTestProject(app: directory)
+		if let map {
+			let file = directory.appendingPathComponent("map.json")
+			try HeadlessCoding.makeEncoder().encode(map).write(to: file)
+			project.navigationMap = file
+		}
+		let processes = FakeProcesses { _ in deviceList([]) }
+		let output = OutputLines()
+		var environment = environment(processes, output)
+		environment.scenarioLauncher = FakeLauncher()
+		do {
+			try await HeadlessTool.run(words, project: project, environment: environment)
+			return (output.lines, nil, processes.calls)
+		} catch {
+			return (output.lines, error, processes.calls)
+		}
+	}
+
+	private func scenarioFile(_ name: String, steps: String) throws -> String {
+		let file = directory.appendingPathComponent("\(name).json")
+		try Data(#"{ "schemaVersion": 1, "name": "\#(name)", "installations": { "a": {} }, "steps": \#(steps) }"#.utf8).write(to: file)
+		return file.path
+	}
+
+	func testLintChecksActionsAgainstTheCatalog() async throws {
+		let typo = try scenarioFile("typo", steps: #"[ { "perform": { "action": "incremnt" } } ]"#)
+		let linted = try await runTool(["test", "--lint", typo], map: CounterApp.declaredMap)
+		XCTAssertEqual(linted.error.map(HeadlessTool.exitCode(for:)), 1)
+		XCTAssertEqual(linted.lines, [
+			"✗ typo",
+			"   steps[0]: unknown action 'incremnt' (no route declares it)",
+			"1 of 1 scenario(s) failed the check."
+		])
+		XCTAssertEqual(linted.calls, [])
+	}
+
+	/// A map without a catalog says so, in one line beside the summary.
+	func testLintWithAMapWithoutACatalogSaysActionChecksAreSkipped() async throws {
+		let good = try scenarioFile("good", steps: #"[ { "perform": { "action": "anything" }, "expect": [ { "route": "home" } ] } ]"#)
+		let map = NavigationMap(routes: [RouteDeclaration(route: "home", summary: "Home.")])
+		let linted = try await runTool(["test", "--lint", good], map: map)
+		XCTAssertNil(linted.error)
+		XCTAssertEqual(linted.lines, ["✓ good", "Action checks skipped: the map has no catalog.", "All 1 scenario(s) passed the check."])
+		let withCatalog = try await runTool(["test", "--lint", try scenarioFile("good2", steps: "[]")], map: CounterApp.declaredMap)
+		XCTAssertEqual(withCatalog.lines, ["✓ good2", "All 1 scenario(s) passed the check."])
+	}
+
+	/// A map with problems is refused before any scenario is checked, with or without `--lint`.
+	func testAMapWithProblemsIsRefusedBeforeAnyScenario() async throws {
+		let good = try scenarioFile("good", steps: "[]")
+		let invalid = NavigationMap(routes: [
+			RouteDeclaration(route: "home", summary: "", actions: []),
+			RouteDeclaration(route: "drawer", summary: "")
+		])
+		let path = directory.appendingPathComponent("map.json").path
+		for words in [["test", "--lint", good], ["test", good]] {
+			let result = try await runTool(words, map: invalid)
+			XCTAssertEqual(result.error.map(HeadlessTool.exitCode(for:)), 1, "\(words)")
+			XCTAssertNil(result.error.flatMap(HeadlessTool.message(for:)), "printed, not thrown: \(words)")
+			XCTAssertEqual(result.lines, invalid.problems.map { "\(path): \($0)" } + [
+				"The navigation map has 1 problem(s); fix the adapter's declaration and regenerate the map file. No scenario was checked."
+			], "\(words)")
+			XCTAssertEqual(result.calls, [], "\(words)")
+		}
+	}
+
+	func testCoverageNeedsAMapWithACatalog() async throws {
+		let good = try scenarioFile("good", steps: "[]")
+		let withoutMap = try await runTool(["test", "--coverage", good], map: nil)
+		XCTAssertEqual(withoutMap.error.map(HeadlessTool.exitCode(for:)), 64)
+		XCTAssertEqual(withoutMap.error.flatMap(HeadlessTool.message(for:)),
+			#"--coverage needs a navigation map with a catalog; none is configured (headless.json "map")"#)
+		let withoutCatalog = try await runTool(["test", "--coverage", good], map: NavigationMap(routes: [RouteDeclaration(route: "home", summary: "")]))
+		XCTAssertEqual(withoutCatalog.error.map(HeadlessTool.exitCode(for:)), 64)
+		XCTAssertTrue(withoutCatalog.error.flatMap(HeadlessTool.message(for:))?.contains("the configured map has none") == true,
+			"\(String(describing: withoutCatalog.error))")
+		XCTAssertEqual(withoutMap.lines + withoutCatalog.lines, [], "refused before anything runs")
+		XCTAssertEqual(withoutMap.calls + withoutCatalog.calls, [])
+	}
+
+	/// After the summary, passing or failing; the exit status is the run's.
+	func testCoverageIsPrintedAfterTheSummaryAndLeavesTheExitStatus() async throws {
+		let steps = #"""
+		[ { "perform": { "action": "increment" } },
+		  { "perform": { "action": "rename" }, "expect": [ { "error": "invalidArgument" } ] },
+		  { "goto": "drawer" },
+		  { "perform": { "action": "close" } } ]
+		"""#
+		let coverage = [
+			"Adapter action coverage: 3 of 12 declared pairs executed.",
+			"  never executed: home increment-later, home increment-slowly, home broken-transition, home reject, home crash, "
+				+ "drawer settings-from-header, drawer settings-from-footer, drawer profile",
+			"  rejected only: home rename (invalidArgument)"
+		]
+		let passing = try await runTool(["test", "--no-build", "--coverage", try scenarioFile("pass", steps: steps)], map: CounterApp.declaredMap)
+		XCTAssertNil(passing.error)
+		XCTAssertEqual(Array(passing.lines.suffix(2)), ["All 1 scenario(s) passed.", coverage.joined(separator: "\n")], "\(passing.lines)")
+
+		let failingSteps = steps.replacingOccurrences(of: #"{ "action": "close" } }"#, with: #"{ "action": "close" }, "expect": [ { "equals": { "pointer": "/state/count", "value": 99 } } ] }"#)
+		let failing = try await runTool(["test", "--no-build", "--coverage", try scenarioFile("fail", steps: failingSteps)], map: CounterApp.declaredMap)
+		XCTAssertEqual(failing.error.map(HeadlessTool.exitCode(for:)), 1)
+		XCTAssertEqual(Array(failing.lines.suffix(2)), ["1 of 1 scenario(s) failed: fail", coverage.joined(separator: "\n")], "\(failing.lines)")
+
+		let without = try await runTool(["test", "--no-build", try scenarioFile("plain", steps: steps)], map: CounterApp.declaredMap)
+		XCTAssertNil(without.error)
+		XCTAssertEqual(without.lines.last, "All 1 scenario(s) passed.", "no coverage unless asked")
 	}
 
 	/// The run's own `terminate` is numbered after the teardown steps that ran, so its index can

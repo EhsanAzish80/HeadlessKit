@@ -337,4 +337,101 @@ final class WireCompatibilityTests: XCTestCase {
 		XCTAssertEqual(old.actions.first { $0.name == "open" }?.navigatesTo, "drawer")
 		XCTAssertEqual(old.actions.first { $0.name == "wander" }?.navigatesTo, "nowhere")
 	}
+
+	// MARK: - Step reports
+
+	/// rc.2's report reads with neither new field, and this build writes that report byte for byte:
+	/// the new fields are absent when nil.
+	func testAnRC2ScenarioReportReadsWithoutActionOrErrorCodeAndIsWrittenTheSame() throws {
+		let file = try fixture("scenario-report.json")
+		let step = try XCTUnwrap(try decode([ScenarioReport].self, file).first?.steps.first)
+		XCTAssertNil(step.action)
+		XCTAssertNil(step.errorCode)
+		let rebuilt = [ScenarioReport(
+			scenario: "s",
+			setupFailure: nil,
+			steps: [StepReport(
+				phase: "steps", index: 0, name: nil, installation: nil, command: "perform", route: "drawer", failures: [],
+				execution: HeadlessExecution(action: "open-drawer", origin: "home", milliseconds: 0)
+			)],
+			teardown: [],
+			completedAllSteps: true,
+			durationSeconds: 1
+		)]
+		XCTAssertEqual(String(decoding: try encodePretty(rebuilt), as: UTF8.self), String(decoding: file, as: UTF8.self))
+	}
+
+	func testAnRC2PeerReadsAReportWithActionAndErrorCode() throws {
+		let report = ScenarioReport(
+			scenario: "s",
+			setupFailure: nil,
+			steps: [StepReport(
+				phase: "steps", index: 0, name: "count", installation: "a", command: "perform", route: "home",
+				failures: ["expected error 'unknownAction', got 'invalidArgument'"], action: "count", errorCode: "invalidArgument"
+			)],
+			teardown: [StepReport(
+				phase: "teardown", index: 0, name: nil, installation: "a", command: "perform", route: "home", failures: [],
+				skipped: true, action: "close"
+			)],
+			completedAllSteps: true,
+			durationSeconds: 0.5
+		)
+		let data = try encode([report])
+		let written = try XCTUnwrap(try decode(JSONValue.self, data).arrayValue?.first?.objectValue)
+		let step = try XCTUnwrap(written["steps"]?.arrayValue?.first?.objectValue)
+		XCTAssertEqual(step["action"], "count")
+		XCTAssertEqual(step["errorCode"], "invalidArgument")
+		XCTAssertNil(written["teardown"]?.arrayValue?.first?.objectValue?["errorCode"], "absent when nil")
+		XCTAssertEqual(try decode([ScenarioReport].self, data), [report])
+
+		let old = try XCTUnwrap(try decode([RC2ScenarioReport].self, data).first)
+		XCTAssertEqual(old.steps.map(\.command), ["perform"])
+		XCTAssertEqual(old.steps.first?.route, "home")
+		XCTAssertEqual(old.steps.first?.failures, report.steps.first?.failures)
+		XCTAssertEqual(old.teardown.first?.skipped, true)
+	}
+
+	// MARK: - exec formats
+
+	/// `exec --format dot map` against an rc.2 app draws its edges, live marks included.
+	func testAnRC2MapResultRendersAsDot() throws {
+		let result = try XCTUnwrap(try decode(Response.self, try fixture("response-map-drawer.json")).result)
+		let edges = try HeadlessMapDot.render(result).components(separatedBy: "\n").filter { $0.contains(" -> ") }
+		XCTAssertEqual(edges.count, 6, "\(edges)")
+		XCTAssertTrue(edges[0].hasPrefix(#"\#t"home" -> "drawer" [label="open-drawer", "#), edges[0])
+		XCTAssertTrue(edges[2].hasPrefix(#"\#t"drawer" -> "home" [label="close (open)", color="forestgreen""#), edges[2])
+		XCTAssertTrue(edges[5].hasPrefix(#"\#t"drawer" -> "profile" [label="profile (open)""#), edges[5])
+	}
+
+	/// A catalog app's `map` result writes its catalog back as the map file it came from, and draws
+	/// its projected transitions: catalog moves (an outcome among several is `available`) and app
+	/// moves; a staying action is no edge.
+	func testANewMapResultWritesItsCatalogAndDrawsItsTransitions() async throws {
+		let response = await catalogApp().send(.map)
+		XCTAssertTrue(response.ok, String(describing: response.error))
+		let result = try XCTUnwrap(response.result)
+
+		let declaration = try HeadlessExecFormat.declaration(of: result)
+		XCTAssertEqual(declaration, String(decoding: try encodePretty(Self.catalogMap), as: UTF8.self))
+		let map = try decode(NavigationMap.self, Data(declaration.utf8))
+		XCTAssertEqual(map, Self.catalogMap)
+		XCTAssertTrue(map.hasCatalog)
+		XCTAssertEqual(map.declaration(for: "home")?.actions?.first { $0.name == "rate" }?.parameters.first?.maximum, 5)
+
+		let edges = try HeadlessMapDot.render(result).components(separatedBy: "\n").filter { $0.contains(" -> ") }
+		XCTAssertEqual(edges.map { $0.components(separatedBy: " [").first ?? "" }, [
+			#"\#t"home" -> "drawer""#,
+			#"\#t"home" -> "left""#,
+			#"\#t"home" -> "right""#,
+			#"\#t"home" -> "left""#,
+			#"\#t"home" -> "prompt""#,
+			#"\#t"drawer" -> "home""#,
+			#"\#t"prompt" -> "home""#
+		])
+		XCTAssertTrue(edges[0].contains(#"label="open (open)""#), edges[0])
+		XCTAssertTrue(edges[1].contains(#"label="choose (available)""#), edges[1])
+		XCTAssertTrue(edges[3].contains(#"label="rate (available)""#), edges[3])
+		XCTAssertTrue(edges[4].contains(#"label="on its own""#), edges[4])
+		XCTAssertFalse(edges.contains { $0.contains("refresh") }, "a staying action is no edge")
+	}
 }
