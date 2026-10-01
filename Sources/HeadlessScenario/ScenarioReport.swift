@@ -90,6 +90,9 @@ public struct StepReport: Codable, Sendable, Equatable {
 	public let bestEffort: Bool
 	/// A teardown step whose `unless` held, so it was not sent. It has no failures.
 	public let skipped: Bool
+	/// The handler the app ran for the step, from its response — passing or failing; absent when
+	/// no handler ran or the step was not sent.
+	public let execution: HeadlessExecution?
 
 	/// How a skipped step is described wherever it is listed.
 	public static let skippedNote = "skipped: unless held"
@@ -110,10 +113,11 @@ public struct StepReport: Codable, Sendable, Equatable {
 	}
 
 	private enum CodingKeys: String, CodingKey {
-		case phase, index, name, installation, command, route, failures, response, bestEffort, skipped
+		case phase, index, name, installation, command, route, failures, response, bestEffort, skipped, execution
 	}
 
-	/// Reads reports written before `bestEffort` or `skipped` existed as neither, like `Step` does.
+	/// Reads reports written before `bestEffort`, `skipped` or `execution` existed as neither, like
+	/// `Step` does.
 	public init(from decoder: Decoder) throws {
 		let container = try decoder.container(keyedBy: CodingKeys.self)
 		phase = try container.decode(String.self, forKey: .phase)
@@ -126,6 +130,7 @@ public struct StepReport: Codable, Sendable, Equatable {
 		response = try container.decodeIfPresent(JSONValue.self, forKey: .response)
 		bestEffort = try container.decodeIfPresent(Bool.self, forKey: .bestEffort) ?? false
 		skipped = try container.decodeIfPresent(Bool.self, forKey: .skipped) ?? false
+		execution = try container.decodeIfPresent(HeadlessExecution.self, forKey: .execution)
 	}
 
 	public init(
@@ -138,7 +143,8 @@ public struct StepReport: Codable, Sendable, Equatable {
 		failures: [String],
 		response: JSONValue? = nil,
 		bestEffort: Bool = false,
-		skipped: Bool = false
+		skipped: Bool = false,
+		execution: HeadlessExecution? = nil
 	) {
 		self.phase = phase
 		self.index = index
@@ -150,6 +156,7 @@ public struct StepReport: Codable, Sendable, Equatable {
 		self.response = response
 		self.bestEffort = bestEffort
 		self.skipped = skipped
+		self.execution = execution
 	}
 }
 

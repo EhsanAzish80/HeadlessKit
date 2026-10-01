@@ -115,6 +115,19 @@ final class JSONValueAndWireTests: XCTestCase {
 		XCTAssertEqual(try decode(Response.self, try encode(response)), response)
 	}
 
+	func testExecutionIsOptionalOnTheWire() throws {
+		let older = try decode(Response.self, #"{"id":"1","ok":true,"route":"home","state":{},"actions":[],"context":{}}"#)
+		XCTAssertNil(older.execution, "a response from a peer that never sends it still decodes")
+
+		let without = Response(id: "1", route: "home", state: [:], actions: [], context: [:])
+		XCTAssertFalse(try encode(without).contains("execution"), "an absent execution is absent, not null")
+
+		let execution = HeadlessExecution(action: "open-drawer", origin: "home", milliseconds: 12)
+		let with = Response(id: "2", route: "drawer", state: [:], actions: [], context: [:], execution: execution)
+		XCTAssertEqual(with.document.value(at: "/execution"), ["action": "open-drawer", "origin": "home", "milliseconds": 12])
+		XCTAssertEqual(try decode(Response.self, try encode(with)).execution, execution)
+	}
+
 	func testUnknownErrorCodesStillDecode() throws {
 		let error = try decode(HeadlessError.self, #"{"code":"fromTheFuture","message":"m"}"#)
 		XCTAssertEqual(error.code.rawValue, "fromTheFuture")

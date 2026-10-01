@@ -194,7 +194,8 @@ public struct ScenarioRunner: Sendable {
 			route: response?.route,
 			failures: failures,
 			response: failures.isEmpty ? nil : response?.document,
-			bestEffort: step.bestEffort
+			bestEffort: step.bestEffort,
+			execution: response?.execution
 		)
 	}
 

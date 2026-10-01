@@ -161,6 +161,79 @@ final class HeadlessSessionTests: XCTestCase {
 		}
 	}
 
+	// MARK: - Execution
+
+	func testAPerformReportsTheHandlerItRan() async throws {
+		let response = await send(.perform(action: "increment", arguments: ["by": 2]))
+		let execution = try XCTUnwrap(response.execution)
+		XCTAssertEqual(execution.action, "increment")
+		XCTAssertEqual(execution.origin, "home")
+		XCTAssertGreaterThanOrEqual(execution.milliseconds, 0)
+	}
+
+	func testTheExecutionTimesTheHandlersAwait() async throws {
+		let response = await send(.perform(action: "increment-slowly", arguments: [:]))
+		let execution = try XCTUnwrap(response.execution)
+		XCTAssertGreaterThanOrEqual(execution.milliseconds, 50, "the handler sleeps 60 ms; a real clock sees it")
+	}
+
+	func testAGotoReportsTheActionItTookAndWhereItStarted() async throws {
+		let response = await send(.goto("drawer"))
+		XCTAssertTrue(response.ok, "\(String(describing: response.error))")
+		let execution = try XCTUnwrap(response.execution)
+		XCTAssertEqual(execution.action, "open-drawer")
+		XCTAssertEqual(execution.origin, "home")
+		XCTAssertEqual(response.route, "drawer", "the response's route is the landing")
+	}
+
+	func testAHandlerThatFailsStillReportsItsExecution() async throws {
+		let coded = await send(.perform(action: "reject", arguments: [:]))
+		XCTAssertEqual(coded.error?.code, .invalidArgument, "the handler's own error")
+		XCTAssertEqual(coded.execution?.action, "reject")
+		let arbitrary = await send(.perform(action: "crash", arguments: [:]))
+		XCTAssertEqual(arbitrary.error?.code, .actionFailed)
+		XCTAssertEqual(arbitrary.execution?.action, "crash")
+		XCTAssertEqual(arbitrary.execution?.origin, "home")
+	}
+
+	func testAnUndeclaredLandingStillReportsItsExecution() async throws {
+		let response = await send(.perform(action: "broken-transition", arguments: [:]))
+		XCTAssertEqual(response.error?.code, .undeclaredTransition)
+		XCTAssertEqual(response.execution?.action, "broken-transition")
+		XCTAssertEqual(response.execution?.origin, "home")
+	}
+
+	func testCommandsThatRunNoHandlerReportNoExecution() async {
+		let cases: [(String, Command)] = [
+			("state", .state),
+			("help", .help),
+			("map", .map),
+			("wait", .wait(condition: "route", arguments: ["route": "home"], timeout: 0.05)),
+			("goto already there", .goto("home")),
+			("unreachable goto", .goto("settings")),
+			("unknown action", .perform(action: "close", arguments: [:])),
+			("invalid argument", .perform(action: "increment", arguments: ["bye": 1]))
+		]
+		for (label, command) in cases {
+			let response = await send(command)
+			XCTAssertNil(response.execution, label)
+		}
+		XCTAssertEqual(app.count, 0, "precondition: no handler ran")
+	}
+
+	func testAnExecutionDoesNotLeakIntoTheNextResponse() async {
+		let performed = await send(.perform(action: "increment", arguments: [:]))
+		XCTAssertNotNil(performed.execution)
+		let next = await send(.state)
+		XCTAssertNil(next.execution)
+	}
+
+	func testARejectionReportsNoExecution() async {
+		_ = await send(.perform(action: "increment", arguments: [:]))
+		let response = session.reject(id: "x", error: HeadlessError(.malformedRequest, "bad"))
+		XCTAssertNil(response.execution)
+	}
+
 	// MARK: - Ordering
 
 	func testCommandsRunOneAtATimeInArrivalOrder() async {

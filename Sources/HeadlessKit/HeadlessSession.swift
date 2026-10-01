@@ -34,6 +34,11 @@ public final class HeadlessSession {
 	/// the slot may still have a command running here, and the next client's commands wait behind it.
 	private var tail: Task<Void, Never>?
 
+	/// What the running command's handler did, set by ``perform(_:on:arguments:)`` and taken by
+	/// ``execute(_:)`` for the response it builds. One slot is enough: `schedule` runs one command
+	/// at a time, so no other command can set or take it in between.
+	private var pendingExecution: HeadlessExecution?
+
 	public init(
 		application: any HeadlessApplication,
 		defaultWaitTimeout: Duration = .seconds(30),
@@ -85,7 +90,7 @@ public final class HeadlessSession {
 	/// A failure response that still carries the current screen — for a request the transport could
 	/// not even decode.
 	package func reject(id: String, error: HeadlessError) -> Response {
-		snapshot(id: id, result: nil, error: error)
+		snapshot(id: id, result: nil, error: error, execution: nil)
 	}
 
 	// MARK: - Execution
@@ -93,12 +98,23 @@ public final class HeadlessSession {
 	private func execute(_ request: Request) async -> Response {
 		do {
 			let result = try await run(request.command)
-			return snapshot(id: request.id, result: result, error: nil)
+			return snapshot(id: request.id, result: result, error: nil, execution: takeExecution())
 		} catch let error as HeadlessError {
-			return snapshot(id: request.id, result: nil, error: error)
+			return snapshot(id: request.id, result: nil, error: error, execution: takeExecution())
 		} catch {
-			return snapshot(id: request.id, result: nil, error: HeadlessError(.actionFailed, String(describing: error)))
+			return snapshot(
+				id: request.id,
+				result: nil,
+				error: HeadlessError(.actionFailed, String(describing: error)),
+				execution: takeExecution()
+			)
 		}
+	}
+
+	/// The running command's ``pendingExecution``, cleared so it never reaches a later response.
+	private func takeExecution() -> HeadlessExecution? {
+		defer { pendingExecution = nil }
+		return pendingExecution
 	}
 
 	private func run(_ command: Command) async throws -> JSONValue? {
@@ -152,8 +168,24 @@ public final class HeadlessSession {
 	/// Landing anywhere else means the adapter and the app disagree about navigation — exactly the
 	/// drift this layer exists to expose — so it fails with `undeclaredTransition` instead of reporting
 	/// success. A handler that throws is not checked: its own failure is the answer.
+	///
+	/// Records the handler's ``HeadlessExecution`` whether it returned or threw; the time covers the
+	/// handler's await only, not the landing check after it.
 	private func perform(_ action: HeadlessAction, on origin: Route, arguments: Arguments) async throws -> JSONValue? {
-		let result = try await action.handler(arguments)
+		let clock = ContinuousClock()
+		let started = clock.now
+		let result: JSONValue?
+		do {
+			defer {
+				let elapsed = clock.now - started
+				pendingExecution = HeadlessExecution(
+					action: action.spec.name,
+					origin: origin,
+					milliseconds: Int((elapsed / .milliseconds(1)).rounded())
+				)
+			}
+			result = try await action.handler(arguments)
+		}
 		let map = application.navigationMap
 		guard let landings = AcceptedLandings(action: action.spec, origin: origin, map: map, appMoves: appMoves) else {
 			return result
@@ -218,7 +250,7 @@ public final class HeadlessSession {
 
 	// MARK: - Describing the app
 
-	private func snapshot(id: String, result: JSONValue?, error: HeadlessError?) -> Response {
+	private func snapshot(id: String, result: JSONValue?, error: HeadlessError?, execution: HeadlessExecution?) -> Response {
 		let screen = application.currentScreen()
 		return Response(
 			id: id,
@@ -227,7 +259,8 @@ public final class HeadlessSession {
 			actions: screen.actions().map(\.spec),
 			context: application.context(),
 			result: result,
-			error: error
+			error: error,
+			execution: execution
 		)
 	}
 
