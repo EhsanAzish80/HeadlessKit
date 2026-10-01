@@ -4,7 +4,7 @@ This project follows [Semantic Versioning](https://semver.org). From 1.0.0 on, o
 version breaks the Swift API. The wire protocol has its own version, `HeadlessProtocol.version`:
 every 1.x release speaks version 1.
 
-## 1.0.0-rc.3 (unreleased)
+## 1.0.0-rc.3 (2026-10-01)
 
 A move model for the navigation findings of the three adoptions (`ADOPTION-FEEDBACK.md`,
 aiarcheology#1017); the design is [docs/moves.md](docs/moves.md). It breaks adapters that declare
