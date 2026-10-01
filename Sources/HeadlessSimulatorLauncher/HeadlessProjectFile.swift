@@ -21,6 +21,9 @@ import HeadlessKit
 /// Keys: "app" (required, relative to the working directory), "build" (argv array, no shell; the
 /// literal "{destination}" in any element is replaced by the UDID), "bundleIdentifier",
 /// "devicePrefix", "scenarios", "map". Unknown keys are an error.
+///
+/// A scenario's `launch` block may also "stage" fixture files into the app's container; see
+/// `prepareLaunch(_:)`.
 public struct HeadlessProjectFile: HeadlessProject, Decodable {
 
 	public static let fileName = "headless.json"
@@ -141,6 +144,158 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 	/// `arguments` with every "{destination}" replaced by the device's UDID.
 	static func substitute(_ arguments: [String], destination: String) -> [String] {
 		arguments.map { $0.replacingOccurrences(of: destinationPlaceholder, with: destination) }
+	}
+
+	// MARK: - Launch staging
+
+	/// The protocol's launch block plus "stage": `{"arguments": [String], "stage": {destination: source}}`,
+	/// both optional; any other key is refused.
+	///
+	/// Each "stage" entry copies `source` (relative to the directory of `headless.json`, and inside
+	/// it once symlinks are resolved) to `destination` (relative to the app's data container, e.g.
+	/// "Documents/sync-ups.json"; no "." or ".." components), creating intermediate directories and
+	/// replacing an existing file. Everything checkable without a device is checked here; the
+	/// container side is checked when the files are copied. Files are copied in destination order,
+	/// before every launch, relaunches included: a staged path is overwritten on each one, so stage
+	/// nothing the app is expected to keep across a relaunch.
+	public func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation {
+		guard var members = options.objectValue else {
+			throw HeadlessProjectDefaults.Invalid(description: "launch options must be an object")
+		}
+		let unknown = Set(members.keys).subtracting(["arguments", "stage"])
+		guard unknown.isEmpty else {
+			throw HeadlessProjectDefaults.Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\" and \"stage\" are accepted")
+		}
+		let stage = members.removeValue(forKey: "stage")
+		var preparation = try HeadlessProjectDefaults.prepareLaunch(.object(members))
+		if let stage {
+			let files = try Self.stagedFiles(stage, directory: directory)
+			if files.isEmpty == false {
+				preparation.stage = { container in try Self.stage(files, into: container) }
+			}
+		}
+		return preparation
+	}
+
+	/// One "stage" entry, its source already resolved and checked.
+	struct StagedFile: Sendable, Equatable {
+		/// As written: relative to the data container.
+		let destination: String
+		/// Absolute, symlinks resolved.
+		let source: String
+	}
+
+	/// The "stage" object's entries, sorted by destination, each checked as far as it can be
+	/// without the container.
+	static func stagedFiles(_ stage: JSONValue, directory: URL) throws -> [StagedFile] {
+		func invalid(_ reason: String) -> HeadlessProjectDefaults.Invalid {
+			HeadlessProjectDefaults.Invalid(description: "launch stage: \(reason)")
+		}
+		guard let entries = stage.objectValue else {
+			throw invalid("must be an object mapping a destination in the app's data container to a source file, got \(stage.jsonString)")
+		}
+		guard entries.isEmpty == false else { return [] }
+		guard let root = realPath(directory.path) else {
+			throw invalid("cannot resolve the \(fileName) directory \(directory.path)")
+		}
+		return try entries.keys.sorted().map { destination in
+			func refuse(_ reason: String) -> HeadlessProjectDefaults.Invalid {
+				invalid("\"\(destination)\": \(reason)")
+			}
+			_ = try relativeComponents(destination, refuse: { refuse("the destination \($0)") })
+			guard let source = entries[destination]?.stringValue else {
+				throw refuse("the source must be a string (a file relative to \(directory.path)), got \(entries[destination]?.jsonString ?? "nothing")")
+			}
+			guard source.isEmpty == false else {
+				throw refuse("the source is empty")
+			}
+			guard source.hasPrefix("/") == false else {
+				throw refuse("the source \(source) must be relative to the \(fileName) directory \(directory.path)")
+			}
+			let unresolved = directory.appendingPathComponent(source).path
+			guard let resolved = realPath(unresolved) else {
+				throw refuse("the source \(unresolved) does not exist")
+			}
+			guard isWithin(resolved, root) else {
+				throw refuse("the source \(source) resolves to \(resolved), outside the \(fileName) directory \(root)")
+			}
+			var isDirectory: ObjCBool = false
+			guard FileManager.default.fileExists(atPath: resolved, isDirectory: &isDirectory), isDirectory.boolValue == false else {
+				throw refuse("the source \(resolved) is a directory, not a file")
+			}
+			return StagedFile(destination: destination, source: resolved)
+		}
+	}
+
+	/// Copies `files` into `container`, in order. Each destination's longest existing ancestor (the
+	/// destination itself when it exists) must resolve inside the resolved container, so a symlink
+	/// in the container cannot lead the copy outside it.
+	static func stage(_ files: [StagedFile], into container: URL) throws {
+		guard let root = realPath(container.path) else {
+			throw HeadlessProjectDefaults.Invalid(description: "launch stage: cannot resolve the app's data container \(container.path)")
+		}
+		let manager = FileManager.default
+		for file in files {
+			func refuse(_ reason: String) -> HeadlessProjectDefaults.Invalid {
+				HeadlessProjectDefaults.Invalid(description: "launch stage: \"\(file.destination)\": \(reason)")
+			}
+			let components = try relativeComponents(file.destination, refuse: { refuse("the destination \($0)") })
+			let target = components.reduce(container) { $0.appendingPathComponent($1) }
+			// The container itself (no components) exists: it was resolved above.
+			for count in stride(from: components.count, through: 0, by: -1) {
+				let path = components.prefix(count).reduce(container) { $0.appendingPathComponent($1) }.path
+				guard let resolved = realPath(path) else { continue }
+				guard isWithin(resolved, root) else {
+					throw refuse("\(path) resolves to \(resolved), outside the app's data container \(root)")
+				}
+				break
+			}
+			do {
+				// attributesOfItem does not follow a final symlink, so a dangling link is replaced too.
+				if let attributes = try? manager.attributesOfItem(atPath: target.path) {
+					if attributes[.type] as? FileAttributeType == .typeDirectory {
+						throw refuse("\(target.path) is a directory; only a file can be replaced")
+					}
+					try manager.removeItem(at: target)
+				}
+				try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+				try manager.copyItem(at: URL(fileURLWithPath: file.source), to: target)
+			} catch let error as HeadlessProjectDefaults.Invalid {
+				throw error
+			} catch {
+				throw refuse("cannot copy \(file.source) to \(target.path): \(error.localizedDescription)")
+			}
+		}
+	}
+
+	/// `path`'s non-empty components; refuses an empty or absolute path and "." or ".." components.
+	private static func relativeComponents(_ path: String, refuse: (String) -> HeadlessProjectDefaults.Invalid) throws -> [String] {
+		guard path.hasPrefix("/") == false else {
+			throw refuse("must be relative to the app's data container, not absolute")
+		}
+		let components = path.split(separator: "/").map(String.init)
+		guard components.isEmpty == false else {
+			throw refuse("is empty")
+		}
+		guard components.contains(where: { $0 == "." || $0 == ".." }) == false else {
+			throw refuse("must not contain \".\" or \"..\" components")
+		}
+		return components
+	}
+
+	/// `path` with every symlink resolved, or nil when nothing exists there.
+	static func realPath(_ path: String) -> String? {
+		guard let resolved = realpath(path, nil) else { return nil }
+		defer { free(resolved) }
+		return String(cString: resolved)
+	}
+
+	/// Whether `path` is `root` or inside it, compared by path components (so "/repo/foobar" is not
+	/// inside "/repo/foo").
+	static func isWithin(_ path: String, _ root: String) -> Bool {
+		let pathComponents = URL(fileURLWithPath: path).pathComponents
+		let rootComponents = URL(fileURLWithPath: root).pathComponents
+		return pathComponents.count >= rootComponents.count && Array(pathComponents.prefix(rootComponents.count)) == rootComponents
 	}
 }
 
