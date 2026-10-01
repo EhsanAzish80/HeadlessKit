@@ -592,7 +592,8 @@ final class HeadlessSimulatorTests: XCTestCase {
 		}
 		let lines = output.lines
 		XCTAssertEqual(lines.first, "❌ broken.json")
-		XCTAssertTrue(lines.contains("1 of 2 scenario(s) failed to load and will not run; running the other 1."), "\(lines)")
+		XCTAssertTrue(lines[1].hasPrefix("   invalid JSON: "), "one readable line: \(lines)")
+		XCTAssertTrue(lines.contains("1 of 2 scenario(s) failed the check and will not run; running the other 1."), "\(lines)")
 		XCTAssertFalse(lines.contains { $0.hasPrefix("Route check") }, "no map, no route check: \(lines)")
 		XCTAssertTrue(lines.contains("▶︎ good"), "\(lines)")
 		XCTAssertTrue(lines.contains { $0.hasPrefix("✅ good (") }, "\(lines)")
@@ -624,33 +625,86 @@ final class HeadlessSimulatorTests: XCTestCase {
 		let mixed = await run(["test", "--no-build", stray.path, good.path])
 		XCTAssertNil(mixed.error.flatMap(HeadlessTool.message(for:)), "the summary is the report")
 		XCTAssertEqual(mixed.lines.first, "❌ stray")
-		XCTAssertTrue(mixed.lines.contains("Route check: 1 of 2 scenario(s) failed and will not run; running the other 1."), "\(mixed.lines)")
+		XCTAssertTrue(mixed.lines.contains("1 of 2 scenario(s) failed the check and will not run; running the other 1."), "\(mixed.lines)")
 		XCTAssertTrue(mixed.lines.contains("▶︎ good"), "\(mixed.lines)")
 		XCTAssertEqual(mixed.lines.last, "1 of 2 scenario(s) failed: stray")
 
 		let clean = await run(["test", "--no-build", good.path])
 		XCTAssertNil(clean.error)
-		XCTAssertEqual(clean.lines.first, "Route check: all 1 scenario(s) name only declared routes.")
+		XCTAssertEqual(clean.lines.first, "Check: all 1 scenario(s) passed.")
 		XCTAssertEqual(clean.lines.last, "All 1 scenario(s) passed.")
 
 		let rejected = await run(["test", stray.path])
 		XCTAssertNotNil(rejected.error)
-		XCTAssertEqual(rejected.lines.last, "1 of 1 scenario(s) failed the route check; nothing was built or launched.")
+		XCTAssertEqual(rejected.lines.last, "1 of 1 scenario(s) failed the check; nothing was built or launched.")
 
 		let lint = await run(["test", "--lint", good.path])
 		XCTAssertNil(lint.error)
-		XCTAssertEqual(lint.lines, ["✓ good", "All 1 scenario(s) name only declared routes."])
+		XCTAssertEqual(lint.lines, ["✓ good", "All 1 scenario(s) passed the check."])
+
+		let lintedStray = await run(["test", "--lint", stray.path])
+		XCTAssertEqual(lintedStray.error.map(HeadlessTool.exitCode(for:)), 1)
+		XCTAssertEqual(lintedStray.lines.count, 3, "the failure once, then the summary: \(lintedStray.lines)")
+		XCTAssertEqual(lintedStray.lines.last, "1 of 1 scenario(s) failed the check.")
 	}
 
-	func testLintWithoutAMapIsAUsageError() async throws {
-		let processes = FakeProcesses()
-		do {
-			try await HeadlessTool.run(["test", "--lint"], project: ToolTestProject(app: directory), environment: environment(processes))
-			XCTFail("linted without a map")
-		} catch {
-			XCTAssertEqual(HeadlessTool.exitCode(for: error), 64)
-			XCTAssertTrue("\(error)".contains("no map is configured"), "\(error)")
+	/// Without a map, `--lint` checks everything but routes and says so.
+	func testLintWithoutAMapChecksAllButRoutes() async throws {
+		let good = directory.appendingPathComponent("good.json")
+		try Data(#"{ "schemaVersion": 1, "name": "good", "installations": { "a": {} }, "steps": [ { "goto": "nowhere", "capture": { "id": "/state/id" } } ] }"#.utf8).write(to: good)
+		let bad = directory.appendingPathComponent("bad.json")
+		try Data(#"{ "schemaVersion": 1, "name": "bad", "installations": { "a": {} }, "steps": [ { "expect": [ { "exists": "/states/id" } ] } ] }"#.utf8).write(to: bad)
+		let skipped = #"Route checks skipped: no navigation map is configured (headless.json "map")."#
+		func lint(_ file: URL) async -> (lines: [String], error: (any Error)?, calls: [[String]]) {
+			let processes = FakeProcesses()
+			let output = OutputLines()
+			do {
+				try await HeadlessTool.run(["test", "--lint", file.path], project: ToolTestProject(app: directory), environment: environment(processes, output))
+				return (output.lines, nil, processes.calls)
+			} catch {
+				return (output.lines, error, processes.calls)
+			}
 		}
+
+		let passed = await lint(good)
+		XCTAssertNil(passed.error, "an undeclared route is not checked without a map")
+		XCTAssertEqual(passed.lines, ["✓ good", skipped, "All 1 scenario(s) passed the check."])
+		XCTAssertEqual(passed.calls, [])
+
+		let failed = await lint(bad)
+		let error = try XCTUnwrap(failed.error, "a pointer outside the response passed")
+		XCTAssertEqual(HeadlessTool.exitCode(for: error), 1)
+		XCTAssertNil(HeadlessTool.message(for: error), "the summary is the report")
+		XCTAssertEqual(failed.lines.count, 4, "\(failed.lines)")
+		XCTAssertEqual(failed.lines.first, "✗ bad")
+		XCTAssertTrue(failed.lines[1].hasPrefix("   steps[0]: expect exists: pointer '/states/id' starts with 'states'"), "\(failed.lines)")
+		XCTAssertEqual(Array(failed.lines.suffix(2)), [skipped, "1 of 1 scenario(s) failed the check."])
+		XCTAssertEqual(failed.calls, [])
+	}
+
+	/// Without a map, `test` runs the same check first: a file that fails it is reported and nothing
+	/// is built for it.
+	func testTestWithoutAMapRefusesAFileThatFailsTheCheckWithoutBuilding() async throws {
+		let bad = directory.appendingPathComponent("bad.json")
+		try Data(#"{ "schemaVersion": 1, "name": "bad", "installations": { "a": {} }, "steps": [ { "perform": { "action": "open", "arguments": { "id": "${id}" } } } ] }"#.utf8).write(to: bad)
+		let processes = FakeProcesses()
+		let output = OutputLines()
+		var project = ToolTestProject(app: directory)
+		project.buildBody = { _ in throw Refused() }
+		var environment = environment(processes, output)
+		environment.scenarioLauncher = FakeLauncher()
+		do {
+			try await HeadlessTool.run(["test", bad.path], project: project, environment: environment)
+			XCTFail("a scenario that fails the check ran")
+		} catch {
+			XCTAssertNil(HeadlessTool.message(for: error), "the summary is the report, not the refused build: \(error)")
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 1)
+		}
+		XCTAssertEqual(output.lines, [
+			"❌ bad",
+			"   steps[0]: '${id}' is never captured before this step",
+			"1 of 1 scenario(s) failed the check; nothing was built or launched."
+		])
 		XCTAssertEqual(processes.calls, [])
 	}
 

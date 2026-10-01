@@ -125,30 +125,30 @@ public enum HeadlessTool {
 		}
 
 		private func test(noBuild: Bool, lint: Bool, appMoves: AppMoves, files: [String]) async throws {
-			let routeLint = try project.navigationMap.map { try HeadlessRouteLint(mapFile: $0) }
-			if lint, routeLint == nil {
-				throw HeadlessUsageError("--lint checks routes against the navigation map, and no map is configured")
-			}
+			let map = try project.navigationMap.map { try HeadlessRouteLint(mapFile: $0) }
 			let paths = files.isEmpty ? try defaultScenarios() : files.map { URL(fileURLWithPath: $0) }
 			guard paths.isEmpty == false else {
 				throw HeadlessUsageError("no scenarios found")
 			}
-			// Without a map there is no static check: every file that loads runs.
-			let outcomes = routeLint?.check(paths) ?? paths.map(Self.load)
+			// Without a map no route is checked before the run; the schema, the pointers and the
+			// placeholders still are, and the runner checks routes after each launch.
+			let outcomes = (map ?? HeadlessRouteLint(map: .empty)).check(paths)
 			let failing = outcomes.filter { $0.passed == false }
 			if lint {
 				outcomes.forEach(printLint)
+				if map == nil {
+					write(#"Route checks skipped: no navigation map is configured (headless.json "map")."#)
+				}
 				guard failing.isEmpty else {
-					write("\(failing.count) of \(paths.count) scenario(s) failed the route check.")
+					write("\(failing.count) of \(paths.count) scenario(s) failed the check.")
 					throw Reported()
 				}
-				write("All \(paths.count) scenario(s) name only declared routes.")
+				write("All \(paths.count) scenario(s) passed the check.")
 				return
 			}
-			// One file that does not load or names an undeclared route must not stop the others: it is
-			// reported and counted as failed, and the rest run.
+			// One file that fails the check must not stop the others: it is reported and counted as
+			// failed, and the rest run.
 			let plan = HeadlessTestPlan(outcomes)
-			let check = routeLint == nil ? "failed to load" : "failed the route check"
 			var failed: [String] = []
 			for outcome in plan.rejected {
 				failed.append(outcome.name)
@@ -156,15 +156,13 @@ public enum HeadlessTool {
 				HeadlessReportText.indented(outcome.failures, by: "   ").forEach(write)
 			}
 			guard plan.runnable.isEmpty == false else {
-				write("\(failed.count) of \(paths.count) scenario(s) \(check); nothing was built or launched.")
+				write("\(failed.count) of \(paths.count) scenario(s) failed the check; nothing was built or launched.")
 				throw Reported()
 			}
-			if routeLint != nil, failed.isEmpty {
-				write("Route check: all \(paths.count) scenario(s) name only declared routes.")
-			} else if failed.isEmpty == false {
-				let prefix = routeLint == nil ? "" : "Route check: "
-				let reason = routeLint == nil ? "failed to load" : "failed"
-				write("\(prefix)\(failed.count) of \(paths.count) scenario(s) \(reason) and will not run; running the other \(plan.runnable.count).")
+			if failed.isEmpty {
+				write("Check: all \(paths.count) scenario(s) passed.")
+			} else {
+				write("\(failed.count) of \(paths.count) scenario(s) failed the check and will not run; running the other \(plan.runnable.count).")
 			}
 			if appMoves == .off {
 				write("⚠︎ --app-moves off: every launch accepts only declared transitions. A map audit, not the gate: the suite's gate is the default run.")
@@ -202,15 +200,6 @@ public enum HeadlessTool {
 				throw Reported()
 			}
 			write("All \(paths.count) scenario(s) passed\(mode).")
-		}
-
-		/// Loads one file as an outcome without a route check.
-		private static func load(_ file: URL) -> HeadlessRouteLint.Outcome {
-			do {
-				return .checked(file: file, scenario: try Scenario.load(contentsOf: file), failures: [])
-			} catch {
-				return .unreadable(file: file, error: "\(error)")
-			}
 		}
 
 		/// The project's scenarios directory's *.json, sorted by name; none when it does not exist.

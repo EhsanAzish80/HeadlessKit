@@ -23,9 +23,9 @@ public protocol HeadlessProject: Sendable {
 	/// Default: `HeadlessScenarios` in the working directory. `test` with no files runs its *.json,
 	/// sorted by name.
 	var scenariosDirectory: URL { get }
-	/// The checked-in navigation map for the static route check. Default nil: `test` skips the
-	/// pre-check (the runner still checks routes after each launch) and `test --lint` fails with a
-	/// usage error saying no map is configured.
+	/// The checked-in navigation map for the static route check. Default nil: `test` and
+	/// `test --lint` skip the route checks before the run (the runner still checks routes after each
+	/// launch) and still check the schema, the pointers and the `${…}` captures.
 	var navigationMap: URL? { get }
 	/// Extra `up` options, each filling the same JSON launch block a scenario's `launch` holds.
 	/// Default [].

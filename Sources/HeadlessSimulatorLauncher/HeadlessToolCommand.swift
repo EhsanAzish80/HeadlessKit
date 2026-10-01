@@ -101,7 +101,8 @@ enum HeadlessToolCommand: Equatable {
 			"    --format <format>     json (the response) or dot (the map result as a Graphviz graph; map only).",
 			"  test:",
 			"    --no-build            Use the app already built instead of building first.",
-			"    --lint                Only check the scenarios' routes against the navigation map: no build, no simulator.",
+			"    --lint                Only check the scenarios: schema, JSON pointers, ${…} captures, and routes against the",
+			"                          navigation map when one is configured. No build, no simulator.",
 			"    <file> …              Scenario files."
 		]
 		if upOptions.isEmpty == false {
