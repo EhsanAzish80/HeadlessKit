@@ -183,6 +183,7 @@ A failed command still answers with the whole current screen, plus `ok: false` a
 | `invalidArgument` | the session, `Arguments`, a handler | An argument the parameters refuse; a `wait` timeout that is not positive or exceeds 600 s; a route the navigation map does not declare, in `goto` or `wait route`; a handler refusing a value. |
 | `actionFailed` | the session | A handler or a wait condition threw an error that is not a `HeadlessError`. The message is `String(describing: error)`. |
 | `undeclaredTransition` | the session | An action's handler returned and the app landed on a route the action does not declare. |
+| `invalidDeclaration` | the session | The adapter's declaration is wrong: the navigation map has problems, a live action's spec is not where the map says it must be or does not resolve, or a wait condition's parameters are invalid. Refused before any handler runs. |
 | `timeout` | the session | A `wait` condition did not hold within the timeout. |
 | `unauthorized` | the transport | A wrong token, or no hello within the handshake timeout (10 s by default). In the hello's error line, then the connection closes. |
 | `protocolMismatch` | the transport | The client's protocol version is not the server's. In the hello's error line, then the connection closes. |

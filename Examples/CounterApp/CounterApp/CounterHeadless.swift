@@ -2,7 +2,8 @@
 //  CounterHeadless.swift
 //  CounterApp
 //
-//  The whole adapter: the app's model as a HeadlessApplication, two screens and a navigation map.
+//  The whole adapter: the app's model as a HeadlessApplication, two screens and a navigation map
+//  whose catalog declares every action the screens offer.
 //
 
 #if DEBUG
@@ -20,12 +21,8 @@ extension Counter: HeadlessApplication {
 
 	var navigationMap: NavigationMap {
 		NavigationMap(routes: [
-			RouteDeclaration(route: CounterRoute.counter, summary: "The count and its buttons.", transitions: [
-				TransitionDeclaration(action: "open-settings", to: CounterRoute.settings, condition: "Settings is always shown.")
-			]),
-			RouteDeclaration(route: CounterRoute.settings, summary: "The step, in a sheet.", transitions: [
-				TransitionDeclaration(action: "done", to: CounterRoute.counter, condition: "Done closes the sheet.")
-			])
+			RouteDeclaration(route: CounterRoute.counter, summary: "The count and its buttons.", actions: CounterScreen.catalog),
+			RouteDeclaration(route: CounterRoute.settings, summary: "The step, in a sheet.", actions: SettingsScreen.catalog)
 		])
 	}
 }
@@ -36,11 +33,19 @@ struct CounterScreen: HeadlessScreen {
 	var route: Route { Route(CounterRoute.counter) }
 	func state() -> JSONValue { ["count": .number(Double(counter.count)), "step": .number(Double(counter.step))] }
 
+	/// What the screen can offer and how each action can end: the map's catalog for this route.
+	static let catalog: [ActionSpec] = [
+		ActionSpec("increment", summary: "Add the step."),
+		ActionSpec("reset", summary: "Back to zero."),
+		ActionSpec("open-settings", summary: "Show the settings.",
+				   outcomes: [.route(CounterRoute.settings, when: "Settings is always shown.")])
+	]
+
 	func actions() -> [HeadlessAction] {
 		[
-			HeadlessAction("increment", summary: "Add the step.") { [counter] _ in counter.increment(); return nil },
-			HeadlessAction("reset", summary: "Back to zero.") { [counter] _ in counter.reset(); return nil },
-			HeadlessAction("open-settings", summary: "Show the settings.", navigatesTo: CounterRoute.settings) { [counter] _ in
+			HeadlessAction("increment") { [counter] _ in counter.increment(); return nil },
+			HeadlessAction("reset") { [counter] _ in counter.reset(); return nil },
+			HeadlessAction("open-settings") { [counter] _ in
 				counter.openSettings()
 				return nil
 			}
@@ -54,10 +59,14 @@ struct SettingsScreen: HeadlessScreen {
 	var route: Route { Route(CounterRoute.settings) }
 	func state() -> JSONValue { ["step": .number(Double(counter.step))] }
 
+	static let catalog: [ActionSpec] = [
+		ActionSpec("set-step", summary: "How much increment adds, 1 to 10.", parameters: [ParameterSpec("value", .integer)]),
+		ActionSpec("done", summary: "Close the settings.", outcomes: [.route(CounterRoute.counter, when: "Done closes the sheet.")])
+	]
+
 	func actions() -> [HeadlessAction] {
 		[
-			HeadlessAction("set-step", summary: "How much increment adds, 1 to 10.",
-						   parameters: [ParameterSpec("value", .integer)]) { [counter] arguments in
+			HeadlessAction("set-step") { [counter] arguments in
 				let value = try arguments.integer("value")
 				guard Counter.steps.contains(value) else {
 					throw HeadlessError(.invalidArgument, "'value' must be 1 to 10, got \(value)")
@@ -65,7 +74,7 @@ struct SettingsScreen: HeadlessScreen {
 				counter.setStep(value)
 				return nil
 			},
-			HeadlessAction("done", summary: "Close the settings.", navigatesTo: CounterRoute.counter) { [counter] _ in
+			HeadlessAction("done") { [counter] _ in
 				counter.closeSettings()
 				return nil
 			}

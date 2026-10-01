@@ -216,13 +216,19 @@ final class HeadlessToolCommandTests: XCTestCase {
 			"undeclared": [["action": "x", "to": "list"]]
 		]
 		let text = try HeadlessExecFormat.declaration(of: result)
-		let expected = NavigationMap(routes: [
-			RouteDeclaration(route: "home", summary: "Home/start.", transitions: [
-				TransitionDeclaration(action: "go", to: Route("list"), condition: "Always."),
-				TransitionDeclaration(action: nil, to: Route("list"), condition: "On its own.")
-			]),
-			RouteDeclaration(route: "list", summary: "")
-		])
+		// A map from before catalogs: its action edge is kept as a legacy edge, which no authored
+		// declaration produces, so the expected value is decoded from the same shape.
+		let expected = try HeadlessCoding.makeDecoder().decode(NavigationMap.self, from: Data(#"""
+			{"routes": [
+				{"route": "home", "summary": "Home/start.", "transitions": [
+					{"action": "go", "to": "list", "condition": "Always."},
+					{"to": "list", "condition": "On its own."}
+				]},
+				{"route": "list", "summary": "", "transitions": []}
+			]}
+			"""#.utf8))
+		XCTAssertEqual(expected.routes.first?.appMoves, [.route("list", when: "On its own.")])
+		XCTAssertEqual(expected.routes.first?.legacyEdges, [TransitionDeclaration(action: "go", to: "list", condition: "Always.")])
 		XCTAssertEqual(try HeadlessCoding.makeDecoder().decode(NavigationMap.self, from: Data(text.utf8)), expected)
 		XCTAssertTrue(text.contains("Home/start."), text)
 		for live in ["current", "open", "available", "undeclared", "guarantee"] {
