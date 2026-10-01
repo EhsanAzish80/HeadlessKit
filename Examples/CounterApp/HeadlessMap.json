@@ -1,0 +1,26 @@
+{
+  "routes" : [
+    {
+      "route" : "counter",
+      "summary" : "The count and its buttons.",
+      "transitions" : [
+        {
+          "action" : "open-settings",
+          "condition" : "Settings is always shown.",
+          "to" : "settings"
+        }
+      ]
+    },
+    {
+      "route" : "settings",
+      "summary" : "The step, in a sheet.",
+      "transitions" : [
+        {
+          "action" : "done",
+          "condition" : "Done closes the sheet.",
+          "to" : "counter"
+        }
+      ]
+    }
+  ]
+}

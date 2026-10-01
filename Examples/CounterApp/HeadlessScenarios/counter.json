@@ -9,7 +9,16 @@
 			"expect": [ { "equals": { "pointer": "/state/count", "value": 2 } } ] },
 		{ "name": "the count lives in memory", "on": "a", "relaunch": true,
 			"expect": [ { "route": "counter" }, { "equals": { "pointer": "/state/count", "value": 0 } } ] },
-		{ "on": "a", "perform": { "action": "increment" } },
+		{ "on": "a", "goto": "settings", "expect": [ { "route": "settings" } ] },
+		{ "on": "a", "perform": { "action": "set-step", "arguments": { "value": 3 } },
+			"expect": [ { "equals": { "pointer": "/state/step", "value": 3 } } ],
+			"capture": { "step": "/state/step" } },
+		{ "name": "a step outside 1 to 10 is refused", "on": "a", "perform": { "action": "set-step", "arguments": { "value": 0 } },
+			"expect": [ { "error": "invalidArgument" }, { "equals": { "pointer": "/state/step", "value": "${step}" } } ] },
+		{ "on": "a", "goto": "counter", "expect": [ { "route": "counter" } ] },
+		{ "on": "a", "perform": { "action": "increment" },
+			"expect": [ { "equals": { "pointer": "/state/count", "value": "${step}" } },
+				{ "equals": { "pointer": "/execution/origin", "value": "counter" } } ] },
 		{ "on": "a", "perform": { "action": "reset" },
 			"expect": [ { "equals": { "pointer": "/state/count", "value": 0 } } ] }
 	]

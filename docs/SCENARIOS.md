@@ -1,0 +1,313 @@
+# Scenario reference
+
+A scenario is a JSON file of steps a user takes in one or more installations of the app, with
+what must hold after each. `headless test` runs every `*.json` in the scenarios directory
+(`HeadlessScenarios/` by default), sorted by name; `ScenarioRunner` runs one from Swift.
+The examples come from `Examples/CounterApp/HeadlessScenarios/counter.json`. `docs/API.md` covers
+the adapter the steps drive.
+
+Reading is strict: an unknown key anywhere is an error, so a misspelt `expect` fails the file
+instead of asserting nothing.
+
+## The file
+
+```json
+{
+	"schemaVersion": 1,
+	"name": "counter",
+	"installations": { "a": {} },
+	"steps": [
+		{ "on": "a", "perform": { "action": "increment" },
+			"expect": [ { "route": "counter" }, { "equals": { "pointer": "/state/count", "value": 1 } } ] }
+	],
+	"teardown": []
+}
+```
+
+| Key | Required | Meaning |
+|-|-|-|
+| `schemaVersion` | yes | `1`, the only version this build reads. |
+| `name` | yes | The scenario's name in the output and the report. |
+| `installations` | yes | At least one installation, by name. Each is an independent copy of the app with its own data and its own device. |
+| `steps` | yes | The steps, in order. The run stops at the first failing step. |
+| `teardown` | no | Steps that run after `steps` whatever happened in them, to clean up what a run created outside the installations, such as server-side data. They continue past their own failures. |
+
+## Installations and launch
+
+```json
+"installations": {
+	"a": {},
+	"b": { "launch": { "arguments": ["-seed", "demo"], "stage": { "Documents/data.json": "Fixtures/data.json" } } }
+}
+```
+
+An installation has one optional key, `launch`, which the scenario format does not interpret: the
+project's launcher does (`HeadlessProject.prepareLaunch`). Installation names are 1 to 40
+lowercase letters, digits or `-`, starting with a letter or digit, since each names a device:
+`<devicePrefix><name>`.
+
+For a `headless.json` project, `launch` takes two optional keys, and any other is refused:
+
+- `arguments`: an array of strings, passed to the app after the arguments that ask for headless
+  mode. `-interface` and `-headlessAppMoves` are refused: the tool sets them.
+- `stage`: an object mapping a destination in the app's data container to a source file, copied
+  before the app launches. The source is relative to the directory of `headless.json`, and must
+  stay inside it once symlinks are resolved; it must be a file. The destination is relative to the
+  app's data container (`Documents/…`, `Library/…`), with no `.` or `..` components, and must stay
+  inside the container once symlinks are resolved. Intermediate directories are created and an
+  existing file is replaced; a directory is never replaced. Files are copied in destination order.
+
+Staging happens before **every** launch, `relaunch` included, so a staged path is overwritten each
+time. Never stage a path the scenario expects the app to keep across a `relaunch`: the copy would
+replace what the app wrote.
+
+## Steps
+
+A step does at most one command (`goto`, `perform`, `wait` or `relaunch`), then checks its
+`expect` list against the response, then takes its `capture`s. A step with no command reads the
+current screen (a `state` command) and checks that.
+
+| Key | Meaning |
+|-|-|
+| `name` | Optional; shown in the output and in failures. |
+| `on` | The installation. It may be omitted when the scenario has exactly one installation. |
+| `goto` | A route. |
+| `perform` | An object: `action`, the action's name; `arguments`, an object of argument values (optional). |
+| `wait` | An object: `condition`, the condition's name; `arguments`, an object (optional); `timeout`, in seconds (optional). |
+| `relaunch` | `true`: quit the installation's app and launch it again with its data. |
+| `expect` | Expectations the response must meet; see below. |
+| `capture` | Variable name to JSON pointer: values to keep for later steps. |
+| `bestEffort` | Teardown only: a failure is a warning, not a failed run. |
+| `unless` | Teardown `perform` only: skip the step when every expectation holds. |
+
+### name and on
+
+```json
+{ "name": "the count lives in memory", "on": "a", "relaunch": true }
+```
+
+With more than one installation, every step needs `on`.
+
+### goto
+
+```json
+{ "on": "a", "goto": "settings", "expect": [ { "route": "settings" } ] }
+```
+
+Takes the one action the current screen offers that leads to the route; see "Navigation in
+1.0.0-rc.2" in `docs/API.md`. The output names the action it took:
+`goto settings via open-settings`.
+
+### perform
+
+```json
+{ "on": "a", "perform": { "action": "set-step", "arguments": { "value": 3 } } }
+```
+
+Arguments are JSON values of the declared types: `3` for an integer parameter, never `"3"`.
+
+### wait
+
+```json
+{ "on": "a", "wait": { "condition": "route", "arguments": { "route": "settings" }, "timeout": 10 } }
+```
+
+Waits until a condition the app defines holds, or the built-in `route`. `timeout` is in seconds,
+at most 600; without it the app's default applies (30 s).
+
+### relaunch
+
+```json
+{ "on": "a", "relaunch": true, "expect": [ { "equals": { "pointer": "/state/count", "value": 0 } } ] }
+```
+
+The app is terminated and launched again, without reinstalling, with its data. Its response is
+the screen after the launch. See [The run](#the-run) for what the termination does not do.
+
+### expect
+
+```json
+{ "on": "a", "perform": { "action": "increment" },
+	"expect": [ { "route": "counter" }, { "equals": { "pointer": "/state/count", "value": 3 } } ] }
+```
+
+Every expectation is checked and every failure is reported, not just the first. A response with an
+error fails the step unless the step expects an `error`.
+
+### capture
+
+```json
+{ "on": "a", "perform": { "action": "set-step", "arguments": { "value": 3 } },
+	"expect": [ { "equals": { "pointer": "/state/step", "value": 3 } } ],
+	"capture": { "step": "/state/step" } }
+```
+
+A capture is taken only when the step's expectations hold, so `${step}` is usable from the next
+step on. A pointer that finds nothing fails the step. Variables are shared by every installation
+in the run.
+
+### bestEffort
+
+```json
+"teardown": [ { "on": "a", "perform": { "action": "sign-out" }, "bestEffort": true } ]
+```
+
+For cleanup that must be tried from wherever a failed run stopped, where it may have nothing to do
+after a successful one. The failure is printed as a warning (`⚠︎`) and does not fail the run. Only
+teardown steps may be best effort.
+
+### unless
+
+```json
+"teardown": [ { "on": "a", "perform": { "action": "delete-account" },
+	"unless": [ { "absent": "/context/account" } ] } ]
+```
+
+Before the step, the runner reads the installation's state; when every expectation in `unless`
+holds, the step is skipped and printed with `–`. On any doubt (a failed read, an unresolved
+`${…}`, a route the app does not declare) the step runs as written. Only a teardown `perform` may
+have `unless`, with at least one expectation, no `error` expectation, no `${…}` in a pointer, and
+no `capture`. Prefer predicates that fail safe on a typo, such as `equals` or `notRoute`.
+
+## Expectations
+
+Each expectation has exactly one key.
+
+| Key | Holds when |
+|-|-|
+| `route` | The app is on this route. |
+| `notRoute` | The app is on any route but this one. |
+| `equals` | The value at `pointer` equals `value`, as JSON. |
+| `exists` | Something is at the pointer. |
+| `absent` | Nothing is at the pointer. |
+| `matches` | The value at `pointer` is a string matching the regular expression `regex`. |
+| `error` | The command failed with this error code. |
+
+```json
+{ "route": "counter" }
+{ "notRoute": "settings" }
+{ "equals": { "pointer": "/state/step", "value": 3 } }
+{ "exists": "/execution" }
+{ "absent": "/error" }
+{ "matches": { "pointer": "/error/message", "regex": "^'value' must be 1 to 10" } }
+{ "error": "invalidArgument" }
+```
+
+`route` and `notRoute` are checked against the app's declared routes, so a misspelt route fails
+instead of holding. A number is a number whatever its spelling: `3` equals `3.0`.
+
+## Pointers
+
+A pointer is a JSON Pointer (RFC 6901) into the step's response document, the response exactly as
+it travels: `/id`, `/ok`, `/route`, `/state`, `/actions`, `/context`, `/result`, `/error` and
+`/execution` (`/execution/origin`, `/error/code`, `/state/count`, `/actions/0/name`). The empty
+pointer is the whole document. Array indices are canonical: `/actions/01` addresses nothing.
+`docs/API.md` describes each field.
+
+## Variables
+
+Any string in a command or an expectation's value may use:
+
+- `${name}`: a variable an earlier step captured. A string that is exactly `${name}` takes the
+  captured JSON value with its type, so `"value": "${step}"` compares as the number 3; inside a
+  longer string it is inserted as text.
+- `${env:NAME}`: the runner's environment variable `NAME`. Credentials belong here, never in a
+  scenario file.
+
+In a `matches` pattern a substituted value matches literally, never as regex syntax. Pointers and
+keys are never substituted. A variable that was never captured, or an environment variable that is
+not set, fails the step.
+
+## The static check
+
+`headless test --lint` checks the scenarios without building or launching anything:
+
+- the schema: strict keys, the schema version, at least one installation, at most one command per
+  step, `on` naming an installation, and the teardown-only rules;
+- pointer syntax: each pointer is empty or starts with `/` and one of the response's top-level
+  keys, and contains no `${`;
+- captures: every `${name}` is captured by an earlier step;
+- routes, when `headless.json` names a `map`: every route in `goto`, `wait route`, `expect` and
+  `unless` is declared, with a "did you mean" suggestion.
+
+Without a map it prints `Route checks skipped: no navigation map is configured (headless.json "map").`
+It cannot know the app's state keys (`/state/nope` passes), its action names, or its parameter
+names; those fail only in a run. `headless test` runs the same check first; a scenario that fails
+it is reported and not run, and the others run. `HeadlessRouteLint` runs it from a unit test.
+
+```
+✓ counter
+All 1 scenario(s) passed the check.
+```
+
+## The run
+
+`headless test` builds the app (unless `--no-build`), then runs each scenario in turn:
+
+- Each scenario starts on freshly erased devices, one per installation, named
+  `<devicePrefix><installation>`. Nothing carries over between scenarios.
+- Each route the steps name is checked against what the launched app declares, before the first
+  step.
+- `relaunch` terminates the app (`simctl terminate`) and launches it again, keeping its data. Do
+  not assume a graceful shutdown: writes the app has not finished may be lost. Before a
+  `relaunch`, wait for persistence, for example with a `wait` on a condition the app defines that
+  holds once its data is on disk.
+- Teardown always runs, and every installation is terminated at the end.
+- `--app-moves off` launches every installation in map-audit mode; see "Navigation in 1.0.0-rc.2"
+  in `docs/API.md`. The default run is the gate.
+
+### Output
+
+```
+▶︎ counter
+  ✓ steps[0] state → counter
+  ✓ steps[3] "the count lives in memory" relaunch → counter
+  ✓ steps[4] goto settings via open-settings: counter → settings
+  ✓ steps[5] perform set-step: settings → settings
+✅ counter (30.9 s)
+All 1 scenario(s) passed.
+```
+
+Each step is one line: `<mark> <phase>[<index>] ["<name>"] <command>`, then
+`: <origin> → <route>` when a handler ran (from the response's `execution` and `route`),
+`→ <route>` when none did, or nothing when the app did not answer. The command is as the scenario
+writes it (`perform set-step`, `goto settings`, `wait route`, `relaunch`, `state`), with `${…}`
+unresolved; a `goto` adds `via <action>` when the action's name is not the route's. Marks: `✓`
+passed, `–` skipped because `unless` held, `⚠︎` a best-effort failure, `✗` a failure. A failed
+scenario prints `❌ <name>` and each failure indented beneath it. The last line counts the
+scenarios that passed or failed.
+
+### --report
+
+`headless test --report <file>` also writes every scenario's report to `<file>`, as a
+pretty-printed JSON array of `ScenarioReport`, replaced atomically. Scenarios that failed the
+check are included with their reason as `setupFailure`. `--report` and `--lint` cannot be combined.
+
+```json
+[
+  {
+    "completedAllSteps" : true,
+    "durationSeconds" : 30.9,
+    "scenario" : "counter",
+    "steps" : [
+      {
+        "bestEffort" : false,
+        "command" : "perform",
+        "execution" : { "action" : "set-step", "milliseconds" : 0, "origin" : "settings" },
+        "failures" : [ ],
+        "index" : 5,
+        "installation" : "a",
+        "phase" : "steps",
+        "route" : "settings",
+        "skipped" : false
+      }
+    ],
+    "teardown" : [ ]
+  }
+]
+```
+
+A step report has `phase`, `index`, `name`, `installation`, `command`, `route` (after the step),
+`failures`, `bestEffort`, `skipped`, `execution` when a handler ran, and, for a failed step only,
+the whole `response`. A scenario report has `scenario`, `setupFailure` (why it could not start),
+`steps`, `teardown`, `completedAllSteps` and `durationSeconds`.
