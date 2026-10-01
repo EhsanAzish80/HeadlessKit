@@ -144,10 +144,29 @@ final class HeadlessLaunchStageTests: XCTestCase {
 		XCTAssertFalse(manager.fileExists(atPath: outside.appendingPathComponent("Deeper").path), "nothing was written outside")
 	}
 
-	func testRefusesAnExistingDestinationThatLinksOutside() throws {
+	/// The destination itself is never followed: a symlink there, even one leading outside, is
+	/// replaced by a plain file in the container.
+	func testReplacesAnExistingDestinationThatLinksOutsideWithAFile() throws {
 		try manager.createSymbolicLink(at: container.appendingPathComponent("a.json"), withDestinationURL: root.appendingPathComponent("outside.json"))
-		try assertStageRefused(["stage": ["a.json": "Fixtures/corrupt.json"]], containing: "outside the app's data container")
+		try XCTUnwrap(try prepare(["stage": ["a.json": "Fixtures/corrupt.json"]]).stage)(container)
+		let attributes = try manager.attributesOfItem(atPath: container.appendingPathComponent("a.json").path)
+		XCTAssertEqual(attributes[.type] as? FileAttributeType, .typeRegular, "the link was replaced, not followed")
+		XCTAssertEqual(try contents("a.json"), "corrupt")
 		XCTAssertEqual(String(decoding: try Data(contentsOf: root.appendingPathComponent("outside.json")), as: UTF8.self), "outside")
+	}
+
+	/// The destination resolves back inside, but the directory it is written through does not: the
+	/// copy would replace `outside/file`, so it is refused.
+	func testRefusesADestinationWhoseParentLinksOutsideEvenWhenItResolvesBackInside() throws {
+		let outside = root.appendingPathComponent("outside", isDirectory: true)
+		try manager.createDirectory(at: outside, withIntermediateDirectories: true)
+		let safe = container.appendingPathComponent("safe")
+		try write("safe", to: safe)
+		try manager.createSymbolicLink(at: container.appendingPathComponent("Documents"), withDestinationURL: outside)
+		try manager.createSymbolicLink(at: outside.appendingPathComponent("file"), withDestinationURL: safe)
+		try assertStageRefused(["stage": ["Documents/file": "Fixtures/corrupt.json"]], containing: "outside the app's data container")
+		XCTAssertEqual(try manager.destinationOfSymbolicLink(atPath: outside.appendingPathComponent("file").path), safe.path, "outside/file is untouched")
+		XCTAssertEqual(try contents("safe"), "safe")
 	}
 
 	func testASiblingSharingTheContainersNameAsAPrefixIsOutside() throws {

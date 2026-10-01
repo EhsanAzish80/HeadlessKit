@@ -184,7 +184,7 @@ public enum HeadlessTool {
 				throw Reported()
 			}
 			if failed.isEmpty {
-				write("Check: all \(paths.count) scenario(s) passed.")
+				write("All \(paths.count) scenario(s) passed the check.")
 			} else {
 				write("\(failed.count) of \(paths.count) scenario(s) failed the check and will not run; running the other \(plan.runnable.count).")
 			}
@@ -192,7 +192,25 @@ public enum HeadlessTool {
 				write("⚠︎ --app-moves off: every launch accepts only declared transitions. A map audit, not the gate: the suite's gate is the default run.")
 			}
 			if noBuild == false {
-				try await build()
+				do {
+					try await build()
+				} catch {
+					// The report must not keep describing an earlier run: every scenario that would
+					// have run is recorded as not run, beside those the check rejected.
+					try reportFile.map { file in
+						try Self.writeReports(reports + plan.runnable.map { scenario in
+							ScenarioReport(
+								scenario: scenario.name,
+								setupFailure: "not run: the build failed: \(error)",
+								steps: [],
+								teardown: [],
+								completedAllSteps: false,
+								durationSeconds: 0
+							)
+						}, to: file)
+					}
+					throw error
+				}
 			}
 			let launcher = environment.scenarioLauncher ?? SimulatorLauncher(project: project, environment: environment, appMoves: appMoves)
 			var installations: Set<String> = []
@@ -219,12 +237,14 @@ public enum HeadlessTool {
 				try? simulator(installation).shutdown() // Best effort: frees the Simulator after the run.
 			}
 			let mode = appMoves == .off ? " with --app-moves off" : ""
-			try reportFile.map { try Self.writeReports(reports, to: $0) }
+			// The summary first: a report that cannot be written must not hide which scenarios failed.
 			if failed.isEmpty == false {
 				write("\(failed.count) of \(paths.count) scenario(s) failed\(mode): \(failed.joined(separator: ", "))")
+				try reportFile.map { try Self.writeReports(reports, to: $0) }
 				throw Reported()
 			}
 			write("All \(paths.count) scenario(s) passed\(mode).")
+			try reportFile.map { try Self.writeReports(reports, to: $0) }
 		}
 
 		/// `reports` as a pretty-printed JSON array of `ScenarioReport`, written to `path` atomically: to

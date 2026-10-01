@@ -227,9 +227,9 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		}
 	}
 
-	/// Copies `files` into `container`, in order. Each destination's longest existing ancestor (the
-	/// destination itself when it exists) must resolve inside the resolved container, so a symlink
-	/// in the container cannot lead the copy outside it.
+	/// Copies `files` into `container`, in order. Each destination's deepest existing ancestor
+	/// directory must resolve inside the resolved container, so a symlinked directory in the
+	/// container cannot lead the copy outside it; the destination itself is replaced, never followed.
 	static func stage(_ files: [StagedFile], into container: URL) throws {
 		guard let root = realPath(container.path) else {
 			throw HeadlessProjectDefaults.Invalid(description: "launch stage: cannot resolve the app's data container \(container.path)")
@@ -241,8 +241,11 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 			}
 			let components = try relativeComponents(file.destination, refuse: { refuse("the destination \($0)") })
 			let target = components.reduce(container) { $0.appendingPathComponent($1) }
-			// The container itself (no components) exists: it was resolved above.
-			for count in stride(from: components.count, through: 0, by: -1) {
+			// The copy writes into the destination's parent, so its deepest existing ancestor
+			// directory is resolved, every symlink above it included, and must be inside. The
+			// destination itself is never followed: an existing one, a symlink included, is removed
+			// and replaced. The container itself (no components) exists: it was resolved above.
+			for count in stride(from: components.count - 1, through: 0, by: -1) {
 				let path = components.prefix(count).reduce(container) { $0.appendingPathComponent($1) }.path
 				guard let resolved = realPath(path) else { continue }
 				guard isWithin(resolved, root) else {

@@ -126,6 +126,22 @@ final class HeadlessRouteLintTests: XCTestCase {
 		])
 	}
 
+	/// RFC 6901 allows `~` only as `~0` or `~1`: any other `~` addresses nothing, so `absent` would
+	/// always hold. `Scenario.load` accepts such a pointer; the lint refuses it.
+	func testATildeMustBeAnEscape() {
+		let scenario = Scenario(
+			name: "tildes",
+			installations: ["a": Installation()],
+			steps: [
+				Step(expect: [.exists(pointer: "/state/a~0b~1c"), .absent(pointer: "/state/~01"), .exists(pointer: "/state/a~2b")], capture: ["end": "/state/x~"])
+			]
+		)
+		XCTAssertEqual(HeadlessRouteLint(map: .empty).failures(in: scenario), [
+			"steps[0]: expect exists: pointer '/state/a~2b' has a '~' that is not '~0' or '~1'",
+			"steps[0]: capture 'end': pointer '/state/x~' has a '~' that is not '~0' or '~1'"
+		])
+	}
+
 	func testEveryPlaceholderMustBeCapturedByAnEarlierStep() {
 		let scenario = Scenario(
 			name: "captures",

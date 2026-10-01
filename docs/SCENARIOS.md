@@ -53,9 +53,11 @@ For a `headless.json` project, `launch` takes two optional keys, and any other i
 - `stage`: an object mapping a destination in the app's data container to a source file, copied
   before the app launches. The source is relative to the directory of `headless.json`, and must
   stay inside it once symlinks are resolved; it must be a file. The destination is relative to the
-  app's data container (`Documents/…`, `Library/…`), with no `.` or `..` components, and must stay
-  inside the container once symlinks are resolved. Intermediate directories are created and an
-  existing file is replaced; a directory is never replaced. Files are copied in destination order.
+  app's data container (`Documents/…`, `Library/…`), with no `.` or `..` components; the directory
+  it goes into must stay inside the container once symlinks are resolved. Intermediate
+  directories are created and an existing file, or a symlink, is replaced, never followed; a
+  directory is never replaced. Files are copied in destination order, after an app still running
+  on the device is terminated.
 
 Staging happens before **every** launch, `relaunch` included, so a staged path is overwritten each
 time. Never stage a path the scenario expects the app to keep across a `relaunch`: the copy would
@@ -225,7 +227,7 @@ not set, fails the step.
 - the schema: strict keys, the schema version, at least one installation, at most one command per
   step, `on` naming an installation, and the teardown-only rules;
 - pointer syntax: each pointer is empty or starts with `/` and one of the response's top-level
-  keys, and contains no `${`;
+  keys, escapes `~` only as `~0` or `~1`, and contains no `${`;
 - captures: every `${name}` is captured by an earlier step;
 - routes, when `headless.json` names a `map`: every route in `goto`, `wait route`, `expect` and
   `unless` is declared, with a "did you mean" suggestion.
@@ -281,7 +283,9 @@ scenarios that passed or failed.
 
 `headless test --report <file>` also writes every scenario's report to `<file>`, as a
 pretty-printed JSON array of `ScenarioReport`, replaced atomically. Scenarios that failed the
-check are included with their reason as `setupFailure`. `--report` and `--lint` cannot be combined.
+check are included with their reason as `setupFailure`; when the build fails, every scenario that
+would have run is included as not run, with the build's error. A usage error (exit 64) writes no
+report. `--report` and `--lint` cannot be combined.
 
 ```json
 [

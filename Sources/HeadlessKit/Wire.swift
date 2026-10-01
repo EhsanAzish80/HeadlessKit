@@ -254,7 +254,8 @@ public struct Response: Codable, Sendable, Equatable {
 		context = try container.decode(JSONValue.self, forKey: .context)
 		result = try container.decodeIfPresent(JSONValue.self, forKey: .result)
 		error = try container.decodeIfPresent(HeadlessError.self, forKey: .error)
-		execution = try container.decodeIfPresent(HeadlessExecution.self, forKey: .execution)
+		// Optional and informational: a value this build cannot read is dropped, never a failed response.
+		execution = (try? container.decodeIfPresent(HeadlessExecution.self, forKey: .execution)) ?? nil
 		// `ok` is redundant with `error` on purpose — it is what a person scanning the JSON reads —
 		// so a response where they disagree is malformed, not something to guess about.
 		guard ok == (error == nil) else {

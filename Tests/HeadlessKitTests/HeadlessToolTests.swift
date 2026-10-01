@@ -58,8 +58,16 @@ struct ToolTestProject: HeadlessProject {
 	var refusal: (any Error & Sendable)?
 	var workingDirectoryError: (any Error & Sendable)?
 	var buildBody: @Sendable (_ destination: () async throws -> String) async throws -> Void = { _ in }
+	/// Staged on every launch when set.
+	var stage: (@Sendable (_ dataContainer: URL) throws -> Void)?
 
 	static let bundle = "com.example.headless-test"
+
+	func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation {
+		var preparation = try HeadlessProjectDefaults.prepareLaunch(options)
+		preparation.stage = stage
+		return preparation
+	}
 
 	func validateWorkingDirectory() throws {
 		if let workingDirectoryError { throw workingDirectoryError }
@@ -679,6 +687,49 @@ final class HeadlessSimulatorTests: XCTestCase {
 		XCTAssertEqual(output.lines, [])
 	}
 
+	/// After `down` the device is shut down and `simctl get_app_container` fails: the app is not
+	/// running, which is a usage error, not simctl's failure.
+	func testExecAgainstAShutDownDeviceSaysTheAppIsNotRunning() async throws {
+		struct NoContainer: Error {}
+		let processes = FakeProcesses { arguments in
+			switch arguments.dropFirst().first {
+			case "list": return deviceList([("headless-a", Self.udid)])
+			case "get_app_container": throw NoContainer()
+			default: return Data()
+			}
+		}
+		do {
+			try await HeadlessTool.run(["exec", "state"], project: ToolTestProject(app: directory), environment: environment(processes))
+			XCTFail("exec reached an app that is not running")
+		} catch {
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 64, "\(error)")
+			XCTAssertEqual(HeadlessTool.message(for: error), "the app on headless-a is not running; run `headless up` first")
+		}
+	}
+
+	/// A launch that stages files stops the app `up` left running first, so it cannot write over
+	/// them as it quits; an app that is not running (terminate fails) is fine.
+	func testALaunchThatStagesTerminatesTheAppBeforeStaging() async throws {
+		let (launching, app) = try await launchingProcesses()
+		try makeApp(app)
+		struct NotRunning: Error {}
+		for terminateFails in [false, true] {
+			let processes = FakeProcesses { arguments in
+				if terminateFails, arguments.dropFirst().first == "terminate" { throw NotRunning() }
+				return try launching.run(executable: "/usr/bin/xcrun", arguments: arguments)
+			}
+			let staged = SimctlSnapshot()
+			var project = ToolTestProject(app: app)
+			project.stage = { _ in staged.set(processes.simctl) }
+			try await HeadlessTool.run(["up"], project: project, environment: environment(processes))
+			let before = try XCTUnwrap(staged.value, "staged (terminate fails: \(terminateFails))")
+			XCTAssertEqual(Array(before.suffix(2)), [
+				["terminate", Self.udid, ToolTestProject.bundle],
+				["get_app_container", Self.udid, ToolTestProject.bundle, "data"]
+			], "terminate fails: \(terminateFails): \(before)")
+		}
+	}
+
 	// MARK: Scenarios
 
 	func testTestWithoutAMapRunsWhatLoadsAndReportsTheRestAsFailed() async throws {
@@ -739,7 +790,7 @@ final class HeadlessSimulatorTests: XCTestCase {
 
 		let clean = await run(["test", "--no-build", good.path])
 		XCTAssertNil(clean.error)
-		XCTAssertEqual(clean.lines.first, "Check: all 1 scenario(s) passed.")
+		XCTAssertEqual(clean.lines.first, "All 1 scenario(s) passed the check.")
 		XCTAssertEqual(clean.lines.last, "All 1 scenario(s) passed.")
 
 		let rejected = await run(["test", stray.path])
@@ -921,6 +972,55 @@ final class HeadlessSimulatorTests: XCTestCase {
 		)])
 	}
 
+	/// A failed build still replaces the report: the rejected scenarios, then every runnable one as
+	/// not run, so it never keeps describing an earlier run. The command fails with the build's error.
+	func testTestReportIsWrittenWhenTheBuildFails() async throws {
+		let good = directory.appendingPathComponent("good.json")
+		try Data(#"{ "schemaVersion": 1, "name": "good", "installations": { "a": {} }, "steps": [ { "perform": { "action": "increment" } } ] }"#.utf8).write(to: good)
+		let broken = directory.appendingPathComponent("broken.json")
+		try Data("{ not json".utf8).write(to: broken)
+		let reports = directory.appendingPathComponent("reports.json")
+		try Data("stale".utf8).write(to: reports)
+		var project = ToolTestProject(app: directory)
+		project.buildBody = { _ in throw Refused() }
+		var environment = environment(FakeProcesses())
+		environment.scenarioLauncher = FakeLauncher()
+		do {
+			try await HeadlessTool.run(["test", "--report", reports.path, broken.path, good.path], project: project, environment: environment)
+			XCTFail("ran without a build")
+		} catch {
+			XCTAssertEqual(error as? Refused, Refused(), "the build's own error: \(error)")
+		}
+		let written = try HeadlessCoding.makeDecoder().decode([ScenarioReport].self, from: Data(contentsOf: reports))
+		XCTAssertEqual(written.map(\.scenario), ["broken.json", "good"])
+		XCTAssertTrue(written[0].setupFailure?.hasPrefix("invalid JSON: ") == true, "\(written[0])")
+		XCTAssertTrue(written[1].setupFailure?.hasPrefix("not run: the build failed") == true, "\(written[1])")
+		XCTAssertEqual(written[1].steps, [])
+		XCTAssertFalse(written[1].completedAllSteps)
+	}
+
+	/// The summary is printed before the report is written, so a report that cannot be written does
+	/// not hide it; the run then fails with the write's error.
+	func testTheSummaryIsPrintedWhenTheReportCannotBeWritten() async throws {
+		let good = directory.appendingPathComponent("good.json")
+		try Data(#"{ "schemaVersion": 1, "name": "good", "installations": { "a": {} }, "steps": [ { "perform": { "action": "increment" } } ] }"#.utf8).write(to: good)
+		let broken = directory.appendingPathComponent("broken.json")
+		try Data("{ not json".utf8).write(to: broken)
+		let reports = directory.appendingPathComponent("missing/reports.json")
+		for (files, summary) in [([broken, good], "1 of 2 scenario(s) failed: broken.json"), ([good], "All 1 scenario(s) passed.")] {
+			let output = OutputLines()
+			var environment = environment(FakeProcesses { _ in deviceList([]) }, output)
+			environment.scenarioLauncher = FakeLauncher()
+			do {
+				try await HeadlessTool.run(["test", "--no-build", "--report", reports.path] + files.map(\.path), project: ToolTestProject(app: directory), environment: environment)
+				XCTFail("wrote a report into a missing directory")
+			} catch {
+				XCTAssertTrue(HeadlessTool.message(for: error)?.hasPrefix("could not write the report to \(reports.path)") == true, "\(error)")
+			}
+			XCTAssertEqual(output.lines.last, summary, "\(output.lines)")
+		}
+	}
+
 	func testNoScenariosIsAUsageError() async throws {
 		do {
 			try await HeadlessTool.run(["test", "--no-build"], project: ToolTestProject(app: directory), environment: environment(FakeProcesses()))
@@ -936,6 +1036,16 @@ final class HeadlessSimulatorTests: XCTestCase {
 private actor Destination {
 	private(set) var value: String?
 	func set(_ value: String) { self.value = value }
+}
+
+/// The `simctl` calls made so far, as a synchronous sendable closure saw them.
+private final class SimctlSnapshot: @unchecked Sendable {
+	// @unchecked: every access to `stored` holds `lock`.
+	private let lock = NSLock()
+	private var stored: [[String]]?
+
+	func set(_ calls: [[String]]) { lock.withLock { stored = calls } }
+	var value: [[String]]? { lock.withLock { stored } }
 }
 
 #endif

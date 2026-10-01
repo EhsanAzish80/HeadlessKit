@@ -136,6 +136,9 @@ struct HeadlessSimulator: Sendable {
 		// On every launch, relaunches included: a relaunch re-sends the same options, so the staged
 		// files must match the current ones.
 		if let stage = preparation.stage {
+			// An app still running from an earlier launch (`up` keeps it) could write over the staged
+			// files as it is terminated; stop it first. Not running is fine.
+			_ = try? simctl(["terminate", udid, bundleIdentifier])
 			let container = try await settling("get_app_container") { try dataContainer(udid: udid, bundleIdentifier: bundleIdentifier) }
 			try stage(container)
 		}
@@ -181,9 +184,11 @@ struct HeadlessSimulator: Sendable {
 		guard let udid = try existingDevice() else {
 			throw HeadlessUsageError("\(deviceName) does not exist; run `\(project.invocation) up` first")
 		}
-		let file = try endpointFile(udid: udid, bundleIdentifier: try project.bundleIdentifier)
-		guard FileManager.default.fileExists(atPath: file.path) else {
-			throw HeadlessUsageError("the app on \(deviceName) is not running")
+		let bundleIdentifier = try project.bundleIdentifier
+		// A shut-down device has no container to ask about: the app is not running there either.
+		guard let file = try? endpointFile(udid: udid, bundleIdentifier: bundleIdentifier),
+			  FileManager.default.fileExists(atPath: file.path) else {
+			throw HeadlessUsageError("the app on \(deviceName) is not running; run `\(project.invocation) up` first")
 		}
 		return try HeadlessEndpoint.read(from: file)
 	}

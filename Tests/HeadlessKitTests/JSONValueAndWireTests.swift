@@ -128,6 +128,17 @@ final class JSONValueAndWireTests: XCTestCase {
 		XCTAssertEqual(try decode(Response.self, try encode(with)).execution, execution)
 	}
 
+	/// `execution` is informational: a value this build cannot read is dropped, and the rest of the
+	/// response still decodes.
+	func testAMalformedExecutionDecodesAsAbsent() throws {
+		let base = #""id":"1","ok":true,"route":"home","state":{"count":1},"actions":[],"context":{}"#
+		for execution in [#"{"action":"open","origin":"home","milliseconds":12.5}"#, #""x""#, #"{"action":"open"}"#] {
+			let response = try decode(Response.self, "{\(base),\"execution\":\(execution)}")
+			XCTAssertNil(response.execution, execution)
+			XCTAssertEqual(response.state, ["count": 1], execution)
+		}
+	}
+
 	func testUnknownErrorCodesStillDecode() throws {
 		let error = try decode(HeadlessError.self, #"{"code":"fromTheFuture","message":"m"}"#)
 		XCTAssertEqual(error.code.rawValue, "fromTheFuture")

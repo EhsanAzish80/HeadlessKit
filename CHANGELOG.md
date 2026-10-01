@@ -52,12 +52,13 @@ API change. Wire protocol version 1: every new field is optional, and older peer
   - `test` prints each step's command and where the app went:
     `✓ steps[4] goto settings via open-settings: counter → settings` instead of
     `✓ steps[4] → settings`.
-  - Lint and check summaries: `All N scenario(s) passed the check.`, `N of M scenario(s) failed
-    the check.` and `Check: all N scenario(s) passed.` replace "name only declared routes" and
-    "failed the route check". Without a map, `test --lint` prints `Route checks skipped: no
+  - Lint and check summaries: `All N scenario(s) passed the check.` and `N of M scenario(s) failed
+    the check.` replace "name only declared routes" and "failed the route check". Without a map, `test --lint` prints `Route checks skipped: no
     navigation map is configured (headless.json "map").` instead of failing with a usage error.
   - A route suggestion (`did you mean '…'?`) is offered only within `max(2, length / 3)` edits;
     otherwise an unknown-route message ends with the known routes alone.
+  - `exec` on a device that is shut down exits 64 with "the app on … is not running", like any
+    other `exec` before `up`, instead of 1 with `simctl`'s error.
 
 ## 1.0.0 (unreleased)
 

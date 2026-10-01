@@ -55,6 +55,11 @@ package enum ScenarioLint {
 		guard pointer.hasPrefix("/") else {
 			return "'\(pointer)' is not a JSON pointer (it must be empty or start with /)"
 		}
+		// RFC 6901 allows `~` only as `~0` or `~1`; anything else addresses nothing, and `absent`
+		// would then always hold.
+		if pointer.range(of: "~(?![01])", options: .regularExpression) != nil {
+			return "pointer '\(pointer)' has a '~' that is not '~0' or '~1'"
+		}
 		let raw = pointer.dropFirst().split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
 		// RFC 6901: `~1` before `~0`, so `~01` decodes to `~1`.
 		let token = raw.replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
