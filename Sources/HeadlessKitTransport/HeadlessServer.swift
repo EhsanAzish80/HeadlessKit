@@ -33,27 +33,37 @@ public final class HeadlessServer {
 	public private(set) var endpoint: HeadlessEndpoint?
 
 	private let endpointFile: URL?
+	private let onTermination: (@MainActor (any Error) -> Void)?
 	private var listener: NWListener?
 	private var starting: Task<HeadlessEndpoint, Error>?
+	/// The start waiting for the listener to become ready; nil once its readiness is consumed.
+	private var readiness: Readiness?
 	private var connections: [ObjectIdentifier: ServerConnection] = [:]
 
 	/// Open connections, for tests.
 	var connectionCount: Int { connections.count }
+	/// Runs as soon as a start waits for the listener's readiness, for tests.
+	var willAwaitReadiness: (@MainActor () -> Void)?
 
 	/// - Parameters:
 	///   - endpointFile: where to publish `{host, port, token}` once listening, readable only by
 	///     the owner. Removed again by `stop()`. A process that is killed cannot remove it, so a
 	///     client must treat a refused connection as "not running" whatever the file says.
+	///   - onTermination: called, at most once per listener, when a listener that was ready fails
+	///     or is cancelled by the system. The server has stopped by then: connections are closed and
+	///     the endpoint file is removed. It is not called for `stop()`, and nothing is retried.
 	public init(
 		session: HeadlessSession,
 		token: String = HeadlessServer.makeToken(),
 		endpointFile: URL? = nil,
-		handshakeTimeout: Duration = HeadlessServer.defaultHandshakeTimeout
+		handshakeTimeout: Duration = HeadlessServer.defaultHandshakeTimeout,
+		onTermination: (@MainActor (any Error) -> Void)? = nil
 	) {
 		self.session = session
 		self.token = token
 		self.handshakeTimeout = handshakeTimeout
 		self.endpointFile = endpointFile
+		self.onTermination = onTermination
 	}
 
 	/// 256 random bits as hex, from the system's cryptographically secure generator.
@@ -76,9 +86,13 @@ public final class HeadlessServer {
 		return try await attempt.value
 	}
 
-	/// Stops listening, drops every connection and removes the endpoint file.
+	/// Stops listening, drops every connection and removes the endpoint file. A start still under way
+	/// throws.
 	public func stop() {
 		starting?.cancel()
+		// Before the handlers go: once they are cleared, no listener state can ever resume this start.
+		readiness?.resume(with: .failure(Self.stoppedWhileStarting))
+		readiness = nil
 		if let listener {
 			listener.stateUpdateHandler = nil
 			listener.newConnectionHandler = nil
@@ -90,18 +104,23 @@ public final class HeadlessServer {
 		}
 		connections.removeAll()
 		endpoint = nil
-		if let endpointFile {
+		// Never published (a start that failed early, or a path that cannot exist): nothing to remove.
+		if let endpointFile, FileManager.default.fileExists(atPath: endpointFile.path) {
 			do {
 				try FileManager.default.removeItem(at: endpointFile)
 			} catch CocoaError.fileNoSuchFile {
-				// Never published (start failed early) — nothing to remove.
+				// Removed meanwhile — nothing to remove.
 			} catch {
 				assertionFailure("Could not remove the headless endpoint file: \(error)")
 			}
 		}
 	}
 
+	private static let stoppedWhileStarting = HeadlessTransportError(.closed, "the server was stopped while starting")
+
 	private func listen() async throws -> HeadlessEndpoint {
+		// A start that `stop()` cancelled before it began listens to nothing.
+		guard Task.isCancelled == false else { throw Self.stoppedWhileStarting }
 		let parameters = NWParameters.tcp
 		// Both, deliberately: the interface restriction keeps the listener off every network
 		// interface, and the local endpoint pins the address clients are told to use.
@@ -113,42 +132,88 @@ public final class HeadlessServer {
 			MainActor.assumeIsolated { self?.accept(connection) }
 		}
 		let readiness = Readiness()
+		self.readiness = readiness
 		do {
 			let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
 				readiness.continuation = continuation
 				// Weak: the listener owns this handler, and a strong capture would keep it alive forever.
-				listener.stateUpdateHandler = { [weak listener] state in
+				listener.stateUpdateHandler = { [weak self, weak listener] state in
 					MainActor.assumeIsolated {
-						switch state {
-						case .ready:
-							if let port = listener?.port?.rawValue, port != 0 {
-								readiness.resume(with: .success(port))
-							} else {
-								readiness.resume(with: .failure(HeadlessTransportError(.connectionFailed, "listener has no port")))
-							}
-						case .failed(let error), .waiting(let error):
-							readiness.resume(with: .failure(error))
-						case .cancelled:
-							readiness.resume(with: .failure(HeadlessTransportError(.closed, "listener cancelled")))
-						case .setup:
-							break
-						@unknown default:
-							break
-						}
+						self?.listenerStateChanged(state, port: listener?.port?.rawValue)
 					}
 				}
 				listener.start(queue: .main)
+				willAwaitReadiness?()
 			}
-			let endpoint = HeadlessEndpoint(port: port, token: token)
-			try publish(endpoint)
-			self.endpoint = endpoint
-			return endpoint
+			return try finishStarting(port: port)
 		} catch {
 			// Leave nothing behind: a listener that failed to become ready, or whose endpoint could not
 			// be published, must not keep accepting connections nobody can authenticate.
 			stop()
 			throw error
 		}
+	}
+
+	/// The listener's state, while a start waits for readiness and after.
+	///
+	/// While starting, the first decisive state resumes the start: `.ready` with its port, anything
+	/// else as its failure. Once that readiness is consumed, `.failed` or `.cancelled` ends the
+	/// server: `stop()`, then `onTermination`. `stop()` clears this handler before cancelling the
+	/// listener, so its own cancellation never arrives here. `.waiting` is not terminal: the system
+	/// may still recover the listener, and nothing is retried. Internal so tests can drive it.
+	func listenerStateChanged(_ state: NWListener.State, port: UInt16?) {
+		if let readiness {
+			switch state {
+			case .ready:
+				if let port, port != 0 {
+					readiness.resume(with: .success(port))
+				} else {
+					readiness.resume(with: .failure(HeadlessTransportError(.connectionFailed, "listener has no port")))
+				}
+			case .failed(let error), .waiting(let error):
+				readiness.resume(with: .failure(error))
+			case .cancelled:
+				readiness.resume(with: .failure(HeadlessTransportError(.closed, "listener cancelled")))
+			case .setup:
+				break
+			@unknown default:
+				break
+			}
+			if readiness.continuation == nil {
+				self.readiness = nil
+			}
+			return
+		}
+		switch state {
+		case .failed(let error):
+			terminate(error)
+		case .cancelled:
+			terminate(HeadlessTransportError(.closed, "the listener was cancelled"))
+		case .setup, .waiting, .ready:
+			break
+		@unknown default:
+			break
+		}
+	}
+
+	/// The listener that was ready has ended: stop, and say so once. A listener the server no longer
+	/// holds has already been stopped, so a second terminal state reports nothing.
+	private func terminate(_ error: any Error) {
+		guard listener != nil else { return }
+		// `stop()` also cancels a start that is still publishing, so a listener that failed between
+		// its readiness and the publication publishes nothing (`finishStarting`).
+		stop()
+		onTermination?(error)
+	}
+
+	/// The end of a start once the listener is ready: publish the endpoint, unless `stop()` cancelled
+	/// the start meanwhile. Internal so tests can run it in a cancelled task.
+	func finishStarting(port: UInt16) throws -> HeadlessEndpoint {
+		guard Task.isCancelled == false else { throw Self.stoppedWhileStarting }
+		let endpoint = HeadlessEndpoint(port: port, token: token)
+		try publish(endpoint)
+		self.endpoint = endpoint
+		return endpoint
 	}
 
 	/// Writes the endpoint where only the owner can read it — created that way, then renamed into
