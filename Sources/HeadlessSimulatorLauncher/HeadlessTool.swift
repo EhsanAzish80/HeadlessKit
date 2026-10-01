@@ -165,7 +165,7 @@ public enum HeadlessTool {
 			if lint {
 				outcomes.forEach(printLint)
 				if map == nil {
-					write(#"Route checks skipped: no navigation map is configured (headless.json "map")."#)
+					write(#"Route and action checks skipped: no navigation map is configured (headless.json "map")."#)
 				} else if map?.map.hasCatalog == false {
 					write("Action checks skipped: the map has no catalog.")
 				}

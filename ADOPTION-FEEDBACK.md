@@ -32,7 +32,7 @@ Full report: ../sample-food-truck/HEADLESS-SPIKE.md and aiarcheology#1004.
    Had to read `Transitions.swift`: without a map only `navigatesTo` is checked, exactly; with a map
    the origin is removed from the accepted set and a non-navigating action must stay put. None of
    this is in the README; `exec map` returns `routes: []` with no hint why.
-   Status: partly fixed in 1.0.0-rc.2 (docs/API.md "Navigation in 1.0.0-rc.2" documents which moves are checked, with and without a map, and why `exec map` answers `routes: []`); the move model: see aiarcheology#1017.
+   Status: partly fixed in 1.0.0-rc.2 (docs/API.md "Navigation in 1.0.0-rc.2" documents which moves are checked, with and without a map, and why `exec map` answers `routes: []`); the move model: fixed in 1.0.0-rc.3 (outcome sets, one declaration per action; docs/moves.md, docs/API.md "Moves").
 3. **Install into an Xcode project (Install, Quick start 1 and 5).** Needed: the package in an
    `.xcodeproj` app. README: a `Package.swift` line with `exact: "1.0.0"` and
    `gh repo clone … --branch v1.0.0`; the tag does not exist yet (clone fails: `Remote branch
@@ -95,7 +95,7 @@ Cause: `AcceptedLandings` removes the origin whenever an action declares a targe
 (`accepted.remove(origin)`), and has no notion of a route parameter. Food Truck ships without a
 map, so the spike passes; an adopter who adds a map later has no way to declare city → city.
 
-Status: see aiarcheology#1017 (move model).
+Status: fixed in 1.0.0-rc.3 (an action that declares its own route, `.stays` or `.route("city")`, may land there, with or without a map; `AdoptionRegressionTests`).
 
 
 
@@ -128,7 +128,7 @@ A2-2. [kit-bug] [major] `navigatesTo:` silently overrides the map's edges for th
 - README said: nothing about how `navigatesTo:` and `navigationMap` relate.
 - What it took: the map declared both edges from `birds`, and the action declared `navigatesTo: backyards`. Performing it after leaving a backyard open returned `ok:false undeclaredTransition … declared: backyards`, *after* the tab had switched. With `navigatesTo: nil`, the map's two edges were honored. One rebuild, about 5 minutes. Every other edge had to be declared twice.
 - Suggested fix: one source of truth. Check against the union, or reject a disagreeing `navigatesTo:` when the session starts, and document the rule.
-- Status: see aiarcheology#1017 (move model).
+- Status: fixed in 1.0.0-rc.3 (one declaration per action: inline outcomes without a catalog, the catalog entry with one; an action can list several outcomes, so `show.backyards` declares `backyards` and `backyard`; `AdoptionRegressionTests`).
 
 A2-3. [README] [minor] The pinned version `1.0.0` does not exist
 - Needed: a version that resolves.
@@ -283,7 +283,7 @@ A3-4. [API] [major] A mapped action cannot "sometimes move"
   `--app-moves off` with `undeclaredTransition: 'tick' on 'meeting/record' landed on 'syncUp'`, so a
   correct adapter cannot pass the audit mode.
 - Suggested fix: an edge or `navigatesTo` form meaning "stays, or moves to X".
-- Status: see aiarcheology#1017 (move model).
+- Status: fixed in 1.0.0-rc.3 (an outcome set holds stays and moves: `outcomes: [.stays(when: …), .route(…, when: …)]`; docs/moves.md).
 
 A3-5. [README] [major] Scenario grammar undocumented
 - Needed: `relaunch`, `wait`, `absent`, `error`, and whether `on` may be omitted.
@@ -366,7 +366,7 @@ A3-13. [API] [major] Parameters cannot declare allowed values or ranges
 - README said: nothing. `ParameterSpec.Kind` is string, integer, number or boolean only.
 - What it took: listing the values in `summary` text, and checking them by hand in each handler with `invalidArgument`. A client learns the valid values only by failing.
 - Suggested fix: `ParameterSpec` constraints (`oneOf: [String]`, `range: ClosedRange`), sent with `actions` and checked by the session before the handler runs.
-- Status: see aiarcheology#1017 (move model).
+- Status: fixed in 1.0.0-rc.3 (`ParameterSpec(…, allowed:, minimum:, maximum:)`, sent with the spec and checked by the session before the handler; docs/API.md "ParameterSpec").
 
 A3-14. [API] [major] Non-navigating actions are invisible statically, so the kit cannot measure coverage
 - Needed: a check that every action exists in the inventory and ran in some scenario.
@@ -374,21 +374,21 @@ A3-14. [API] [major] Non-navigating actions are invisible statically, so the kit
 - What it took: a 184-line script that parses the adapter's Swift with regexes, and reconstructs executed (route, action) pairs from the runner's text log plus the scenario files.
   I checked it by mutation: a dropped row, a new control, a renamed action and a scenario missing from the log all fail it.
 - Suggested fix: let `RouteDeclaration` list its staying actions (or every action), and add `headless test --coverage` to report declared versus exercised (route, action) pairs.
-- Status: see aiarcheology#1017 (move model).
+- Status: fixed in 1.0.0-rc.3 (the map's optional catalog lists every action, staying ones included; `headless test --coverage` reports declared against executed (route, action) pairs).
 
 A3-15. [CLI] [minor] `test --lint` checks routes only
 - Needed: to catch a scenario typo before a 10-minute run.
 - README said: "`--lint` (`test`) only checks the scenarios' routes against the navigation map".
 - What it took: a scenario with `perform frobnicate`, the argument `tilte=`, and the pointer `/state/nope` lints clean (`✓ typo`, exit 0). Each fails only at run time, on a Simulator.
 - Suggested fix: once A3-14 declares every action, lint action names and parameter names too.
-- Status: partly fixed in 1.0.0-rc.2 (`test --lint` checks the schema, JSON pointer syntax and `${…}` captures, with or without a map); action and argument names: see aiarcheology#1017. A pointer into the app's state, such as `/state/nope`, still lints clean.
+- Status: partly fixed in 1.0.0-rc.2 (`test --lint` checks the schema, JSON pointer syntax and `${…}` captures, with or without a map); action and argument names: fixed in 1.0.0-rc.3 (with a catalog in the map file, `test --lint` checks every `perform`'s action and arguments, and `expect route`s no landing can meet). A pointer into the app's state, such as `/state/nope`, still lints clean.
 
 A3-16. [API] [major] An action with several possible destinations loses `goto`
 - Needed: `startMeeting` lands on record, or on the denied or restricted alert.
 - README said: nothing. `navigatesTo` accepts only its target, and `goto` needs an action whose `navigatesTo` is the route.
 - What it took: dropping `navigatesTo` in favour of three map edges, which is correct under the rules, but then `goto meeting/record` from the detail screen is no longer possible.
 - Suggested fix: let `goto` use map edges, or give `navigatesTo` a primary target plus alternates.
-- Status: see aiarcheology#1017 (move model).
+- Status: fixed in 1.0.0-rc.3 (`narrowedTo:` makes a multi-outcome action single-outcome for `goto` while the screen knows where it leads).
 
 A3-17. [CLI] [minor] `headless.json` cannot stage files into the container
 - Needed: an unreadable `Documents/sync-ups.json`, to reach "Load sample data".
@@ -411,3 +411,11 @@ A3-19. [sample-limit] [nit] Controls left without an action
 - `RecordMeetingView.task` stays in the view. Only its trigger is view-owned, and the adapter mirrors it by starting and cancelling `onTask()` from `currentScreen()`, which is a side effect in a query. That is a refinement of A3-1's lifecycle-hook request.
 
 Overlap for this pass: A3-15 with S-1 and A2-9 (lint); A3-16 with A3-4, A2-2 and A1-2 (landing rules); A3-18 is new, but its runtime cost overlaps A3-10. A3-13, A3-14 and A3-17 are new.
+
+---
+
+## Known limits of 1.0.0-rc.3 (review of aiarcheology#1017)
+
+R-1. [scenario] [minor] A `problem` seen only by an `unless` read is not reported
+- The runner's state read for `unless` is not a step response, so an undeclared action seen only there, on a step that is then skipped, fails nothing; the next step that reaches the screen fails on it.
+- Status: open.

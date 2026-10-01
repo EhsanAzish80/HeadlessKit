@@ -60,18 +60,16 @@ struct SettingsScreen: HeadlessScreen {
 	func state() -> JSONValue { ["step": .number(Double(counter.step))] }
 
 	static let catalog: [ActionSpec] = [
-		ActionSpec("set-step", summary: "How much increment adds, 1 to 10.", parameters: [ParameterSpec("value", .integer)]),
+		ActionSpec("set-step", summary: "How much increment adds, 1 to 10.",
+				   parameters: [ParameterSpec("value", .integer, minimum: Double(Counter.steps.lowerBound), maximum: Double(Counter.steps.upperBound))]),
 		ActionSpec("done", summary: "Close the settings.", outcomes: [.route(CounterRoute.counter, when: "Done closes the sheet.")])
 	]
 
 	func actions() -> [HeadlessAction] {
 		[
+			// The session refuses a value outside the declared bounds before this runs.
 			HeadlessAction("set-step") { [counter] arguments in
-				let value = try arguments.integer("value")
-				guard Counter.steps.contains(value) else {
-					throw HeadlessError(.invalidArgument, "'value' must be 1 to 10, got \(value)")
-				}
-				counter.setStep(value)
+				counter.setStep(try arguments.integer("value"))
 				return nil
 			},
 			HeadlessAction("done") { [counter] _ in

@@ -857,7 +857,7 @@ final class HeadlessSimulatorTests: XCTestCase {
 		try Data(#"{ "schemaVersion": 1, "name": "good", "installations": { "a": {} }, "steps": [ { "goto": "nowhere", "capture": { "id": "/state/id" } } ] }"#.utf8).write(to: good)
 		let bad = directory.appendingPathComponent("bad.json")
 		try Data(#"{ "schemaVersion": 1, "name": "bad", "installations": { "a": {} }, "steps": [ { "expect": [ { "exists": "/states/id" } ] } ] }"#.utf8).write(to: bad)
-		let skipped = #"Route checks skipped: no navigation map is configured (headless.json "map")."#
+		let skipped = #"Route and action checks skipped: no navigation map is configured (headless.json "map")."#
 		func lint(_ file: URL) async -> (lines: [String], error: (any Error)?, calls: [[String]]) {
 			let processes = FakeProcesses()
 			let output = OutputLines()

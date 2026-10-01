@@ -214,7 +214,8 @@ It is read when the screen's actions are, before the handler, and travels in the
    an incomplete picture: the failed action might also lead there.
 5. The candidates are the actions whose **effective** outcomes have the single target `route` and
    whose parameters are all optional. Exactly one: perform it under the rule above.
-6. Otherwise `unreachable`: several candidates ("use perform"), or none. When an offered action's
+6. Otherwise `unreachable`: several candidates ("use perform"), one that needs arguments ("'x' needs
+   arguments; use perform", as in rc.2), or none. When an offered action's
    set contains the route among others, the message says so: "'startMeeting' may lead there but
    can also land on syncUp/speechDenied, syncUp/speechRestricted; use perform".
 
@@ -250,8 +251,9 @@ reported missing, and its value is not checked.
 ## Semantic lint
 
 `headless test --lint` (and the pre-run check of `test`) adds these checks when the map file has a
-catalog; without one it says "action checks skipped: the map has no catalog". A map file with
-problems is refused first.
+catalog; with a map without one it says `Action checks skipped: the map has no catalog.`, and with
+no map at all `Route and action checks skipped: no navigation map is configured (headless.json
+"map").` A map file with problems is refused first.
 
 **Contract: a step fails the lint only when sending it can never succeed.** Two kinds of check:
 

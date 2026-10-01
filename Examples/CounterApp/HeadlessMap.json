@@ -62,6 +62,8 @@
           ],
           "parameters" : [
             {
+              "maximum" : 10,
+              "minimum" : 1,
               "name" : "value",
               "required" : true,
               "summary" : "",

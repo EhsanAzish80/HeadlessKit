@@ -1,9 +1,10 @@
 # HeadlessKit adapter API
 
 The Swift API an app uses to be driven headless, and the parts of the transport and the launch an
-app or a test touches. The examples come from `Examples/CounterApp`: a counter with a Settings
-sheet, two routes, a parameterized action and a navigation map. `docs/SCENARIOS.md` covers the
-scenario files that drive it.
+app or a test touches. Most examples come from `Examples/CounterApp`: a counter with a Settings
+sheet, two routes, a parameterized action and a navigation map with a catalog. Where CounterApp
+has no case to show (a constraint, an action with several outcomes), the example is an adopter's
+meeting app, SyncUps. `docs/SCENARIOS.md` covers the scenario files that drive it.
 
 Everything here compiles only in a configuration that defines `DEBUG` (or with the `HeadlessHost`
 trait); see "Release footprint" in the README. Write the adapter inside `#if DEBUG`.
@@ -18,7 +19,7 @@ The app as the session drives it. `@MainActor` and `AnyObject`: a class, read on
 | `var metadata: [String: JSONValue]` | `[:]` | Once, in the handshake. `headless up` prints it. |
 | `func context() -> JSONValue` | `{}` | For every response, as its `context`. |
 | `func waitConditions() -> [WaitCondition]` | `[]` | For every `wait` and `help`. |
-| `var navigationMap: NavigationMap` | `.empty` | In the handshake, and by `goto`, `wait route`, `map` and every action's landing check. |
+| `var navigationMap: NavigationMap` | `.empty` | Once, on first use; the session keeps that value. The handshake, `goto`, `wait route`, `map` and every action's resolution and landing check use it. |
 
 `currentScreen()` derives the screen from the app's own state on every call. Keep no separate
 navigation stack in the adapter: it would drift from the app. Views do not run in headless mode,
@@ -90,13 +91,17 @@ wraps an `Int`. Its accessors (`stringValue`, `numberValue`, `intValue`, `boolVa
 ## HeadlessAction
 
 ```swift
+// Inline: the spec travels with the handler. Only when the map has no catalog.
 HeadlessAction(_ name: String, summary: String, parameters: [ParameterSpec] = [],
-	navigatesTo: Route? = nil, handler: @escaping Handler)
+	outcomes: [ActionOutcome] = [.stays], handler: @escaping Handler)
+// Reference: the map's catalog entry for this route and name is the spec. Only with a catalog.
+HeadlessAction(_ name: String, narrowedTo: [ActionOutcome]? = nil, handler: @escaping Handler)
 // Handler = @MainActor @Sendable (Arguments) async throws -> JSONValue?
 ```
 
-`navigatesTo:` also takes a `RawRepresentable<String>`, such as `CounterRoute.settings`. It
-declares that the action moves to that route; see [Navigation in 1.0.0-rc.2](#navigation-in-100-rc2).
+`outcomes` lists every way the action can end. The default, `[.stays]`, says it stays on its
+route. Which constructor to use, `narrowedTo:`, and how the session checks where an action lands
+are in [Moves](#moves).
 
 The handler calls the same model methods the view calls for this action, and returns once their
 effect has completed. When the effect is asynchronous, await it: a readiness signal, never a
@@ -107,14 +112,12 @@ after the handler returns, so its `state` is the state after the action.
 What the handler returns lands in the response's `result`; `nil` leaves `result` out. Throwing
 fails the command (see [Errors](#errors)), and the effect the handler already had stays.
 
+CounterApp's `set-step`, a reference to its catalog entry (see
+[Two places to declare](#two-places-to-declare-one-at-a-time)):
+
 ```swift
-HeadlessAction("set-step", summary: "How much increment adds, 1 to 10.",
-			   parameters: [ParameterSpec("value", .integer)]) { [counter] arguments in
-	let value = try arguments.integer("value")
-	guard Counter.steps.contains(value) else {
-		throw HeadlessError(.invalidArgument, "'value' must be 1 to 10, got \(value)")
-	}
-	counter.setStep(value)
+HeadlessAction("set-step") { [counter] arguments in
+	counter.setStep(try arguments.integer("value"))
 	return nil
 }
 ```
@@ -122,19 +125,22 @@ HeadlessAction("set-step", summary: "How much increment adds, 1 to 10.",
 A handler that creates something can return its identity, for a scenario to capture:
 `return ["id": .string(order.id)]` puts it at `/result/id`.
 
-`ActionSpec` is what a client sees of an action: `name`, `summary`, `parameters` and
-`navigatesTo`, never the handler.
+`ActionSpec` is what a client sees of an action: its name, summary, parameters and outcomes,
+never the handler; see [ActionSpec](#actionspec).
 
 ## ParameterSpec
 
 ```swift
-ParameterSpec(_ name: String, _ kind: Kind, required: Bool = true, summary: String = "")
+ParameterSpec(_ name: String, _ kind: Kind, required: Bool = true, summary: String = "",
+	allowed: [String]? = nil, minimum: Double? = nil, maximum: Double? = nil)
 ```
 
-On the wire a parameter is `{"name", "type", "required", "summary"}`. The session checks every
-argument against the action's parameters before the handler runs: an unknown name, a missing
-required value, or a value of the wrong JSON type fails with `invalidArgument`, and the handler
-never sees it. A JSON `null` counts as absent. Types are strict; nothing is converted:
+On the wire a parameter is `{"name", "type", "required", "summary"}`, plus `"allowed"`,
+`"minimum"` and `"maximum"` when they are set. The session checks every argument against the
+action's effective parameters before the handler runs: an unknown name, a missing required value,
+a value of the wrong JSON type, or a value its constraints refuse fails with `invalidArgument`,
+and the handler never sees it. A JSON `null` counts as absent. Types are strict; nothing is
+converted:
 
 | Kind | Accepts |
 |-|-|
@@ -143,8 +149,27 @@ never sees it. A JSON `null` counts as absent. Types are strict; nothing is conv
 | `.number` | a finite JSON number |
 | `.boolean` | `true` or `false` |
 
-A kind does not express a range or a set of values. Check those in the handler and throw
-`invalidArgument`, and say the allowed values in `summary`.
+After the type, the constraints, each only on the kinds it applies to:
+
+| Constraint | Kinds | A refused value, as the client reads it |
+|-|-|-|
+| `allowed` | `.string` | `'set-theme': 'theme' must be one of: bubblegum, buttercup; got 'pink'` |
+| `minimum`, `maximum` | `.integer`, `.number` | `'set-step': 'value' must be 1 to 10, got 31` |
+
+The bounds are inclusive, and either may be set alone: `'value' must be at least 1, got 0`,
+`'value' must be at most 10, got 11`. A client reads the constraints from the action's spec, so
+it learns the valid values without failing; a client older than 1.0.0-rc.3 ignores them, and
+the session still enforces them.
+
+A constraint that cannot apply is a declaration problem, not a refused value: `allowed` on
+another kind or empty, bounds on a string or boolean, a bound that is not finite, a `minimum`
+above the `maximum`, or a fractional bound on an integer. The session then refuses the action
+with `invalidDeclaration` (see [Problems](#problems-invaliddeclaration)).
+
+CounterApp's `set-step` declares `ParameterSpec("value", .integer, minimum: 1, maximum: 10)`
+(from its `1...10`), so the session refuses `value=0` and a client sees the range. Values
+that depend on the model (an order id, an index into today's list) and rules across parameters
+stay in the handler: throw `invalidArgument`.
 
 `headless exec perform set-step value=3` reads the current screen's parameters first and converts
 `3` to the declared kind, so the command line can type text; a scenario writes JSON values.
@@ -179,10 +204,10 @@ A failed command still answers with the whole current screen, plus `ok: false` a
 | `unknownCommand` | the server, reading the request | A readable request names a command this build does not have. A response; the connection stays. |
 | `unknownAction` | the session | `perform` names an action the current screen does not offer now. |
 | `unknownCondition` | the session | `wait` names a condition neither the app nor the built-in `route` defines. |
-| `unreachable` | the session | `goto`: no offered action, or several, has that `navigatesTo`, or the one that does has a required parameter. |
-| `invalidArgument` | the session, `Arguments`, a handler | An argument the parameters refuse; a `wait` timeout that is not positive or exceeds 600 s; a route the navigation map does not declare, in `goto` or `wait route`; a handler refusing a value. |
+| `unreachable` | the session | `goto`: no offered action, or several, has that route as its single outcome, or the one that does has a required parameter. |
+| `invalidArgument` | the session, `Arguments`, a handler | An argument the parameters refuse (its name, its presence, its type, `allowed` or the bounds); a `wait` timeout that is not positive or exceeds 600 s; a route the navigation map does not declare, in `goto` or `wait route`; a handler refusing a value. |
 | `actionFailed` | the session | A handler or a wait condition threw an error that is not a `HeadlessError`. The message is `String(describing: error)`. |
-| `undeclaredTransition` | the session | An action's handler returned and the app landed on a route the action does not declare. |
+| `undeclaredTransition` | the session | An action's handler returned and the app landed on a route the action does not declare. The message names the outcome to add. |
 | `invalidDeclaration` | the session | The adapter's declaration is wrong: the navigation map has problems, a live action's spec is not where the map says it must be or does not resolve, or a wait condition's parameters are invalid. Refused before any handler runs. |
 | `timeout` | the session | A `wait` condition did not hold within the timeout. |
 | `unauthorized` | the transport | A wrong token, or no hello within the handshake timeout (10 s by default). In the hello's error line, then the connection closes. |
@@ -232,7 +257,7 @@ Every command answers with the whole current screen, so a client never needs a s
 | `id` | The request's id. |
 | `ok` | `true` when there is no `error`. |
 | `route` | Where the app is after the command: for an action, where it landed. |
-| `state`, `actions`, `context` | The current screen's state, its actions' specs, and the app's context. |
+| `state`, `actions`, `context` | The current screen's state, its actions' effective specs (with `problem` on one that does not resolve), and the app's context. |
 | `result` | What the handler returned, or the result of `help` or `map`; absent when there is none. |
 | `error` | `{"code", "message"}` when the command failed. |
 | `execution` | The handler that ran, when one did: `{"action", "origin", "milliseconds"}`. |
@@ -241,8 +266,8 @@ Every command answers with the whole current screen, so a client never needs a s
 ran on, so `origin` and `route` together say where it went. `milliseconds` times the handler's
 await only, rounded, including any readiness it awaited. `execution` is present when the handler
 failed too. It is absent when no handler ran: `state`, `help`, `map`, `wait`, a `goto` to the
-route the app is already on, and a `perform` refused before its handler (`unknownAction`, an
-argument the parameters refuse).
+route the app is already on, and a `perform` or `goto` refused before its handler
+(`unknownAction`, `invalidDeclaration`, an argument the parameters refuse).
 
 The commands, as `Command` in Swift and on the wire: `help` (the commands, the protocol version
 and the wait conditions), `state` (the wire word `actions` is the same command), `map`,
@@ -358,94 +383,242 @@ func testStepIsRefusedOutsideItsRange() async throws {
 socket: `connect()`, `send(_:)`, `close()`. A `ScenarioRunner` takes an `InstallationLauncher`
 that returns either.
 
-## Navigation in 1.0.0-rc.2
+## Moves
 
-This section describes navigation as 1.0.0-rc.2 implements it. The next release replaces it with a
-different model of moves (aiarcheology#1017); expect this section to change.
+What an action declares can happen after it, and how the session holds it to that.
+[moves.md](moves.md) is the design note: why the model has this shape, the acceptance rule as a
+formula, and its known limits.
 
-### Declaring moves
+### Outcomes
 
-- **`navigatesTo`** on a `HeadlessAction` is a single route: the action moves there when it
-  succeeds. It is what `goto` uses, and what the landing check holds the action to.
-- **`NavigationMap`** declares every route and the transitions possible between them:
-  `NavigationMap(routes: [RouteDeclaration])`. A `RouteDeclaration(route:summary:transitions:)`
-  lists its `TransitionDeclaration(action:to:condition:)`s. `action` is the action that takes the
-  edge, or `nil` for a move the app makes on its own (launching to home once loaded, a prompt it
-  raises). `condition` is one line saying when the edge applies. Both take `Route` or a
-  `RawRepresentable<String>`.
+An action declares an **outcome set**: every way it can end. `ActionOutcome` is one way:
+
+| Outcome | The app |
+|-|-|
+| `.stays` | stays on the route the action ran on. |
+| `.stays(when: "…")` | stays, under that condition. |
+| `.route(r)`, `.route(r, when: "…")` | lands on `r`, a `Route` or a `RawRepresentable<String>` such as `CounterRoute.settings`. |
+
+The condition is one line for people and the map's graph; no rule reads it. An outcome's
+**target** is its route, or the action's own route for `.stays`, and every rule compares targets:
+`.stays` and `.route(<own route>)` are the same target, and one set may not hold both.
+
+### Two places to declare, one at a time
+
+A declaration lives in exactly one place.
+
+**Inline**, when the map has no catalog, which includes an app with no map. The spec travels with
+the handler:
+
+```swift
+HeadlessAction("increment", summary: "Add the step.") { … }   // stays
+HeadlessAction("open-settings", summary: "Show the settings.",
+			   outcomes: [.route(CounterRoute.settings)]) { … }
+```
+
+**In the catalog**, when the map has one. Each `RouteDeclaration` lists its `actions`, and the
+screen references each entry by name. This is CounterApp's settings screen and its map:
 
 ```swift
 var navigationMap: NavigationMap {
 	NavigationMap(routes: [
-		RouteDeclaration(route: CounterRoute.counter, summary: "The count and its buttons.", transitions: [
-			TransitionDeclaration(action: "open-settings", to: CounterRoute.settings, condition: "Settings is always shown.")
-		]),
-		RouteDeclaration(route: CounterRoute.settings, summary: "The step, in a sheet.", transitions: [
-			TransitionDeclaration(action: "done", to: CounterRoute.counter, condition: "Done closes the sheet.")
-		])
+		RouteDeclaration(route: CounterRoute.counter, summary: "The count and its buttons.", actions: CounterScreen.catalog),
+		RouteDeclaration(route: CounterRoute.settings, summary: "The step, in a sheet.", actions: SettingsScreen.catalog)
 	])
+}
+
+struct SettingsScreen: HeadlessScreen {
+	// route, state() …
+	static let catalog: [ActionSpec] = [
+		ActionSpec("set-step", summary: "How much increment adds, 1 to 10.",
+				   parameters: [ParameterSpec("value", .integer, minimum: Double(Counter.steps.lowerBound), maximum: Double(Counter.steps.upperBound))]),
+		ActionSpec("done", summary: "Close the settings.", outcomes: [.route(CounterRoute.counter, when: "Done closes the sheet.")])
+	]
+
+	func actions() -> [HeadlessAction] {
+		[
+			HeadlessAction("set-step") { [counter] arguments in … },
+			HeadlessAction("done") { [counter] _ in
+				counter.closeSettings()
+				return nil
+			}
+		]
+	}
 }
 ```
 
+The catalog is **map-wide**: every `RouteDeclaration` has `actions`, or none has. `actions: []`
+says the route offers no actions; `nil`, the default, says the map has no catalog. On the wire
+an absent `actions` is omitted and an empty one is `[]`. A map that mixes the two has a problem.
+The arrays are ordinary Swift values: a screen type can keep its entries beside its handlers, as
+CounterApp does, and two routes can share one array.
+
+Choosing: inline is less to write. A catalog makes the map the app's inventory of actions, staying
+ones included: `headless test --lint` checks the scenarios' actions and arguments against it,
+`headless test --coverage` measures which entries the scenarios ran, and the map file carries
+every action.
+
+**`narrowedTo:`** is a live refinement of a catalog entry: a non-empty subset, by target, of the
+entry's outcomes that holds right now. It never widens the entry. An action whose entry lists
+several outcomes can narrow to one when the screen knows which, and `goto` can then take it:
+
+```swift
+// Its entry: outcomes: [.route(SyncUpsRoute.record), .route(SyncUpsRoute.speechDenied), .route(SyncUpsRoute.speechRestricted)]
+HeadlessAction("startMeeting", narrowedTo: authorized ? [.route(SyncUpsRoute.record)] : nil) { … }
+```
+
+### ActionSpec
+
+```swift
+ActionSpec(_ name: String, summary: String, parameters: [ParameterSpec] = [],
+	outcomes: [ActionOutcome] = [.stays])
+```
+
+What a client sees of an action, in every response's `actions`: its **effective spec** (below),
+never the handler. On the wire:
+
+| Field | Meaning |
+|-|-|
+| `name`, `summary`, `parameters` | As declared. |
+| `outcomes` | Each outcome as `{"to": "<route>"}` or `{"stays": true}`, with `"condition"` when it is not empty. In Swift, `outcomes` is `nil` only when decoded from a peer older than 1.0.0-rc.3: unknown, never read as `.stays`. |
+| `navigatesTo` | A projection for older peers, sent only when `outcomes` is exactly one `.route`. In Swift, a computed property. |
+| `problem` | Present only on an offered action whose declaration does not resolve: why. The session refuses that action until the adapter is fixed. |
+
+An offered action that does not resolve is still listed, so the failure shows before anyone
+performs it: with its inline spec or its catalog entry, or, when it has neither, as
+`{"name", "summary": "", "parameters": [], "outcomes": []}`, each with `problem`. A client older
+than 1.0.0-rc.3 sees no destination for an action with several outcomes, and no constraints; the
+session still enforces both.
+
+### RouteDeclaration and NavigationMap
+
+```swift
+NavigationMap(routes: [RouteDeclaration])
+RouteDeclaration(route: Route, summary: String, actions: [ActionSpec]? = nil, appMoves: [ActionOutcome] = [])
+```
+
+`route` also takes a `RawRepresentable<String>`. `appMoves` are the moves the app makes on its own
+from this route, each a `.route(_:when:)`: launching to home once loaded, a prompt it raises by
+itself.
+
+`transitions` is a projection, never authored: one `TransitionDeclaration(action:to:condition:)`
+per route outcome of each catalog entry (`.stays` is no edge; a `.route` to the route itself is
+one), then one action-less edge per app move. The `map` result and the map file send it, the
+shape every peer of protocol version 1 reads. Without a catalog the map holds no action edges, so
+the `map` result and the dot graph show routes and app moves only; the live screen's actions, with
+their outcomes, are in every response.
+
 A non-empty map also makes `goto` and `wait route` refuse a route it does not declare
 (`invalidArgument`), sends the route names in the handshake so a scenario run checks its routes
-before its first step, and fills the `map` command's result. Without a map, `exec map` answers
-`routes: []`, and nothing is checked against routes.
+before its first step, and fills the `map` result. Without a map, `exec map` answers `routes: []`,
+and nothing is checked against routes; each action is still held to its outcomes.
 
-### goto
+### Problems: invalidDeclaration
 
-`goto <route>` takes exactly one action the current screen offers whose `navigatesTo` is that
-route, and only when that action has no required parameter. It is one hop: it never chains
-actions, and it never reads the map's edges. Zero or several such actions, or a required
-parameter, is `unreachable`; use `perform` instead. A `goto` to the route the app is already on
-does nothing and succeeds. An action without `navigatesTo` cannot be reached by `goto`, even when
-the map declares its edge.
+`NavigationMap.problems` lists what is wrong with the declaration itself, one message each; it is
+empty for a valid map. Assert it is empty in a unit test:
+
+```swift
+@MainActor
+func testNavigationMapHasNoProblems() {
+	XCTAssertEqual(Counter().navigationMap.problems, [])
+}
+```
+
+A problem is a route declared twice; a mixed catalog; an action declared twice on one route; an
+entry with no outcomes, or with two outcomes of one target; an outcome or an app move to a route
+the map does not declare; `.stays` among app moves; or a parameter declared twice, or with a
+constraint that cannot apply ([ParameterSpec](#parameterspec)).
+
+While the map has problems, every `perform` and `goto` fails with `invalidDeclaration` (`the
+navigation map is invalid: …`). `state`, `help`, `map` and `wait` still work, and the `map` result
+lists the problems.
+
+Before anything uses a live action, the session resolves it to its **effective spec**: its inline
+spec, or its catalog entry, narrowed when it says `narrowedTo:`. The response's `actions`, argument
+validation, `goto` and the landing check all use that spec. Resolution fails with
+`invalidDeclaration`, each message starting with the action and its route:
+
+| Map | Live action | Message |
+|-|-|-|
+| no catalog | a reference | `'next' on 'record' references the catalog, but the app declares none` |
+| a catalog | inline | `'next' on 'record' declares its spec inline, but the app has a catalog: reference its entry` |
+| a catalog | a reference with no entry | `'next' on 'record' has no catalog entry (catalog: end, tick)` |
+| a catalog | `narrowedTo:` outside the entry | `'next' on 'record' narrows to 'syncUp', which the entry does not declare` |
+
+An empty `narrowedTo:`, or an inline spec with problems of its own (checked like a catalog entry,
+its routes against the map when there is one), fails the same way. A wait condition whose
+parameters have problems fails `wait` with `invalidDeclaration` too. A `perform` is refused before
+any handler runs: no effect, and no `execution`.
 
 ### Where an action may land
 
-After a handler returns, the session reads `currentScreen().route` and checks it against the
-routes the action may land on. A handler that throws is not checked: its error is the answer.
+`perform` does this, in order, before the handler runs:
 
-Without a map, only `navigatesTo` is checked: the app must be exactly on that route. An action
-without `navigatesTo` is not checked.
+1. Find the action on the current screen (`unknownAction`).
+2. Refuse a map with problems, then resolve the effective spec (`invalidDeclaration`).
+3. Validate the arguments against its parameters (`invalidArgument`).
+4. Snapshot the routes it may land on.
 
-With a map, let hop1(S) be the targets of the action-less edges declared on the routes in S: one
-hop of the app's own moves, never a chain.
+The accepted routes are the outcome set's targets, plus one hop of the app's own moves: the
+targets of the `appMoves` declared on those routes, when the map is not empty and `AppMoves` is
+`.oneHop`. The route the action ran on is accepted only when the set declares it (`.stays`, or a
+`.route` to itself), even when an app move leads back there. The formula is in
+[moves.md](moves.md#the-sessions-acceptance-rule).
 
-1. The action has `navigatesTo` t: it may land on t or hop1({t}), but not on its origin. The map's
-   edges for the same action are not consulted.
-2. Otherwise, when the map declares edges for this action on the origin route: their targets or
-   hop1 of them, but not the origin.
-3. Otherwise the action stays: the origin or hop1({origin}).
+After the handler returns, the session reads `currentScreen().route`. A handler that throws is not
+checked: its error is the answer. A landing outside the accepted routes fails the command with
+`undeclaredTransition`, after the handler's effect: the response shows where the app landed, and
+the message says what was accepted and which declaration would accept it:
 
-A declared transition that does not move fails. That includes an action whose `navigatesTo` is
-its own route: it lands on its origin and fails, though the same action passes without a map. An
-action that sometimes stays and sometimes moves cannot be declared; split it, or leave it out of
-the map and without `navigatesTo`, so that rule 3 checks it.
+```
+'tick' on 'meeting/record' landed on 'syncUps'; declared: stays, syncUp; accepted after the app's own moves: none; if the app may do this, add .route("syncUps") to the outcomes of 'tick' on 'meeting/record'
+```
 
-The hop comes from `AppMoves`. `.oneHop`, the default, adds hop1 as above. `.off` adds nothing,
-so only what the action declares is accepted: a map audit, where every failure is a missing
-declaration or a race the hop would have absorbed. Set it with `headless up --app-moves off` or
-`headless test --app-moves off` (the launch argument `-headlessAppMoves off`), or
+Without a map, the moves part reads `none (no navigation map)`; with `AppMoves.off`,
+`none (app moves off)`.
+
+The hop comes from `AppMoves`. `.oneHop`, the default, adds one hop, never a chain. `.off` adds
+nothing, so only what the action declares is accepted: a map audit, where every failure is a
+missing declaration or a race the hop would have absorbed. Set it with `headless up --app-moves
+off` or `headless test --app-moves off` (the launch argument `-headlessAppMoves off`), or
 `HeadlessSession(appMoves:)`. The default run is the gate.
 
-A landing outside the accepted set fails the command with `undeclaredTransition`, after the
-handler's effect: the response shows where the app landed, and the message says what was
-accepted:
+### goto
 
-```
-'done' on 'settings' landed on 'settings'; declared: counter; accepted after the app's own moves: none
-```
+`goto <route>`, in order:
+
+1. A route the map does not declare: `invalidArgument`.
+2. A map with problems: `invalidDeclaration`.
+3. Already on the route: nothing runs, and it succeeds.
+4. Any action the current screen offers that does not resolve: `invalidDeclaration`
+   (`Cannot go to '<route>': …`). `goto` never acts on an incomplete picture: the failed action
+   might also lead there.
+5. Exactly one offered action whose effective outcomes have the single target `route`, and whose
+   parameters are all optional: it runs under the rules above, with no arguments.
+6. Otherwise `unreachable`, `Cannot go to '<route>': ` and the reason: several actions lead there;
+   the one that does `needs arguments`; no action leads there; or an action with that route among
+   others, `'startMeeting' may lead there but can also land on syncUp/speechDenied,
+   syncUp/speechRestricted; use perform`.
+
+It is one hop: it never chains actions. An action whose entry lists several outcomes is reachable
+by `goto` when the screen narrows it to one with `narrowedTo:`.
 
 ### The map command and the checked-in map file
 
-`map` answers the declaration marked against the present: each route's `current`, and on the
-current route each transition's `open` (offered now, leading there) or `available` (offered now
-without `navigatesTo`, so the destination is decided when it runs). `undeclared` lists the current
-screen's `navigatesTo` actions the map lacks.
+`map` answers the declaration marked against the present. Each route has `route`, `summary`,
+`current`, its `transitions`, and, when the map has a catalog, its `actions`. On the current route
+a transition is `open` when the screen offers its action with exactly that single outcome, and
+`available` when the action's effective outcomes include it among others. `undeclared` lists, as
+`{action, to}`, each outcome of the current screen's actions to a route the map does not declare;
+it is empty without a map.
+`problems` lists the map's own problems, then one line per action on the current screen that does
+not resolve.
 
 `headless test` and `headless test --lint` check scenarios against a checked-in copy of the map,
-named by `headless.json`'s `map` key. Produce it from the running app, without the live fields:
+named by `headless.json`'s `map` key: routes always, and actions and arguments when it has a
+catalog ([docs/SCENARIOS.md](SCENARIOS.md#the-static-check)). Produce it from the running app,
+without the live fields:
 
 ```sh
 swift run --package-path <kit> headless up
@@ -454,3 +627,28 @@ swift run --package-path <kit> headless down
 ```
 
 Regenerate it whenever the adapter's map changes.
+
+### Behavior changes in 1.0.0-rc.3
+
+- **An action that declares no outcomes now stays, also in an app without a map**; rc.2 did not
+  check it there. If the app moves, the action fails with `undeclaredTransition`, and the message
+  names the declaration to add. Migration: `navigatesTo: "x"` becomes `outcomes: [.route("x")]`;
+  a moving action without `navigatesTo` lists its outcomes.
+- An action may land on the route it ran on when it declares that (`.stays`, or a `.route` to
+  itself); rc.2 failed a declared self-edge once a map existed.
+- One declaration per action: rc.2's `navigatesTo` silently overrode the map's edges for the same
+  action, and a staying-or-moving action could not be declared.
+- `goto` takes an action whose effective outcomes have the single target, in either place a
+  declaration lives; rc.2 read only `navigatesTo`.
+- An offered action whose declaration does not resolve, or any action while the map has problems,
+  is refused with the new `invalidDeclaration` before its handler runs.
+
+| rc.2 | rc.3 |
+|-|-|
+| `HeadlessAction(..., navigatesTo: x)` | `HeadlessAction(..., outcomes: [.route(x)])`, or a catalog entry |
+| an action with map edges and no `navigatesTo` | the edges' targets as its outcome set |
+| `TransitionDeclaration(action: nil, to: x, condition: c)` | `appMoves: [.route(x, when: c)]` |
+| `RouteDeclaration(..., transitions:)` | `RouteDeclaration(..., actions:, appMoves:)` |
+| `ActionSpec(name:summary:parameters:navigatesTo:)` | `ActionSpec(_:summary:parameters:outcomes:)` |
+| `action.spec` | `action.name`; the effective spec is what the session's responses list |
+| a hand-written range or value check | `ParameterSpec(..., allowed:)`, `minimum:`, `maximum:` |

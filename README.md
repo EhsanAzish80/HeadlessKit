@@ -37,9 +37,33 @@ To adopt it in your app:
 
 1. Add the package to the app's Xcode project ([Install](#install)) and link `HeadlessKit` and
    `HeadlessKitUI` to the app target.
-2. Write an adapter over your model, like `CounterHeadless.swift` in
-   [Adopt in a SwiftUI app](#adopt-in-a-swiftui-app), and serve it from the window:
-   `CounterView(counter: counter).headless { counter }`, under `#if DEBUG`.
+2. Write an adapter over your model, and serve it from the window:
+   `CounterView(counter: counter).headless { counter }`, under `#if DEBUG`. The smallest is one
+   screen whose actions declare themselves inline:
+
+```swift
+#if DEBUG
+import HeadlessKit
+
+extension Counter: HeadlessApplication {
+	func currentScreen() -> any HeadlessScreen { CounterScreen(counter: self) }
+}
+
+struct CounterScreen: HeadlessScreen {
+	let counter: Counter
+	var route: Route { "counter" }
+	func state() -> JSONValue { ["count": .number(Double(counter.count))] }
+	func actions() -> [HeadlessAction] {
+		[HeadlessAction("increment", summary: "Add the step.") { [counter] _ in counter.increment(); return nil }]
+	}
+}
+#endif
+```
+
+   An action that declares no outcomes stays on its screen; one that moves says where:
+   `outcomes: [.route("settings")]`. CounterApp's two-screen adapter is in
+   [Adopt in a SwiftUI app](#adopt-in-a-swiftui-app).
+
 3. Beside the Xcode project, describe the app in `headless.json`. This is `Examples/CounterApp`'s,
    without its `map` key ([headless.json](#headlessjson)):
 
@@ -67,7 +91,7 @@ To adopt it in your app:
    private. `swift run` keeps your working directory, so the tool finds your files.
 
 ```sh
-gh repo clone aiarcheology-com/HeadlessKit .build/HeadlessKit -- --branch v1.0.0-rc.2
+gh repo clone aiarcheology-com/HeadlessKit .build/HeadlessKit -- --branch v1.0.0-rc.3
 swift run --package-path .build/HeadlessKit headless test
 ```
 
@@ -80,14 +104,14 @@ devices and touches no other.
 In a `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/aiarcheology-com/HeadlessKit.git", exact: "1.0.0-rc.2")
+.package(url: "https://github.com/aiarcheology-com/HeadlessKit.git", exact: "1.0.0-rc.3")
 ```
 
 In an app's Xcode project, with no manifest:
 
 1. In Xcode, choose File > Add Package Dependencies… and enter
    `https://github.com/aiarcheology-com/HeadlessKit.git`.
-2. Set Dependency Rule to Exact Version, `1.0.0-rc.2`, and add the package.
+2. Set Dependency Rule to Exact Version, `1.0.0-rc.3`, and add the package.
 3. Add `HeadlessKit` and `HeadlessKitUI` to the app target only. Do not add them to a widget,
    extension or test target unless that target uses them.
 
@@ -102,7 +126,7 @@ system git and its credentials with
 Link `HeadlessKit` and `HeadlessKitUI`. Then write an adapter over the model your views already
 use, and swap the window's content when the app is launched with `-interface headless`. This is
 all of `Examples/CounterApp`'s headless code, an iOS app with two screens (the counter and its
-Settings sheet), a parameterized action and a navigation map:
+Settings sheet), a parameterized action and a navigation map whose catalog declares every action:
 
 ```swift
 // CounterHeadless.swift
@@ -121,12 +145,8 @@ extension Counter: HeadlessApplication {
 
 	var navigationMap: NavigationMap {
 		NavigationMap(routes: [
-			RouteDeclaration(route: CounterRoute.counter, summary: "The count and its buttons.", transitions: [
-				TransitionDeclaration(action: "open-settings", to: CounterRoute.settings, condition: "Settings is always shown.")
-			]),
-			RouteDeclaration(route: CounterRoute.settings, summary: "The step, in a sheet.", transitions: [
-				TransitionDeclaration(action: "done", to: CounterRoute.counter, condition: "Done closes the sheet.")
-			])
+			RouteDeclaration(route: CounterRoute.counter, summary: "The count and its buttons.", actions: CounterScreen.catalog),
+			RouteDeclaration(route: CounterRoute.settings, summary: "The step, in a sheet.", actions: SettingsScreen.catalog)
 		])
 	}
 }
@@ -137,11 +157,19 @@ struct CounterScreen: HeadlessScreen {
 	var route: Route { Route(CounterRoute.counter) }
 	func state() -> JSONValue { ["count": .number(Double(counter.count)), "step": .number(Double(counter.step))] }
 
+	/// What the screen can offer and how each action can end: the map's catalog for this route.
+	static let catalog: [ActionSpec] = [
+		ActionSpec("increment", summary: "Add the step."),
+		ActionSpec("reset", summary: "Back to zero."),
+		ActionSpec("open-settings", summary: "Show the settings.",
+				   outcomes: [.route(CounterRoute.settings, when: "Settings is always shown.")])
+	]
+
 	func actions() -> [HeadlessAction] {
 		[
-			HeadlessAction("increment", summary: "Add the step.") { [counter] _ in counter.increment(); return nil },
-			HeadlessAction("reset", summary: "Back to zero.") { [counter] _ in counter.reset(); return nil },
-			HeadlessAction("open-settings", summary: "Show the settings.", navigatesTo: CounterRoute.settings) { [counter] _ in
+			HeadlessAction("increment") { [counter] _ in counter.increment(); return nil },
+			HeadlessAction("reset") { [counter] _ in counter.reset(); return nil },
+			HeadlessAction("open-settings") { [counter] _ in
 				counter.openSettings()
 				return nil
 			}
@@ -155,18 +183,20 @@ struct SettingsScreen: HeadlessScreen {
 	var route: Route { Route(CounterRoute.settings) }
 	func state() -> JSONValue { ["step": .number(Double(counter.step))] }
 
+	static let catalog: [ActionSpec] = [
+		ActionSpec("set-step", summary: "How much increment adds, 1 to 10.",
+				   parameters: [ParameterSpec("value", .integer, minimum: Double(Counter.steps.lowerBound), maximum: Double(Counter.steps.upperBound))]),
+		ActionSpec("done", summary: "Close the settings.", outcomes: [.route(CounterRoute.counter, when: "Done closes the sheet.")])
+	]
+
 	func actions() -> [HeadlessAction] {
 		[
-			HeadlessAction("set-step", summary: "How much increment adds, 1 to 10.",
-						   parameters: [ParameterSpec("value", .integer)]) { [counter] arguments in
-				let value = try arguments.integer("value")
-				guard Counter.steps.contains(value) else {
-					throw HeadlessError(.invalidArgument, "'value' must be 1 to 10, got \(value)")
-				}
-				counter.setStep(value)
+			// The session refuses a value outside the declared bounds before this runs.
+			HeadlessAction("set-step") { [counter] arguments in
+				counter.setStep(try arguments.integer("value"))
 				return nil
 			},
-			HeadlessAction("done", summary: "Close the settings.", navigatesTo: CounterRoute.counter) { [counter] _ in
+			HeadlessAction("done") { [counter] _ in
 				counter.closeSettings()
 				return nil
 			}
@@ -201,9 +231,17 @@ struct CounterApp: App {
 }
 ```
 
-An adapter is about 30 lines per screen: this one is 75 lines for two screens and a map.
+An adapter is about 30 lines per screen: this one is 84 lines for two screens and a map.
 [docs/API.md](docs/API.md) has every type it uses, and [docs/SCENARIOS.md](docs/SCENARIOS.md) the
 scenario format that drives it.
+
+An action declares where it can end, in one of two places. **Inline**, as in the Quick start,
+the action carries its own `summary`, `parameters` and `outcomes`; that needs no map. **In a
+catalog**, as here, the map lists every route's actions as `ActionSpec`s, and the screen
+references each by name with its handler. A catalog is more to write, and it makes the map the
+app's inventory: `test --lint` checks the scenarios' actions and arguments against it, and
+`test --coverage` reports which of its actions the scenarios ran. An app uses one or the other,
+never both; see [docs/API.md](docs/API.md#moves).
 
 - **`HeadlessApplication` is `@MainActor` and `AnyObject`**: conform a class. CounterApp's state
   is one `@MainActor` `Counter`, so the model conforms. When the app's state spans several
@@ -288,7 +326,7 @@ read-only checkout. Clone the kit into the app's own ignored build directory, as
 [Quick start](#quick-start), and run it from there:
 
 ```sh
-gh repo clone aiarcheology-com/HeadlessKit .build/HeadlessKit -- --branch v1.0.0-rc.2
+gh repo clone aiarcheology-com/HeadlessKit .build/HeadlessKit -- --branch v1.0.0-rc.3
 swift run --package-path .build/HeadlessKit headless <command>
 ```
 
@@ -317,17 +355,23 @@ For a checkout you must not write into, give `swift run` a build directory of yo
 - `--no-build` (`test`) uses the app already built.
 - `--lint` (`test`) only checks the scenarios, with no build and no Simulator: the schema, JSON
   pointer syntax, and that every `${name}` is captured by an earlier step, with or without a map;
-  routes against the map only when `headless.json` names one. Without a map it says the route
-  checks were skipped. It cannot know the app's state keys, action names or parameters; those
-  fail only in a run ([docs/SCENARIOS.md](docs/SCENARIOS.md#the-static-check)).
+  routes against the map only when `headless.json` names one; and, when the map has a catalog,
+  every `perform`'s action and arguments and the `expect route`s no landing can meet. It says
+  which checks it skipped, and refuses a map file with problems. It cannot know the app's state
+  keys; those fail only in a run ([docs/SCENARIOS.md](docs/SCENARIOS.md#the-static-check)).
 - `--report <file>` (`test`) also writes every scenario's report to `<file>` as a JSON array,
   failures included. It cannot be combined with `--lint`.
+- `--coverage` (`test`) prints, after the run, which `(route, action)` pairs of the map's catalog
+  the scenarios executed, and which were rejected, skipped or never reached. It needs a map with
+  a catalog, cannot be combined with `--lint`, and does not change the exit status
+  ([docs/SCENARIOS.md](docs/SCENARIOS.md#--coverage)).
 - `test` prints one line per step: its mark, where it is, its command, and where the handler that
   ran started and where the app was after; `→ <route>` alone when no handler ran:
   `✓ steps[4] goto settings via open-settings: counter → settings`. See
   [docs/SCENARIOS.md](docs/SCENARIOS.md#output) for the marks and the report's fields.
 - Exit codes: 0 on success; 64 for a usage error: a bad command line (an unknown command or
-  option, a missing or bad option value, `--report` with `--lint`), a `headless.json` that is
+  option, a missing or bad option value, `--report` or `--coverage` with `--lint`, `--coverage`
+without a map that has a catalog), a `headless.json` that is
   missing or cannot be read (an unknown key included), or a step the tool cannot take yet (no
   build, no device, the app not running, no scenarios); 1 for everything else: a failed scenario,
   a non-ok `exec` response, an `exec` command the command line rejects (`exec frob`,
@@ -344,7 +388,7 @@ Relative paths resolve against the file's directory; an unknown key is an error.
 | `bundleIdentifier` | `CFBundleIdentifier` from the app's Info.plist | The app to launch. |
 | `devicePrefix` | `headless-` | Names every device the tool uses; must end with `-`. |
 | `scenarios` | `HeadlessScenarios` | The directory `test` reads. |
-| `map` | none: the route checks before a run are skipped | A checked-in copy of the navigation map the app declares (`{"routes": […]}`), written with `exec --format declaration map > HeadlessMap.json`. `test` and `test --lint` check every route the scenarios name against it before anything is built. Regenerate it when the adapter's map changes. |
+| `map` | none: the route checks before a run are skipped | A checked-in copy of the navigation map the app declares (`{"routes": […]}`), written with `exec --format declaration map > HeadlessMap.json`. `test` and `test --lint` check every route the scenarios name against it before anything is built, and, when it has a catalog, every `perform`'s action and arguments. Regenerate it when the adapter's map changes. |
 
 A scenario installation's `launch` block takes `arguments` for the app and `stage`, fixture files
 copied into the app's data container before every launch, relaunches included; see
@@ -387,7 +431,7 @@ type metadata, so gating the app's own calls alone would not remove the kit.
 
 - **Host tools.** A command-line tool or scenario runner that needs the client and runner in a
   `-c release` build enables the `HeadlessHost` trait:
-  `.package(url: …, exact: "1.0.0-rc.2", traits: ["HeadlessHost"])`.
+  `.package(url: …, exact: "1.0.0-rc.3", traits: ["HeadlessHost"])`.
 - **The launcher and `headless` are gated too.** They are host products an app never links. A
   release build of `headless` needs `--traits HeadlessHost`; without it, `headless` exits 1 and
   says so. `swift run` builds in debug and needs nothing.
