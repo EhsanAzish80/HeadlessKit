@@ -31,6 +31,20 @@ public enum HeadlessWait {
 			try await Task.sleep(for: min(pollInterval, deadline - clock.now))
 		}
 	}
+
+	/// One turn of the main queue: returns once everything already enqueued on it has run.
+	///
+	/// For a handler, or a session's `settle`, whose effect is dispatched to the main queue rather
+	/// than awaited. It catches only the work enqueued before the call: a block that enqueues another
+	/// is a chain of hops, and the second one may still be pending — wait for a named condition with
+	/// ``until(timeout:pollInterval:_:)`` instead. Work on a background queue or behind a timer is
+	/// not waited for at all.
+	@MainActor
+	public static func mainQueueDrained() async {
+		await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+			DispatchQueue.main.async { continuation.resume() }
+		}
+	}
 }
 
 #endif
