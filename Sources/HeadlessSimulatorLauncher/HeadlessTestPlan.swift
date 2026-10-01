@@ -10,9 +10,9 @@
 import Foundation
 import HeadlessScenario
 
-/// What `headless test` runs after the static route check. A scenario that does not load or names
-/// an undeclared route is reported and counted as failed, and does not run; one such file must not
-/// stop the others. Only when none remains is nothing built.
+/// What `headless test` runs after the static check. A scenario that does not load or fails the
+/// check is reported and counted as failed, and does not run; one such file must not stop the
+/// others. Only when none remains is nothing built.
 struct HeadlessTestPlan: Equatable {
 
 	/// The scenarios that passed the check, in the order given: built for and run.

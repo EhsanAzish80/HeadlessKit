@@ -229,9 +229,25 @@ final class NavigationMapTests: XCTestCase {
 		XCTAssertEqual(map.closest(to: "hme"), "home")
 		XCTAssertEqual(map.closest(to: "DRAWR"), "drawer")
 		XCTAssertEqual(map.closest(to: "hoe"), "home", "home and hole are both one edit away; home is declared first")
-		XCTAssertEqual(map.closest(to: ""), "gate", "the shortest route is closest to nothing")
+		XCTAssertNil(map.closest(to: ""), "gate, the shortest, is 4 edits from nothing: beyond the bound of 2")
 		XCTAssertNil(NavigationMap.empty.closest(to: "home"))
 		XCTAssertEqual(NavigationMap.closest(to: "gat", among: ["gate"]), "gate")
+	}
+
+	/// A suggestion is offered only within `max(2, text.count / 3)` edits: the nearest of unrelated
+	/// names is noise, not a hint.
+	func testAnImplausibleRouteGetsNoSuggestionOnlyTheKnownList() {
+		let known: [Route] = ["sidebar", "backyards", "home", "drawer"]
+		XCTAssertNil(NavigationMap.closest(to: "nowhere", among: known))
+		XCTAssertEqual(
+			NavigationMap.unknownRouteMessage("nowhere", known: known),
+			"unknown route 'nowhere' (known: sidebar, backyards, home, drawer)"
+		)
+		XCTAssertEqual(NavigationMap.closest(to: "hme", among: known), "home")
+		XCTAssertEqual(NavigationMap.closest(to: "drawr", among: known), "drawer")
+		// The bound grows with the text: 3 edits pass for a 9-letter name, not for a 6-letter one.
+		XCTAssertEqual(NavigationMap.closest(to: "bxckyxrdx", among: known), "backyards")
+		XCTAssertNil(NavigationMap.closest(to: "drxxxr", among: ["drawer"]))
 	}
 
 	func testTheMapIsCodableAndAnswersQuestions() throws {

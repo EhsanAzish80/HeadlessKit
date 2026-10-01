@@ -228,6 +228,7 @@ final class ScenarioTests: XCTestCase {
 		let step = try HeadlessCoding.makeDecoder().decode(StepReport.self, from: Data(old.utf8))
 		XCTAssertFalse(step.bestEffort)
 		XCTAssertFalse(step.skipped)
+		XCTAssertNil(step.execution)
 		XCTAssertFalse(step.passed)
 	}
 
@@ -299,6 +300,35 @@ final class ScenarioTests: XCTestCase {
 		}
 		"""#)
 		XCTAssertTrue(report.passed, report.failures.joined(separator: "\n"))
+	}
+
+	func testAStepRecordsTheHandlerTheAppRan() async throws {
+		let launcher = FakeLauncher()
+		let report = try await run(#"""
+		{
+		  "schemaVersion": 1, "name": "execution",
+		  "installations": { "a": {} },
+		  "steps": [
+		    { "perform": { "action": "increment" } },
+		    { "goto": "drawer" },
+		    { "wait": { "condition": "route", "arguments": { "route": "drawer" }, "timeout": 2 } },
+		    { "expect": [ { "route": "drawer" } ] }
+		  ]
+		}
+		"""#, launcher: launcher)
+		XCTAssertTrue(report.passed, report.failures.joined(separator: "\n"))
+		XCTAssertEqual(report.steps.map { $0.execution?.action }, ["increment", "open-drawer", nil, nil])
+		XCTAssertEqual(report.steps[1].execution?.origin, "home")
+		XCTAssertEqual(launcher.sent, ["a perform", "a goto", "a wait", "a state"], "no extra request is sent to learn it")
+	}
+
+	func testAFailingStepStillRecordsItsExecution() async throws {
+		let report = try await run(#"""
+		{ "schemaVersion": 1, "name": "failing", "installations": { "a": {} },
+		  "steps": [ { "perform": { "action": "crash" } } ] }
+		"""#)
+		XCTAssertFalse(report.passed)
+		XCTAssertEqual(report.steps.first?.execution?.action, "crash")
 	}
 
 	func testAFailedLaunchIsASetupFailureAndWhatStartedIsStopped() async throws {

@@ -18,7 +18,8 @@ public enum HeadlessStatus: Equatable, Sendable, CustomStringConvertible {
 	case listening(HeadlessEndpoint)
 	/// The application factory threw a ``HeadlessRefusal``: this process will not be served.
 	case refused(String)
-	/// The factory threw another error, or the server could not start.
+	/// The factory threw another error, the server could not start, or it stopped after it was
+	/// listening.
 	case failed(String)
 
 	/// One line for a person. Never the endpoint's token.
@@ -144,7 +145,11 @@ final class HeadlessController {
 		}
 		let server = HeadlessServer(
 			session: HeadlessSession(application: application, appMoves: configuration.appMoves),
-			endpointFile: configuration.endpointFile
+			endpointFile: configuration.endpointFile,
+			onTermination: { [weak self] error in
+				self?.server = nil
+				self?.report(.failed("the server stopped: \(error)"), to: configuration)
+			}
 		)
 		self.server = server
 		do {
@@ -155,9 +160,21 @@ final class HeadlessController {
 		}
 	}
 
-	private func report(_ status: HeadlessStatus, to configuration: Configuration) {
+	/// A refusal or a failure is final: nothing reported after it changes the status, so a listening
+	/// that arrives after the server has already stopped is dropped.
+	func report(_ status: HeadlessStatus, to configuration: Configuration) {
+		guard self.status.isFinal == false else { return }
 		self.status = status
 		configuration.onStatus(status)
+	}
+}
+
+private extension HeadlessStatus {
+	var isFinal: Bool {
+		switch self {
+		case .refused, .failed: true
+		case .starting, .listening: false
+		}
 	}
 }
 

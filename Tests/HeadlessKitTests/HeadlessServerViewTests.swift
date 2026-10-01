@@ -6,8 +6,9 @@
 #if canImport(SwiftUI) && canImport(Network)
 import Foundation
 import HeadlessKit
-import HeadlessKitTransport
+@testable import HeadlessKitTransport
 @testable import HeadlessKitUI
+import Network
 import XCTest
 
 /// The controller behind `HeadlessServerView`: one server per process, started once.
@@ -43,9 +44,14 @@ final class HeadlessServerViewTests: XCTestCase {
 		)
 	}
 
-	private func counter() -> any HeadlessApplication {
-		made += 1
-		return CounterApp()
+	/// Makes a counter application and counts it. A closure, not a method: a method reference
+	/// partially applies the non-Sendable test case, which Swift 6.2 (Xcode 26) refuses to convert
+	/// to the factory's implicitly `@Sendable` `@MainActor` function type.
+	private var counter: @MainActor () -> any HeadlessApplication {
+		{ [unowned self] in
+			made += 1
+			return CounterApp()
+		}
 	}
 
 	func testServesTheApplicationAndPublishesTheEndpoint() async throws {
@@ -88,6 +94,56 @@ final class HeadlessServerViewTests: XCTestCase {
 		XCTAssertEqual(made, 1, "the application is made once")
 		XCTAssertTrue(controller.server === server, "no second server")
 		XCTAssertEqual(statuses.count, 2, "starting and listening, once")
+	}
+
+	func testAnEndpointThatCannotBePublishedIsAFinalFailure() async throws {
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		let blocker = directory.appendingPathComponent("not-a-directory")
+		XCTAssertTrue(FileManager.default.createFile(atPath: blocker.path, contents: Data()))
+		let unpublishable = HeadlessController.Configuration(
+			appMoves: .oneHop,
+			endpointFile: blocker.appendingPathComponent("endpoint.json"),
+			onStatus: { [unowned self] in statuses.append($0) },
+			application: counter
+		)
+
+		await controller.start(unpublishable)
+
+		guard case .failed(let reason) = controller.status else {
+			return XCTFail("expected failed, got \(controller.status)")
+		}
+		XCTAssertTrue(reason.hasPrefix("the server did not start"), reason)
+		XCTAssertNil(controller.server)
+		await controller.start(configuration(counter))
+		XCTAssertEqual(controller.status, .failed(reason), "a failure is final")
+		XCTAssertEqual(made, 1)
+		XCTAssertEqual(statuses.count, 2, "starting, then the failure: \(statuses)")
+	}
+
+	func testAServerThatStopsAfterListeningIsAFailure() async throws {
+		await controller.start(configuration(counter))
+		let server = try XCTUnwrap(controller.server)
+		XCTAssertTrue(FileManager.default.fileExists(atPath: endpointFile.path))
+
+		server.listenerStateChanged(.failed(.posix(.ENETDOWN)), port: nil)
+
+		guard case .failed(let reason) = controller.status else {
+			return XCTFail("expected failed, got \(controller.status)")
+		}
+		XCTAssertTrue(reason.hasPrefix("the server stopped"), reason)
+		XCTAssertNil(controller.server)
+		XCTAssertFalse(FileManager.default.fileExists(atPath: endpointFile.path), "the endpoint file is removed")
+		XCTAssertEqual(statuses.count, 3, "starting, listening, failed: \(statuses)")
+	}
+
+	func testALateListeningNeverOverwritesAFailure() {
+		let reporting = configuration(counter)
+
+		controller.report(.failed("the server stopped: gone"), to: reporting)
+		controller.report(.listening(HeadlessEndpoint(port: 1, token: "t")), to: reporting)
+
+		XCTAssertEqual(controller.status, .failed("the server stopped: gone"))
+		XCTAssertEqual(statuses, [.failed("the server stopped: gone")])
 	}
 
 	func testARefusalIsFinal() async {

@@ -6,7 +6,7 @@
 import Foundation
 import XCTest
 import HeadlessKit
-import HeadlessScenario
+@testable import HeadlessScenario
 @testable import HeadlessSimulatorLauncher
 
 final class HeadlessRouteLintTests: XCTestCase {
@@ -74,6 +74,125 @@ final class HeadlessRouteLintTests: XCTestCase {
 		XCTAssertEqual(failed, file)
 		XCTAssertFalse(outcome.passed)
 		XCTAssertEqual(outcome.name, "bad.json")
+		XCTAssertEqual(outcome.failures.count, 1)
+		XCTAssertTrue(outcome.failures[0].hasPrefix("unknown key 'stepz' (expected "), "\(outcome.failures)")
+	}
+
+	// MARK: - Beyond routes
+
+	/// The lint's list is the response document's own keys: a key added to `Response` must be added
+	/// to the lint, or a pointer to it would be refused.
+	func testThePointerRootsAreTheResponseDocumentsKeys() throws {
+		let response = Response(
+			id: "1",
+			route: "home",
+			state: .object([:]),
+			actions: [ActionSpec(name: "open", summary: "Open.")],
+			context: .object([:]),
+			result: .object([:]),
+			error: HeadlessError(.unreachable, "no"),
+			execution: HeadlessExecution(action: "open", origin: "home", milliseconds: 1)
+		)
+		guard case .object(let members) = response.document else { return XCTFail("\(response.document)") }
+		XCTAssertEqual(Set(members.keys), Set(ScenarioLint.responseKeys))
+		XCTAssertEqual(ScenarioLint.responseKeys.count, Set(ScenarioLint.responseKeys).count)
+	}
+
+	func testEveryPointerMustStartWithAResponseKey() {
+		let scenario = Scenario(
+			name: "pointers",
+			installations: ["a": Installation()],
+			steps: [
+				Step(name: "good", expect: [
+					.equals(pointer: "/state/count", value: 1), .exists(pointer: ""), .absent(pointer: "/error/code"),
+					.matches(pointer: "/context/title", regex: "x"), .exists(pointer: "/execution/action"), .exists(pointer: "/state/a~1b")
+				], capture: ["id": "/result/id", "all": ""]),
+				Step(expect: [.exists(pointer: "/states/x"), .absent(pointer: "/results")], capture: ["id": "/stat"]),
+				Step(expect: [.equals(pointer: "state", value: 1), .matches(pointer: "/state/${x}", regex: "y"), .exists(pointer: "/st~1ate")])
+			],
+			teardown: [
+				Step(perform: Perform(action: "close"), unless: [.absent(pointer: "/errors")])
+			]
+		)
+		let roots = "(id, ok, route, state, actions, context, result, error, execution)"
+		XCTAssertEqual(HeadlessRouteLint(map: .empty).failures(in: scenario), [
+			"steps[1]: expect exists: pointer '/states/x' starts with 'states', which is not a key of the response \(roots)",
+			"steps[1]: expect absent: pointer '/results' starts with 'results', which is not a key of the response \(roots)",
+			"steps[1]: capture 'id': pointer '/stat' starts with 'stat', which is not a key of the response \(roots)",
+			"steps[2]: expect equals: 'state' is not a JSON pointer (it must be empty or start with /)",
+			"steps[2]: expect matches: pointer '/state/${x}' contains '${': pointers are never substituted",
+			"steps[2]: expect exists: pointer '/st~1ate' starts with 'st/ate', which is not a key of the response \(roots)",
+			"teardown[0]: unless absent: pointer '/errors' starts with 'errors', which is not a key of the response \(roots)"
+		])
+	}
+
+	/// RFC 6901 allows `~` only as `~0` or `~1`: any other `~` addresses nothing, so `absent` would
+	/// always hold. `Scenario.load` accepts such a pointer; the lint refuses it.
+	func testATildeMustBeAnEscape() {
+		let scenario = Scenario(
+			name: "tildes",
+			installations: ["a": Installation()],
+			steps: [
+				Step(expect: [.exists(pointer: "/state/a~0b~1c"), .absent(pointer: "/state/~01"), .exists(pointer: "/state/a~2b")], capture: ["end": "/state/x~"])
+			]
+		)
+		XCTAssertEqual(HeadlessRouteLint(map: .empty).failures(in: scenario), [
+			"steps[0]: expect exists: pointer '/state/a~2b' has a '~' that is not '~0' or '~1'",
+			"steps[0]: capture 'end': pointer '/state/x~' has a '~' that is not '~0' or '~1'"
+		])
+	}
+
+	func testEveryPlaceholderMustBeCapturedByAnEarlierStep() {
+		let scenario = Scenario(
+			name: "captures",
+			installations: ["a": Installation()],
+			steps: [
+				Step(name: "too early", perform: Perform(action: "open", arguments: ["ids": .array([.object(["id": "${model}"])])])),
+				Step(name: "same step", expect: [.matches(pointer: "/state/id", regex: "^${model}$")], capture: ["model": "/state/id"]),
+				Step(goto: "${model}", expect: [.equals(pointer: "/state/id", value: "${model}")]),
+				Step(wait: Wait(condition: "${env:CONDITION}", arguments: ["route": "${env:ROUTE}"]))
+			],
+			teardown: [
+				Step(perform: Perform(action: "delete", arguments: ["id": "${model}"]), unless: [.notRoute("${other}")]),
+				Step(perform: Perform(action: "${finding}"))
+			]
+		)
+		XCTAssertEqual(HeadlessRouteLint(map: .empty).failures(in: scenario), [
+			#"steps[0] "too early": '${model}' is never captured before this step"#,
+			#"steps[1] "same step": '${model}' is never captured before this step"#,
+			"teardown[0]: '${other}' is never captured before this step",
+			"teardown[1]: '${finding}' is never captured before this step"
+		], "a use after the capturing step, teardown's included, and ${env:…} pass")
+	}
+
+	func testASchemaErrorIsOneReadableLine() throws {
+		let lint = HeadlessRouteLint(map: .empty)
+		func failure(_ json: String) throws -> String {
+			let outcome = try XCTUnwrap(lint.check([try write(json, to: "\(UUID().uuidString).json")]).first)
+			guard case .unreadable = outcome else { XCTFail("\(outcome)"); return "" }
+			XCTAssertEqual(outcome.failures.count, 1)
+			return outcome.failures[0]
+		}
+		let misspelt = try failure(#"{"schemaVersion": 1, "name": "x", "installations": {"a": {}}, "steps": [{"perfrom": {"action": "open"}}]}"#)
+		XCTAssertTrue(misspelt.hasPrefix("steps[0]: unknown key 'perfrom' (expected "), misspelt)
+		XCTAssertFalse(misspelt.contains("DecodingError"), misspelt)
+		XCTAssertEqual(
+			try failure(#"{"schemaVersion": 1, "name": "x", "installations": {"a": {}}, "steps": [{"perform": {"action": "open", "args": {}}}]}"#),
+			"steps[0].perform: unknown key 'args' (expected action, arguments)"
+		)
+		XCTAssertEqual(try failure(#"{"schemaVersion": 1, "installations": {"a": {}}, "steps": []}"#), "missing 'name'")
+		XCTAssertEqual(
+			try failure(#"{"schemaVersion": 1, "name": "x", "installations": {"a": {}}, "steps": [{"goto": 3}]}"#),
+			"steps[0].goto: expected a string"
+		)
+		let invalid = try failure("{ not json")
+		XCTAssertTrue(invalid.hasPrefix("invalid JSON: "), invalid)
+		XCTAssertFalse(invalid.contains("DecodingError"), invalid)
+		// What only `validate()` rejects keeps its own message.
+		XCTAssertEqual(
+			try failure(#"{"schemaVersion": 1, "name": "x", "installations": {"a": {}}, "steps": [{"capture": {"id": "state/id"}}]}"#),
+			"'x' steps[0]: capture 'id' is not a JSON pointer: state/id"
+		)
 	}
 
 	func testAMissingMapFailsNamingTheFile() throws {

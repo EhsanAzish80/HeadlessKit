@@ -2,5 +2,6 @@
 	"app": ".build/headless/Build/Products/Debug-iphonesimulator/CounterApp.app",
 	"build": ["xcodebuild", "-project", "CounterApp.xcodeproj", "-scheme", "CounterApp", "-configuration", "Debug",
 		"-destination", "platform=iOS Simulator,id={destination}", "-derivedDataPath", ".build/headless", "-quiet", "build"],
-	"devicePrefix": "headlesskit-counter-"
+	"devicePrefix": "headlesskit-counter-",
+	"map": "HeadlessMap.json"
 }

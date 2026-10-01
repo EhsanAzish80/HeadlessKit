@@ -184,6 +184,24 @@ public struct Request: Codable, Sendable, Equatable {
 	}
 }
 
+/// What the session did for a command when an action's handler ran: the action resolved (for
+/// `goto`, the action it took), the route it ran on, and how long the handler took.
+///
+/// `milliseconds` times the handler's await only, measured with `ContinuousClock` and rounded to
+/// whole milliseconds; a handler that awaits a readiness signal includes that wait. Absent when no
+/// handler ran.
+public struct HeadlessExecution: Codable, Hashable, Sendable {
+	public let action: String
+	public let origin: Route
+	public let milliseconds: Int
+
+	public init(action: String, origin: Route, milliseconds: Int) {
+		self.action = action
+		self.origin = origin
+		self.milliseconds = milliseconds
+	}
+}
+
 /// Every response carries the whole current screen, so a client never needs a second round trip
 /// to learn where an action left it — which is what lets an agent loop on "look, act, look".
 public struct Response: Codable, Sendable, Equatable {
@@ -196,6 +214,10 @@ public struct Response: Codable, Sendable, Equatable {
 	public let context: JSONValue
 	public let result: JSONValue?
 	public let error: HeadlessError?
+	/// The handler that ran for this command, when one did — also when it failed. Optional on the
+	/// wire: protocol version 1 is unchanged, an older peer ignores it, and a response from an older
+	/// peer, which never sends it, decodes as `nil`.
+	public let execution: HeadlessExecution?
 
 	public init(
 		id: String,
@@ -204,7 +226,8 @@ public struct Response: Codable, Sendable, Equatable {
 		actions: [ActionSpec],
 		context: JSONValue,
 		result: JSONValue? = nil,
-		error: HeadlessError? = nil
+		error: HeadlessError? = nil,
+		execution: HeadlessExecution? = nil
 	) {
 		self.id = id
 		self.ok = error == nil
@@ -214,10 +237,11 @@ public struct Response: Codable, Sendable, Equatable {
 		self.context = context
 		self.result = result
 		self.error = error
+		self.execution = execution
 	}
 
 	private enum CodingKeys: String, CodingKey {
-		case id, ok, route, state, actions, context, result, error
+		case id, ok, route, state, actions, context, result, error, execution
 	}
 
 	public init(from decoder: Decoder) throws {
@@ -230,6 +254,8 @@ public struct Response: Codable, Sendable, Equatable {
 		context = try container.decode(JSONValue.self, forKey: .context)
 		result = try container.decodeIfPresent(JSONValue.self, forKey: .result)
 		error = try container.decodeIfPresent(HeadlessError.self, forKey: .error)
+		// Optional and informational: a value this build cannot read is dropped, never a failed response.
+		execution = (try? container.decodeIfPresent(HeadlessExecution.self, forKey: .execution)) ?? nil
 		// `ok` is redundant with `error` on purpose — it is what a person scanning the JSON reads —
 		// so a response where they disagree is malformed, not something to guess about.
 		guard ok == (error == nil) else {

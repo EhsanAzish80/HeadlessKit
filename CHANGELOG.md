@@ -4,6 +4,62 @@ This project follows [Semantic Versioning](https://semver.org). From 1.0.0 on, o
 version breaks the Swift API. The wire protocol has its own version, `HeadlessProtocol.version`:
 every 1.x release speaks version 1.
 
+## 1.0.0-rc.2 (2026-10-01)
+
+Fixes and documentation from three outside adoptions (`ADOPTION-FEEDBACK.md`), with no breaking
+API change. Wire protocol version 1: every new field is optional, and older peers decode as before.
+
+- **Transport lifecycle.** `stop()` during startup resumes a `start()` still waiting for the
+  listener, so it throws instead of hanging. A listener that fails or is cancelled after it was
+  ready stops the server (connections closed, endpoint file removed) and calls the new optional
+  `HeadlessServer(onTermination:)` once; `.waiting` is not terminal. `HeadlessKitUI` reports that
+  as `.failed`, and a failure or refusal is final: a late listening never overwrites it. `stop()`
+  no longer traps on an endpoint path under an ordinary file.
+- **`execution`** on every response where a handler ran: `{action, origin, milliseconds}`, also
+  when the handler threw or landed undeclared, and for the action a `goto` took. Absent when no
+  handler ran. The runner records it in each step report, with no extra request.
+- **Lint without a map.** `test --lint`, and the check `test` runs first, work with or without a
+  navigation map: the schema, JSON pointer syntax, and that every `${name}` is captured by an
+  earlier step; routes only with a map. A file that does not load is reported once, in one
+  readable line (`steps[0]: unknown key 'perfrom' (expected …)`), as failing the check.
+- **`exec --format declaration map`** prints the map the app declares, without the live fields,
+  as a map file: `> HeadlessMap.json`. An app with no map is refused.
+- **`test --report <file>`** writes every scenario's report as a JSON array, failures included.
+  It cannot be combined with `--lint`.
+- `build` no longer passes `SDKROOT`, `CPATH` and `LIBRARY_PATH`, which `swift run` sets for the
+  Mac, to the app's build.
+- **`stage` in `headless.json` launch blocks**: a scenario installation's `launch` maps a path in
+  the app's data container to a file beside `headless.json`, copied before every launch,
+  relaunches included. Both paths must stay inside their directories, symlinks resolved.
+- `scripts/check-footprint.sh` also looks for `HeadlessSimulatorLauncher`, plain and mangled: an
+  app never links it, so any of it in a Release product is a leak.
+- `scripts/check-example.sh` runs `Examples/CounterApp`'s scenarios with the kit's own `headless`
+  tool, in one command.
+- `Examples/CounterApp` has a second screen: a Settings sheet whose flag lives in the model, a
+  parameterized `set-step` action, a two-route navigation map and its checked-in
+  `HeadlessMap.json`. Its scenario uses `goto`, an expected error and a capture.
+- **`docs/API.md`** documents the adapter API, the error codes, `execution`, the in-app wiring and
+  navigation as it is in this release. **`docs/SCENARIOS.md`** documents every scenario key and
+  expectation, launch staging, the check and the run's output. `DocsReferenceTests` fails when an
+  error code, a parameter kind, an `Arguments` accessor, a scenario key or expectation, or a
+  `headless` command is missing from them.
+- The README installs `1.0.0-rc.2`, in a `Package.swift` or an Xcode project, runs the tool from
+  a clone in the app's own `.build`, quotes CounterApp's two-screen adapter, and has a section on
+  what `.headless` replaces: views, their navigation state and their effects.
+- **Changed output** an adopter's scripts may parse:
+  - `up` prints `{"device", "endpoint", "protocolVersion", "routes", "metadata"}` instead of the
+    bare metadata object. `endpoint` is `host:port`, never the token; `routes` is a count.
+  - `test` prints each step's command and where the app went:
+    `✓ steps[4] goto settings via open-settings: counter → settings` instead of
+    `✓ steps[4] → settings`.
+  - Lint and check summaries: `All N scenario(s) passed the check.` and `N of M scenario(s) failed
+    the check.` replace "name only declared routes" and "failed the route check". Without a map, `test --lint` prints `Route checks skipped: no
+    navigation map is configured (headless.json "map").` instead of failing with a usage error.
+  - A route suggestion (`did you mean '…'?`) is offered only within `max(2, length / 3)` edits;
+    otherwise an unknown-route message ends with the known routes alone.
+  - `exec` on a device that is shut down exits 64 with "the app on … is not running", like any
+    other `exec` before `up`, instead of 1 with `simctl`'s error.
+
 ## 1.0.0 (unreleased)
 
 - **The host side.** `HeadlessSimulatorLauncher`, a new macOS host library, builds, installs,
