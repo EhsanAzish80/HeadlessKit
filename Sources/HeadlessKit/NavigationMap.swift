@@ -86,13 +86,14 @@ public struct RouteDeclaration: Codable, Hashable, Sendable {
 		case route, summary, actions, transitions
 	}
 
-	/// Strict: a map file must decode whole. App moves are its action-less edges; its action edges
-	/// are recomputed from the catalog when it has one, and kept as legacy edges when it has none.
+	/// Strict: a map file must decode whole, its catalog included (``CatalogEntry``). App moves are
+	/// its action-less edges; its action edges are recomputed from the catalog when it has one, and
+	/// kept as legacy edges when it has none.
 	public init(from decoder: Decoder) throws {
 		let container = try decoder.container(keyedBy: CodingKeys.self)
 		route = try container.decode(Route.self, forKey: .route)
 		summary = try container.decode(String.self, forKey: .summary)
-		actions = try container.decodeIfPresent([ActionSpec].self, forKey: .actions)
+		actions = try container.decodeIfPresent([CatalogEntry].self, forKey: .actions)?.map(\.spec)
 		let edges = try container.decode([TransitionDeclaration].self, forKey: .transitions)
 		appMoves = edges.filter { $0.action == nil }.map { ActionOutcome.route($0.to, when: $0.condition) }
 		legacyEdges = actions == nil && edges.contains { $0.action != nil } ? edges : []
@@ -106,6 +107,65 @@ public struct RouteDeclaration: Codable, Hashable, Sendable {
 		try container.encodeIfPresent(actions, forKey: .actions)
 		// Always sent: an older peer requires it.
 		try container.encode(transitions, forKey: .transitions)
+	}
+}
+
+/// A catalog entry as a map reads it. ``ActionSpec``'s wire decoding is lenient on purpose: an
+/// older or newer peer's field is dropped, never fatal to a response. A map is the declaration
+/// itself, and a dropped outcome set or constraint would silently check less, so here `outcomes` is
+/// required (no `navigatesTo` fallback) and a constraint that is present must read.
+private struct CatalogEntry: Decodable {
+	let spec: ActionSpec
+
+	private enum CodingKeys: String, CodingKey {
+		case outcomes, parameters
+	}
+
+	init(from decoder: Decoder) throws {
+		let lenient = try ActionSpec(from: decoder)
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		let outcomes: [ActionOutcome]
+		do {
+			outcomes = try container.decode([ActionOutcome].self, forKey: .outcomes)
+		} catch {
+			throw DecodingError.dataCorrupted(DecodingError.Context(
+				codingPath: decoder.codingPath,
+				debugDescription: "its outcomes are missing or could not be read",
+				underlyingError: error
+			))
+		}
+		let parameters = try container.decode([CatalogParameter].self, forKey: .parameters).map(\.spec)
+		spec = ActionSpec(name: lenient.name, summary: lenient.summary, parameters: parameters, outcomes: outcomes, problem: lenient.problem)
+	}
+}
+
+/// A catalog entry's parameter as a map reads it: ``ParameterSpec``'s wire decoding drops a
+/// constraint it cannot read, which would leave the parameter silently unconstrained.
+private struct CatalogParameter: Decodable {
+	let spec: ParameterSpec
+
+	private enum CodingKeys: String, CodingKey {
+		case allowed, minimum, maximum
+	}
+
+	init(from decoder: Decoder) throws {
+		spec = try ParameterSpec(from: decoder)
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		// Absent or null is no constraint, as on the wire; anything else must read.
+		func require(_ key: CodingKeys, _ read: () throws -> Void) throws {
+			do {
+				try read()
+			} catch {
+				throw DecodingError.dataCorrupted(DecodingError.Context(
+					codingPath: decoder.codingPath,
+					debugDescription: "'\(key.stringValue)' could not be read",
+					underlyingError: error
+				))
+			}
+		}
+		try require(.allowed) { _ = try container.decodeIfPresent([String].self, forKey: .allowed) }
+		try require(.minimum) { _ = try container.decodeIfPresent(Double.self, forKey: .minimum) }
+		try require(.maximum) { _ = try container.decodeIfPresent(Double.self, forKey: .maximum) }
 	}
 }
 

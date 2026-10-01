@@ -162,6 +162,46 @@ final class MoveModelTests: XCTestCase {
 		XCTAssertThrowsError(try decode(RouteDeclaration.self, #"{"route":"a","summary":"","actions":[]}"#), "transitions is required")
 	}
 
+	/// A response's spec is read leniently (`testAnOlderPeersSpecDecodesWithoutInventingOutcomes`,
+	/// `testConstraintsAreOmittedWhenAbsentAndDroppedWhenUnreadable`); the same entry in a map is
+	/// the declaration itself, so what the lenient decoding would drop or invent fails the map.
+	func testACatalogDecodesStrictly() throws {
+		func map(_ entry: String) -> String {
+			#"{"routes":[{"route":"home","summary":"","transitions":[],"actions":[\#(entry)]}]}"#
+		}
+		func failure(_ entry: String, file: StaticString = #filePath, line: UInt = #line) -> String? {
+			do {
+				_ = try decode(NavigationMap.self, map(entry))
+				XCTFail("decoded", file: file, line: line)
+				return nil
+			} catch let DecodingError.dataCorrupted(context) {
+				let path = context.codingPath.map { $0.intValue.map { "[\($0)]" } ?? ".\($0.stringValue)" }.joined()
+				return "\(path): \(context.debugDescription)"
+			} catch {
+				XCTFail("\(error)", file: file, line: line)
+				return nil
+			}
+		}
+		XCTAssertEqual(failure(#"{"name":"a","summary":"","parameters":[],"outcomes":5,"navigatesTo":"home"}"#),
+			".routes[0].actions[0]: its outcomes are missing or could not be read", "no navigatesTo fallback")
+		XCTAssertEqual(failure(#"{"name":"a","summary":"","parameters":[],"navigatesTo":"home"}"#),
+			".routes[0].actions[0]: its outcomes are missing or could not be read")
+		let parameter = #"{"name":"p","type":"integer","required":true,"summary":"","minimum":"five"}"#
+		XCTAssertEqual(failure(#"{"name":"a","summary":"","parameters":[\#(parameter)],"outcomes":[{"stays":true}]}"#),
+			".routes[0].actions[0].parameters[0]: 'minimum' could not be read")
+
+		let valid = NavigationMap(routes: [RouteDeclaration(route: "home", summary: "", actions: [
+			ActionSpec("a", summary: "", parameters: [
+				ParameterSpec("p", .integer, minimum: 5, maximum: 30),
+				ParameterSpec("t", .string, required: false, allowed: ["x", "y"])
+			], outcomes: [.stays, .route("home/detail", when: "picked")])
+		]), RouteDeclaration(route: "home/detail", summary: "", actions: [])])
+		XCTAssertEqual(try decode(NavigationMap.self, try encode(valid)), valid, "a valid catalog round-trips")
+		let nullBound = parameter.replacingOccurrences(of: #""minimum":"five""#, with: #""minimum":null"#)
+		XCTAssertEqual(try decode(NavigationMap.self, map(#"{"name":"a","summary":"","parameters":[\#(nullBound)],"outcomes":[{"stays":true}]}"#))
+			.routes[0].actions?[0].parameters[0].minimum, nil, "null is no constraint, as on the wire")
+	}
+
 	// MARK: - The map's problems
 
 	func testEveryProblemOfAMapIsListedOnceInOrder() {
@@ -197,11 +237,12 @@ final class MoveModelTests: XCTestCase {
 		])
 	}
 
-	func testAnEntryWhoseOutcomesDidNotDecodeIsAProblem() throws {
-		let map = try decode(NavigationMap.self, #"""
-			{"routes":[{"route":"a","summary":"","transitions":[],
-			  "actions":[{"name":"n","summary":"","parameters":[],"outcomes":"soon"}]}]}
-			"""#)
+	/// The map's decoding refuses such an entry (`testACatalogDecodesStrictly`); one built in code
+	/// with unknown outcomes is still a problem, never read as `.stays`.
+	func testAnEntryWithUnknownOutcomesIsAProblem() {
+		let map = NavigationMap(routes: [RouteDeclaration(route: "a", summary: "", actions: [
+			ActionSpec(name: "n", summary: "", parameters: [], outcomes: nil, problem: nil)
+		])])
 		XCTAssertEqual(map.problems, ["'n' on 'a': its outcomes are missing or could not be read"])
 	}
 

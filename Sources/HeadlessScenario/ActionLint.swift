@@ -108,7 +108,10 @@ package enum ActionLint {
 					"expect route '\($0)' cannot hold: '\(perform.action)' lands on \(list(landings)) from \(list(starts))"
 				}
 			}
-			if let target = literal(step.goto?.rawValue) {
+			if let goto = step.goto {
+				// Filled in at run time (or undeclared, which the route check reports): the step may
+				// land anywhere, so no expectation of it can be judged.
+				guard let target = literal(goto.rawValue) else { return [] }
 				let reachable = starts.contains(target) || starts.contains { origin in
 					(map.declaration(for: origin)?.actions ?? []).contains { entry in
 						(entry.outcomes ?? []).contains { $0.target(from: origin) == target }
@@ -148,7 +151,9 @@ package enum ActionLint {
 				return gotoLandings(target, from: starts)
 			}
 			if let wait = step.wait {
-				// Waiting moves nothing: the app is where its own moves took it, or on the route waited for.
+				// Waiting moves nothing: the app is where its own moves took it (already closed under
+				// them), or on the route waited for. A route filled in at run time is one of `starts`
+				// when the wait succeeds, and the steps after a failed wait never run.
 				return waitedRoute(wait).map { [$0] } ?? starts
 			}
 			if let perform = step.perform {

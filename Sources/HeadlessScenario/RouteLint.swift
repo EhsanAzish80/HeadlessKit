@@ -65,7 +65,8 @@ public struct HeadlessRouteLint: Sendable {
 	/// Loads the map from `mapFile`, a checked-in copy of the app's declaration. A missing,
 	/// unreadable, undecodable or empty map throws `MapUnavailable` naming the file; a caller that
 	/// knows how its map is regenerated can catch it and say so. So does a catalog that does not
-	/// read whole: an outcome set or a parameter constraint the lenient wire decoding would drop.
+	/// read whole: the map's decoding refuses an outcome set or a parameter constraint the lenient
+	/// wire decoding would drop.
 	public init(mapFile: URL) throws {
 		let decoded: NavigationMap
 		let data: Data
@@ -73,10 +74,7 @@ public struct HeadlessRouteLint: Sendable {
 			data = try Data(contentsOf: mapFile)
 			decoded = try HeadlessCoding.makeDecoder().decode(NavigationMap.self, from: data)
 		} catch {
-			throw MapUnavailable(description: "cannot read the navigation map \(mapFile.path): \(error)")
-		}
-		if let unreadable = Self.unreadableCatalog(in: data) {
-			throw MapUnavailable(description: "cannot read the navigation map \(mapFile.path): \(unreadable)")
+			throw MapUnavailable(description: "cannot read the navigation map \(mapFile.path): \(ScenarioLint.message(for: error))")
 		}
 		// An empty map declares no routes, and the check would then pass every scenario unchecked.
 		guard decoded.isEmpty == false else {
@@ -101,39 +99,6 @@ public struct HeadlessRouteLint: Sendable {
 		let problems = mapProblems
 		guard problems.isEmpty else { return problems }
 		return ScenarioLint.failures(in: scenario, map: map)
-	}
-
-	/// Where a catalog entry of the map file does not read whole, or `nil` when every one does.
-	/// The wire decoding is lenient on purpose (an older or newer peer's field is dropped, never
-	/// fatal); a map file is the declaration itself, and a dropped outcome set or constraint would
-	/// silently check less.
-	private static func unreadableCatalog(in data: Data) -> String? {
-		func reads<T: Decodable>(_ type: T.Type, _ value: JSONValue) -> Bool {
-			guard let data = try? HeadlessCoding.makeEncoder().encode(value) else { return false }
-			return (try? HeadlessCoding.makeDecoder().decode(type, from: data)) != nil
-		}
-		let document = try? HeadlessCoding.makeDecoder().decode(JSONValue.self, from: data)
-		for (routeIndex, route) in (document?.objectValue?["routes"]?.arrayValue ?? []).enumerated() {
-			for (entryIndex, entry) in (route.objectValue?["actions"]?.arrayValue ?? []).enumerated() {
-				let location = "routes[\(routeIndex)].actions[\(entryIndex)]"
-				let members = entry.objectValue ?? [:]
-				guard let outcomes = members["outcomes"], reads([ActionOutcome].self, outcomes) else {
-					return "\(location): its outcomes are missing or could not be read"
-				}
-				for (parameterIndex, parameter) in (members["parameters"]?.arrayValue ?? []).enumerated() {
-					let fields = parameter.objectValue ?? [:]
-					let unreadable = [
-						("allowed", fields["allowed"].map { $0 == .null || reads([String].self, $0) }),
-						("minimum", fields["minimum"].map { $0 == .null || $0.numberValue != nil }),
-						("maximum", fields["maximum"].map { $0 == .null || $0.numberValue != nil })
-					].first { $0.1 == false }
-					if let (key, _) = unreadable {
-						return "\(location).parameters[\(parameterIndex)]: '\(key)' could not be read"
-					}
-				}
-			}
-		}
-		return nil
 	}
 
 	/// Loads and checks each file, in order; a file that does not load is an outcome, not a throw.

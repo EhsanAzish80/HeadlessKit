@@ -153,6 +153,57 @@ final class AdoptionRegressionTests: XCTestCase {
 		XCTAssertEqual(response.actions.first?.outcomes?.count, 3)
 	}
 
+	// MARK: - A live refinement is enforced, from its snapshot
+
+	/// `pick` on `home` may land on `a` or `b`; the screen narrows it to `a`.
+	private func refinedApp(landingOn landing: Route) -> MoveApp {
+		let app = MoveApp(route: "home", map: NavigationMap(routes: [
+			RouteDeclaration(route: "home", summary: "", actions: [
+				ActionSpec("pick", summary: "", outcomes: [.route("a"), .route("b")])
+			]),
+			RouteDeclaration(route: "a", summary: "", actions: []),
+			RouteDeclaration(route: "b", summary: "", actions: [])
+		]))
+		app.landing = landing
+		app.screens["home"] = [HeadlessAction("pick", narrowedTo: [.route("a")], handler: app.handler("pick"))]
+		return app
+	}
+
+	private func assertUndeclaredAfterRunning(_ response: Response, _ app: MoveApp, file: StaticString = #filePath, line: UInt = #line) {
+		XCTAssertEqual(response.error?.code, .undeclaredTransition, String(describing: response.error), file: file, line: line)
+		XCTAssertEqual(response.error?.message.hasPrefix("'pick' on 'home' landed on 'b'; declared: a;"), true,
+			String(describing: response.error), file: file, line: line)
+		XCTAssertEqual(app.ran, ["pick"], file: file, line: line)
+		XCTAssertEqual(response.execution?.action, "pick", "the handler ran", file: file, line: line)
+		XCTAssertEqual(response.execution?.origin, "home", file: file, line: line)
+	}
+
+	/// The entry allows `b`; the refinement in force does not.
+	func testPerformLandingOutsideTheRefinementIsUndeclared() async {
+		let app = refinedApp(landingOn: "b")
+		assertUndeclaredAfterRunning(await app.send(.perform(action: "pick", arguments: [:])), app)
+		ok(await refinedApp(landingOn: "a").send(.perform(action: "pick", arguments: [:])))
+	}
+
+	/// `goto a` takes `pick` only because the refinement makes it a singleton; landing on `b` is
+	/// held to that refinement, not to the entry.
+	func testGotoThroughARefinementIsHeldToIt() async {
+		let app = refinedApp(landingOn: "b")
+		assertUndeclaredAfterRunning(await app.send(.goto("a")), app)
+	}
+
+	/// The handler changes what the screen narrows to (here, to nothing: the whole entry, which
+	/// allows `b`). The landing is judged by the refinement read before the handler ran.
+	func testARefinementIsSnapshottedBeforeTheHandler() async {
+		let app = refinedApp(landingOn: "b")
+		let run = app.handler("pick")
+		app.screens["home"] = [HeadlessAction("pick", narrowedTo: [.route("a")]) { [unowned app] arguments in
+			app.screens["home"] = [HeadlessAction("pick", handler: run)]
+			return try await run(arguments)
+		}]
+		assertUndeclaredAfterRunning(await app.send(.perform(action: "pick", arguments: [:])), app)
+	}
+
 	// MARK: - Exactly one place
 
 	func testAnInlineSpecUnderACatalogIsRefusedAndShown() async {
@@ -259,7 +310,9 @@ final class MoveApp: HeadlessApplication {
 	var navigationMap: NavigationMap { map }
 
 	func currentScreen() -> any HeadlessScreen {
-		MoveAppScreen(route: route, offered: screens[route] ?? [])
+		// Read when asked, like a real screen: a handler that changes `screens` changes what this
+		// screen offers from then on.
+		MoveAppScreen(route: route) { [unowned self, route] in self.screens[route] ?? [] }
 	}
 
 	func waitConditions() -> [WaitCondition] { conditions }
@@ -286,7 +339,7 @@ final class MoveApp: HeadlessApplication {
 
 private struct MoveAppScreen: HeadlessScreen {
 	let route: Route
-	let offered: [HeadlessAction]
+	let offered: @MainActor () -> [HeadlessAction]
 
-	func actions() -> [HeadlessAction] { offered }
+	func actions() -> [HeadlessAction] { offered() }
 }

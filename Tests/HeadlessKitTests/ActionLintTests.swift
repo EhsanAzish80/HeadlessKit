@@ -166,6 +166,20 @@ final class ActionLintTests: XCTestCase {
 			"already there: goto succeeds without an action")
 	}
 
+	/// A `goto` filled in at run time can land anywhere: neither its expectation nor the next step is
+	/// judged against where the app was. A `wait route` filled in at run time moves nothing, so the
+	/// next step is still judged against the routes the app could be on.
+	func testASymbolicGotoOrWaitTargetIsJudgedSoundly() throws {
+		let start = #"{ "expect": [ { "route": "list" } ] }, { "capture": { "target": "/state/next" } }"#
+		XCTAssertEqual(try failures(#"[ \#(start), { "goto": "${target}", "expect": [ { "route": "detail" } ] } ]"#), [])
+		XCTAssertEqual(try failures(#"[ \#(start), { "goto": "${target}" }, { "perform": { "action": "dismiss" } } ]"#), [])
+		let wait = #"{ "wait": { "condition": "route", "arguments": { "route": "${target}" } }"#
+		XCTAssertEqual(try failures(#"[ \#(start), \#(wait), "expect": [ { "route": "alert" } ] } ]"#), [])
+		// Waiting moves nothing: whatever the route, the app is still on one it could reach on its own.
+		XCTAssertEqual(try failures(#"[ \#(start), \#(wait) }, { "perform": { "action": "dismiss" } } ]"#),
+			["steps[3]: 'dismiss' is declared on alert, but this step can only start on list"])
+	}
+
 	/// `goto record` may land on `alert` (one hop), and between steps the app may move on its own:
 	/// an action only `alert` offers is possible next.
 	func testAfterAGotoTheAppsOwnMovesAreCandidates() throws {
