@@ -148,9 +148,23 @@ final class HeadlessToolCommandTests: XCTestCase {
 	func testTestTakesFlagsOptionsAndFilesInAnyOrderAndEverythingAfterDoubleDashAsFiles() throws {
 		XCTAssertEqual(
 			try parse(["test", "x.json", "--no-build", "y.json", "--app-moves", "off", "--lint", "--", "--z.json"]),
-			.test(noBuild: true, lint: true, appMoves: .off, files: ["x.json", "y.json", "--z.json"])
+			.test(noBuild: true, lint: true, appMoves: .off, report: nil, files: ["x.json", "y.json", "--z.json"])
 		)
-		XCTAssertEqual(try parse(["test"]), .test(noBuild: false, lint: false, appMoves: .oneHop, files: []))
+		XCTAssertEqual(try parse(["test"]), .test(noBuild: false, lint: false, appMoves: .oneHop, report: nil, files: []))
+		XCTAssertEqual(
+			try parse(["test", "x.json", "--report", "out.json", "--no-build"]),
+			.test(noBuild: true, lint: false, appMoves: .oneHop, report: "out.json", files: ["x.json"])
+		)
+		assertUsageError(["test", "--report", "a.json", "--report=b.json"], containing: "--report given more than once")
+		assertUsageError(["test", "--report"], containing: "--report expects a value")
+	}
+
+	/// `--lint` runs nothing, so there is no run to report.
+	func testReportWithLintIsAUsageError() {
+		assertUsageError(["test", "--lint", "--report", "out.json"], containing: "--report records a run, and --lint runs nothing")
+		XCTAssertThrowsError(try parse(["test", "--report=out.json", "x.json", "--lint"])) { error in
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 64)
+		}
 	}
 
 	func testExecPassesEverythingFromTheCommandOnToTheCommandParser() throws {
@@ -167,7 +181,48 @@ final class HeadlessToolCommandTests: XCTestCase {
 		XCTAssertThrowsError(try parse(["exec", "--format", "dot", "state"])) { error in
 			XCTAssertTrue(error is HeadlessExecFormat.Invalid, "\(error)")
 		}
-		assertUsageError(["exec", "--format", "xml", "map"], containing: "--format expects json or dot")
+		XCTAssertEqual(try parse(["exec", "--format", "declaration", "map"]), .exec(installation: "a", format: .declaration, command: .map))
+		for words in [["exec", "--format", "declaration", "state"], ["exec", "--format=declaration", "goto", "home"]] {
+			XCTAssertThrowsError(try parse(words), "\(words)") { error in
+				XCTAssertTrue(error is HeadlessExecFormat.Invalid, "\(error)")
+				XCTAssertEqual("\(error)", "--format declaration renders only the map command: exec --format declaration map")
+			}
+		}
+		XCTAssertThrowsError(try parse(["exec", "map", "--format", "declaration"]), "options precede the command") { error in
+			XCTAssertTrue("\(error)".contains("'map' takes no arguments"), "\(error)")
+		}
+		assertUsageError(["exec", "--format", "xml", "map"], containing: "--format expects json, dot or declaration, got 'xml'")
+	}
+
+	func testDeclarationDropsTheLiveFieldsAndLeavesSlashesUnescaped() throws {
+		let result: JSONValue = [
+			"guarantee": "possible",
+			"current": "home",
+			"routes": [
+				["route": "home", "summary": "Home/start.", "current": true, "transitions": [
+					["action": "go", "to": "list", "condition": "Always.", "open": true],
+					["to": "list", "condition": "On its own."]
+				]],
+				["route": "list", "summary": "", "current": false, "transitions": []]
+			],
+			"undeclared": [["action": "x", "to": "list"]]
+		]
+		let text = try HeadlessExecFormat.declaration(of: result)
+		let expected = NavigationMap(routes: [
+			RouteDeclaration(route: "home", summary: "Home/start.", transitions: [
+				TransitionDeclaration(action: "go", to: Route("list"), condition: "Always."),
+				TransitionDeclaration(action: nil, to: Route("list"), condition: "On its own.")
+			]),
+			RouteDeclaration(route: "list", summary: "")
+		])
+		XCTAssertEqual(try HeadlessCoding.makeDecoder().decode(NavigationMap.self, from: Data(text.utf8)), expected)
+		XCTAssertTrue(text.contains("Home/start."), text)
+		for live in ["current", "open", "available", "undeclared", "guarantee"] {
+			XCTAssertFalse(text.contains("\"\(live)\""), "\(live): \(text)")
+		}
+		XCTAssertThrowsError(try HeadlessExecFormat.declaration(of: ["current": "home", "routes": []])) { error in
+			XCTAssertEqual("\(error)", "the app declares no navigation map; there is nothing to write")
+		}
 	}
 
 	func testHelpInEveryFormListsTheProjectsUpOptions() throws {
@@ -178,6 +233,8 @@ final class HeadlessToolCommandTests: XCTestCase {
 		XCTAssertTrue(usage.hasPrefix("USAGE: tool <command>"), usage)
 		XCTAssertTrue(usage.contains("--flag <value>        Pin a flag, key=true|false. (repeatable)"), usage)
 		XCTAssertTrue(usage.contains("--mode <value>        One mode."), usage)
+		XCTAssertTrue(usage.contains("--report <file>"), usage)
+		XCTAssertTrue(usage.contains("exec --format declaration map > HeadlessMap.json"), usage)
 	}
 
 	func testHelpNeedsNoWorkingProject() async throws {
@@ -298,6 +355,15 @@ final class HeadlessProjectFileTests: XCTestCase {
 			HeadlessProjectFile.substitute(["xcodebuild", "-destination", "id={destination}", "{destination}{destination}"], destination: "U-1"),
 			["xcodebuild", "-destination", "id=U-1", "U-1U-1"]
 		)
+	}
+
+	func testTheBuildInheritsTheEnvironmentButNotTheHostsSysrootAndPaths() {
+		let inherited = ["PATH": "/usr/bin", "HOME": "/Users/me", "SDKROOT": "/macOS.sdk", "CPATH": "/inc", "LIBRARY_PATH": "/lib", "DEVELOPER_DIR": "/X.app"]
+		XCTAssertEqual(
+			HeadlessProjectFile.buildEnvironment(from: inherited),
+			["PATH": "/usr/bin", "HOME": "/Users/me", "DEVELOPER_DIR": "/X.app"]
+		)
+		XCTAssertEqual(HeadlessProjectFile.buildEnvironment(from: ["PATH": "/usr/bin"]), ["PATH": "/usr/bin"])
 	}
 
 	func testBuildRunsTheCommandAndResolvesTheDestinationOnlyWhenNamed() async throws {
@@ -443,8 +509,8 @@ final class HeadlessSimulatorTests: XCTestCase {
 
 	/// A fake `simctl` for installation `a`, whose `launch` publishes a live in-process server's
 	/// endpoint in the fake data container, as the app would.
-	private func launchingProcesses() async throws -> (FakeProcesses, URL) {
-		let server = HeadlessServer(session: HeadlessSession(application: CounterApp(), pollInterval: .milliseconds(5)))
+	private func launchingProcesses(_ application: CounterApp = CounterApp()) async throws -> (FakeProcesses, URL) {
+		let server = HeadlessServer(session: HeadlessSession(application: application, pollInterval: .milliseconds(5)))
 		self.server = server
 		let endpoint = try await server.start()
 		let published = try HeadlessCoding.makeEncoder().encode(endpoint)
@@ -469,7 +535,7 @@ final class HeadlessSimulatorTests: XCTestCase {
 		try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
 	}
 
-	func testUpLaunchesWithTheProjectsArgumentsAndPrintsTheHandshakeMetadata() async throws {
+	func testUpLaunchesWithTheProjectsArgumentsAndPrintsWhereTheAppIsWithoutItsToken() async throws {
 		let (processes, app) = try await launchingProcesses()
 		try makeApp(app)
 		var project = ToolTestProject(app: app)
@@ -478,7 +544,19 @@ final class HeadlessSimulatorTests: XCTestCase {
 		}]
 		let output = OutputLines()
 		try await HeadlessTool.run(["up", "--arg", "-one", "--arg=1"], project: project, environment: environment(processes, output))
-		XCTAssertEqual(output.lines, [#"{"app":"counter"}"#])
+		XCTAssertEqual(output.lines.count, 1, "one JSON object: \(output.lines)")
+		let line = try XCTUnwrap(output.lines.first)
+		let printed = try HeadlessCoding.makeDecoder().decode(JSONValue.self, from: Data(line.utf8))
+		let endpoint = try XCTUnwrap(server?.endpoint)
+		XCTAssertEqual(printed, [
+			"device": "headless-a",
+			"endpoint": .string("\(endpoint.host):\(endpoint.port)"),
+			"protocolVersion": .number(Double(HeadlessProtocol.version)),
+			"routes": .number(Double(CounterApp.declaredMap.routes.count)),
+			"metadata": ["app": "counter"]
+		])
+		XCTAssertEqual(line, printed.jsonString, "one line, keys sorted")
+		XCTAssertFalse(line.contains(endpoint.token), "the token never leaves the tool: \(line)")
 		let launch = try XCTUnwrap(processes.simctl.first { $0.first == "launch" })
 		XCTAssertEqual(launch, ["launch", "--terminate-running-process", Self.udid, ToolTestProject.bundle]
 			+ HeadlessLaunch(isRequested: true).arguments + ["-one", "1"])
@@ -569,6 +647,36 @@ final class HeadlessSimulatorTests: XCTestCase {
 		}
 		let document = try XCTUnwrap(output.lines.first)
 		XCTAssertTrue(document.contains(#""ok":false"#), document)
+	}
+
+	func testExecFormatDeclarationPrintsTheMapAsAMapFile() async throws {
+		let (processes, app) = try await launchingProcesses()
+		_ = try processes.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
+		let output = OutputLines()
+		try await HeadlessTool.run(["exec", "--format", "declaration", "map"], project: ToolTestProject(app: app), environment: environment(processes, output))
+		XCTAssertEqual(output.lines.count, 1, "one write; print ends it with a newline")
+		let text = try XCTUnwrap(output.lines.first)
+		XCTAssertEqual(try HeadlessCoding.makeDecoder().decode(NavigationMap.self, from: Data(text.utf8)), CounterApp.declaredMap)
+		for live in [#""current""#, #""open""#, #""available""#, #""undeclared""#, #""guarantee""#] {
+			XCTAssertFalse(text.contains(live), "\(live) describes the screen now, not the declaration: \(text)")
+		}
+		XCTAssertTrue(text.hasPrefix("{\n  \"routes\" : ["), "pretty-printed: \(text)")
+	}
+
+	func testExecFormatDeclarationRefusesAnAppWithoutAMap() async throws {
+		let application = CounterApp()
+		application.navigationMap = .empty
+		let (processes, app) = try await launchingProcesses(application)
+		_ = try processes.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
+		let output = OutputLines()
+		do {
+			try await HeadlessTool.run(["exec", "--format", "declaration", "map"], project: ToolTestProject(app: app), environment: environment(processes, output))
+			XCTFail("wrote an empty declaration")
+		} catch {
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 1)
+			XCTAssertEqual(HeadlessTool.message(for: error), "the app declares no navigation map; there is nothing to write")
+		}
+		XCTAssertEqual(output.lines, [])
 	}
 
 	// MARK: Scenarios
@@ -706,6 +814,111 @@ final class HeadlessSimulatorTests: XCTestCase {
 			"1 of 1 scenario(s) failed the check; nothing was built or launched."
 		])
 		XCTAssertEqual(processes.calls, [])
+	}
+
+	/// Each step line says what the step did: its command as written, where the handler started,
+	/// and where the app was after.
+	func testTestPrintsWhatEachStepDid() async throws {
+		let file = directory.appendingPathComponent("lines.json")
+		try Data(#"""
+		{ "schemaVersion": 1, "name": "lines", "installations": { "a": {} },
+		  "steps": [
+		    { "perform": { "action": "increment" }, "capture": { "here": "/route" } },
+		    { "name": "open", "goto": "drawer" },
+		    { "wait": { "condition": "route", "arguments": { "route": "drawer" } } },
+		    { "expect": [ { "route": "drawer" } ] },
+		    { "goto": "${here}" }
+		  ],
+		  "teardown": [
+		    { "perform": { "action": "increment" } },
+		    { "name": "again", "perform": { "action": "close" }, "unless": [ { "route": "home" } ] }
+		  ] }
+		"""#.utf8).write(to: file)
+		var environment = environment(FakeProcesses { _ in deviceList([]) })
+		let output = OutputLines()
+		environment.write = output.write
+		environment.scenarioLauncher = FakeLauncher()
+		try await HeadlessTool.run(["test", "--no-build", file.path], project: ToolTestProject(app: directory), environment: environment)
+		let steps = output.lines.filter { $0.hasPrefix("  ") }
+		XCTAssertEqual(steps, [
+			"  ✓ steps[0] perform increment: home → home",
+			#"  ✓ steps[1] "open" goto drawer via open-drawer: home → drawer"#,
+			"  ✓ steps[2] wait route → drawer",
+			"  ✓ steps[3] state → drawer",
+			"  ✓ steps[4] goto ${here} via close: drawer → home",
+			"  ✓ teardown[0] perform increment: home → home",
+			#"  – teardown[1] "again" perform close (skipped: unless held) → home"#
+		], "\(output.lines)")
+	}
+
+	/// The run's own `terminate` is numbered after the teardown steps that ran, so its index can
+	/// name a declared step; it is printed as what it is.
+	func testTheRunsOwnTerminatePrintsAsItself() throws {
+		let scenario = try HeadlessCoding.makeDecoder().decode(Scenario.self, from: Data(#"""
+		{ "schemaVersion": 1, "name": "t", "installations": { "a": {} }, "steps": [],
+		  "teardown": [ { "perform": { "action": "close" } } ] }
+		"""#.utf8))
+		let terminate = StepReport(phase: "teardown", index: 0, name: "terminate", installation: "a", command: "terminate", route: nil, failures: ["x"])
+		XCTAssertEqual(HeadlessReportText.line(for: terminate, in: scenario), #"  ✗ teardown[0] "terminate" terminate"#)
+	}
+
+	/// `--report` writes every scenario's report — rejected ones as setup failures — and the run
+	/// still fails as it would without it.
+	func testTestReportWritesEveryScenarioIncludingRejectedOnes() async throws {
+		let good = directory.appendingPathComponent("good.json")
+		try Data(#"{ "schemaVersion": 1, "name": "good", "installations": { "a": {} }, "steps": [ { "perform": { "action": "increment" } } ] }"#.utf8).write(to: good)
+		let broken = directory.appendingPathComponent("broken.json")
+		try Data("{ not json".utf8).write(to: broken)
+		let reports = directory.appendingPathComponent("out/reports.json")
+		try FileManager.default.createDirectory(at: reports.deletingLastPathComponent(), withIntermediateDirectories: true)
+		try Data("stale".utf8).write(to: reports)
+		var environment = environment(FakeProcesses { _ in deviceList([]) })
+		environment.scenarioLauncher = FakeLauncher()
+		do {
+			try await HeadlessTool.run(["test", "--no-build", "--report", reports.path, broken.path, good.path], project: ToolTestProject(app: directory), environment: environment)
+			XCTFail("a run with an unreadable scenario passed")
+		} catch {
+			XCTAssertNil(HeadlessTool.message(for: error), "the summary is the report: \(error)")
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 1)
+		}
+		let written = try HeadlessCoding.makeDecoder().decode([ScenarioReport].self, from: Data(contentsOf: reports))
+		XCTAssertEqual(written.map(\.scenario), ["broken.json", "good"])
+		XCTAssertEqual(written[0].steps, [])
+		XCTAssertFalse(written[0].completedAllSteps)
+		XCTAssertTrue(written[0].setupFailure?.hasPrefix("invalid JSON: ") == true, "\(written[0])")
+		XCTAssertTrue(written[1].passed)
+		XCTAssertEqual(written[1].steps.map(\.command), ["perform"])
+		XCTAssertEqual(written[1].steps.first?.execution?.action, "increment")
+		XCTAssertEqual(
+			try FileManager.default.contentsOfDirectory(atPath: reports.deletingLastPathComponent().path),
+			["reports.json"],
+			"replaced in place, no temporary file left beside it"
+		)
+	}
+
+	func testTestReportIsWrittenWhenEveryScenarioIsRejectedAndNothingIsBuilt() async throws {
+		let bad = directory.appendingPathComponent("bad.json")
+		try Data(#"{ "schemaVersion": 1, "name": "bad", "installations": { "a": {} }, "steps": [ { "perform": { "action": "open", "arguments": { "id": "${id}" } } } ] }"#.utf8).write(to: bad)
+		let reports = directory.appendingPathComponent("reports.json")
+		var project = ToolTestProject(app: directory)
+		project.buildBody = { _ in throw Refused() }
+		var environment = environment(FakeProcesses())
+		environment.scenarioLauncher = FakeLauncher()
+		do {
+			try await HeadlessTool.run(["test", "--report=\(reports.path)", bad.path], project: project, environment: environment)
+			XCTFail("a scenario that fails the check ran")
+		} catch {
+			XCTAssertNil(HeadlessTool.message(for: error), "the summary is the report, not the refused build: \(error)")
+		}
+		let written = try HeadlessCoding.makeDecoder().decode([ScenarioReport].self, from: Data(contentsOf: reports))
+		XCTAssertEqual(written, [ScenarioReport(
+			scenario: "bad",
+			setupFailure: "steps[0]: '${id}' is never captured before this step",
+			steps: [],
+			teardown: [],
+			completedAllSteps: false,
+			durationSeconds: 0
+		)])
 	}
 
 	func testNoScenariosIsAUsageError() async throws {

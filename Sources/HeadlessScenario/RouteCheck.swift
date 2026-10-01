@@ -83,7 +83,7 @@ package enum RouteCheck {
 	/// `wait route 'hme' is not a route of this app; did you mean 'home'? (known: …)`
 	static func problem(kind: Kind, route: String, known: [Route]) -> String? {
 		guard known.isEmpty == false, known.contains(Route(route)) == false else { return nil }
-		return "\(kind.rawValue) route '\(route)' is not a route of this app; \(NavigationMap.suggestion(for: route, known: known))"
+		return "\(kind.rawValue) route '\(route)' is not a route of this app\(NavigationMap.suggestion(for: route, known: known))"
 	}
 
 	/// The routes `step` names, its wait's condition taken as written: the static check's form.

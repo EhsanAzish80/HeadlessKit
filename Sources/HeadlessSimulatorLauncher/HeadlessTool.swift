@@ -86,10 +86,19 @@ public enum HeadlessTool {
 			case .build:
 				try await build()
 			case .up(let installation, let appMoves, let launch):
-				let client = try await simulator(installation).launch(options: .object(launch), fresh: false, install: true, appMoves: appMoves)
+				let simulator = try simulator(installation)
+				let client = try await simulator.launch(options: .object(launch), fresh: false, install: true, appMoves: appMoves)
 				let hello = try await client.connect()
+				let endpoint = await client.endpoint
 				await client.close()
-				write(JSONValue.object(hello.metadata).jsonString)
+				// Never the token: the output may be logged or pasted, and the token alone drives the app.
+				write(JSONValue.object([
+					"device": .string(simulator.deviceName),
+					"endpoint": .string("\(endpoint.host):\(endpoint.port)"),
+					"protocolVersion": .number(Double(hello.protocolVersion)),
+					"routes": .number(Double(hello.routes?.count ?? 0)),
+					"metadata": .object(hello.metadata)
+				]).jsonString)
 			case .exec(let installation, let format, let parsed):
 				try await exec(installation: installation, format: format, parsed: parsed)
 			case .down(let installation):
@@ -98,8 +107,8 @@ public enum HeadlessTool {
 				try simulator.shutdown()
 			case .reset(let installation):
 				try await simulator(installation).erase()
-			case .test(let noBuild, let lint, let appMoves, let files):
-				try await test(noBuild: noBuild, lint: lint, appMoves: appMoves, files: files)
+			case .test(let noBuild, let lint, let appMoves, let report, let files):
+				try await test(noBuild: noBuild, lint: lint, appMoves: appMoves, report: report, files: files)
 			}
 		}
 
@@ -116,15 +125,18 @@ public enum HeadlessTool {
 			let response = try await client.send(try await HeadlessCommandLine.typed(parsed, via: client))
 			await client.close()
 			// A failed response prints as JSON whatever the format: its error is the point.
-			if format == .dot, response.ok, let result = response.result {
+			switch (format, response.ok ? response.result : nil) {
+			case (.dot, let result?):
 				write(try HeadlessMapDot.render(result))
-			} else {
+			case (.declaration, let result?):
+				write(try HeadlessExecFormat.declaration(of: result))
+			default:
 				write(response.document.jsonString)
 			}
 			if response.ok == false { throw Reported() }
 		}
 
-		private func test(noBuild: Bool, lint: Bool, appMoves: AppMoves, files: [String]) async throws {
+		private func test(noBuild: Bool, lint: Bool, appMoves: AppMoves, report reportFile: String?, files: [String]) async throws {
 			let map = try project.navigationMap.map { try HeadlessRouteLint(mapFile: $0) }
 			let paths = files.isEmpty ? try defaultScenarios() : files.map { URL(fileURLWithPath: $0) }
 			guard paths.isEmpty == false else {
@@ -150,6 +162,17 @@ public enum HeadlessTool {
 			// failed, and the rest run.
 			let plan = HeadlessTestPlan(outcomes)
 			var failed: [String] = []
+			// Rejected first, then the runs, as printed.
+			var reports = plan.rejected.map { outcome in
+				ScenarioReport(
+					scenario: outcome.name,
+					setupFailure: outcome.failures.joined(separator: "\n"),
+					steps: [],
+					teardown: [],
+					completedAllSteps: false,
+					durationSeconds: 0
+				)
+			}
 			for outcome in plan.rejected {
 				failed.append(outcome.name)
 				write("❌ \(outcome.name)")
@@ -157,6 +180,7 @@ public enum HeadlessTool {
 			}
 			guard plan.runnable.isEmpty == false else {
 				write("\(failed.count) of \(paths.count) scenario(s) failed the check; nothing was built or launched.")
+				try reportFile.map { try Self.writeReports(reports, to: $0) }
 				throw Reported()
 			}
 			if failed.isEmpty {
@@ -176,9 +200,9 @@ public enum HeadlessTool {
 				installations.formUnion(scenario.installations.keys)
 				write("▶︎ \(scenario.name)")
 				let report = await ScenarioRunner(launcher: launcher).run(scenario)
+				reports.append(report)
 				for step in report.steps + report.teardown {
-					let skipped = step.skipped ? " (\(StepReport.skippedNote))" : ""
-					write("  \(HeadlessReportText.mark(for: step)) \(step.location)\(skipped)\(step.route.map { " → \($0)" } ?? "")")
+					write(HeadlessReportText.line(for: step, in: scenario))
 				}
 				// Never silent: a best-effort cleanup that did not run is printed on a green run too.
 				report.warnings.forEach { write("   warning: \($0)") }
@@ -195,11 +219,40 @@ public enum HeadlessTool {
 				try? simulator(installation).shutdown() // Best effort: frees the Simulator after the run.
 			}
 			let mode = appMoves == .off ? " with --app-moves off" : ""
+			try reportFile.map { try Self.writeReports(reports, to: $0) }
 			if failed.isEmpty == false {
 				write("\(failed.count) of \(paths.count) scenario(s) failed\(mode): \(failed.joined(separator: ", "))")
 				throw Reported()
 			}
 			write("All \(paths.count) scenario(s) passed\(mode).")
+		}
+
+		/// `reports` as a pretty-printed JSON array of `ScenarioReport`, written to `path` atomically: to
+		/// a temporary file beside it, then renamed over it, so a reader never sees half a report and
+		/// a failed write leaves the previous one.
+		private static func writeReports(_ reports: [ScenarioReport], to path: String) throws {
+			let encoder = HeadlessCoding.makeEncoder()
+			encoder.outputFormatting.insert(.prettyPrinted)
+			let data = try encoder.encode(reports)
+			let destination = URL(fileURLWithPath: path)
+			let temporary = destination.deletingLastPathComponent()
+				.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
+			do {
+				try data.write(to: temporary)
+				// rename(2) replaces an existing file in one step; FileManager's move refuses to.
+				guard rename(temporary.path, destination.path) == 0 else {
+					throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+				}
+			} catch {
+				try? FileManager.default.removeItem(at: temporary) // Best effort: the write's failure is what matters.
+				throw ReportNotWritten(path: path, reason: "\(error)")
+			}
+		}
+
+		struct ReportNotWritten: Error, CustomStringConvertible {
+			let path: String
+			let reason: String
+			var description: String { "could not write the report to \(path): \(reason)" }
 		}
 
 		/// The project's scenarios directory's *.json, sorted by name; none when it does not exist.

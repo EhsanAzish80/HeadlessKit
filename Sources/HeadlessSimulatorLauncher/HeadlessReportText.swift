@@ -22,6 +22,51 @@ enum HeadlessReportText {
 		return step.bestEffort ? "⚠︎" : "✗"
 	}
 
+	/// `  ✓ steps[1] perform increment: counter → counter` — what a step did: its mark, where it is,
+	/// its command as `scenario` writes it (`${…}` unresolved), then where the handler that ran
+	/// started and where the app was after. A `goto` names the action that took it when that is
+	/// not the route's own name (`goto drawer via open-drawer: home → drawer`). When no handler ran
+	/// only the route after is shown (`→ home`), and nothing when the app did not answer.
+	static func line(for step: StepReport, in scenario: Scenario) -> String {
+		let skipped = step.skipped ? " (\(StepReport.skippedNote))" : ""
+		var command = step.command
+		if let declared = declaredStep(for: step, in: scenario) {
+			command = described(declared)
+			if let route = declared.goto, let action = step.execution?.action, action != route.rawValue {
+				command += " via \(action)"
+			}
+		}
+		let outcome: String
+		switch (step.execution, step.route) {
+		case (let execution?, let route?):
+			outcome = ": \(execution.origin) → \(route)"
+		case (nil, let route?):
+			outcome = " → \(route)"
+		case (_, nil):
+			outcome = ""
+		}
+		return "  \(mark(for: step)) \(step.location) \(command)\(skipped)\(outcome)"
+	}
+
+	/// The scenario step `report` is for. `nil` for a report no step wrote: the run's own
+	/// `terminate` is numbered after the teardown steps that ran, so its index can name a declared
+	/// step that was not sent; the command name tells the two apart.
+	private static func declaredStep(for report: StepReport, in scenario: Scenario) -> Step? {
+		let steps = report.phase == "teardown" ? scenario.teardown : scenario.steps
+		guard steps.indices.contains(report.index) else { return nil }
+		let step = steps[report.index]
+		return described(step).prefix { $0 != " " } == report.command ? step : nil
+	}
+
+	/// `perform <action>`, `goto <route>`, `wait <condition>`, `relaunch`, or `state` for a step
+	/// that only observes: the command as the scenario writes it.
+	private static func described(_ step: Step) -> String {
+		if let route = step.goto { return "goto \(route)" }
+		if let perform = step.perform { return "perform \(perform.action)" }
+		if let wait = step.wait { return "wait \(wait.condition)" }
+		return step.relaunch ? "relaunch" : "state"
+	}
+
 	/// Every line of every message, indented: the first by `indent`, a message's continuation lines
 	/// two spaces deeper, so a multi-line failure still reads as one.
 	static func indented(_ messages: [String], by indent: String) -> [String] {

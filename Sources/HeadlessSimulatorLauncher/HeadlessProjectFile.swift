@@ -101,7 +101,8 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		get throws { try bundleIdentifierOverride ?? HeadlessProjectDefaults.bundleIdentifier(of: app) }
 	}
 
-	/// Runs the "build" argv in the file's directory, its output passed through; without one, the
+	/// Runs the "build" argv in the file's directory, its output passed through, with the tool's
+	/// environment less what targets the host (`buildEnvironment(from:)`); without one, the
 	/// protocol's default refusal.
 	public func build(destination: () async throws -> String) async throws {
 		guard let buildCommand else {
@@ -114,6 +115,7 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		task.executableURL = URL(fileURLWithPath: "/usr/bin/env")
 		task.arguments = arguments
 		task.currentDirectoryURL = directory
+		task.environment = Self.buildEnvironment(from: ProcessInfo.processInfo.environment)
 		try task.run()
 		task.waitUntilExit()
 		guard task.terminationStatus == 0 else {
@@ -124,6 +126,16 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 	struct BuildFailed: Error, CustomStringConvertible {
 		let status: Int32
 		var description: String { "build failed with exit code \(status)" }
+	}
+
+	/// The variables the build must not inherit: under `swift run`, SwiftPM sets them for the macOS
+	/// host, and an iOS Simulator `xcodebuild` that inherits them builds against the macOS sysroot
+	/// ("using sysroot for 'macOS …' but targeting '…-ios…-simulator'").
+	static let hostOnlyVariables: Set<String> = ["SDKROOT", "CPATH", "LIBRARY_PATH"]
+
+	/// `environment` without `hostOnlyVariables`; everything else, PATH included, passes through.
+	static func buildEnvironment(from environment: [String: String]) -> [String: String] {
+		environment.filter { hostOnlyVariables.contains($0.key) == false }
 	}
 
 	/// `arguments` with every "{destination}" replaced by the device's UDID.

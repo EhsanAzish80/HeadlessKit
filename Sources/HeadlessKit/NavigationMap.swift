@@ -97,7 +97,8 @@ public struct NavigationMap: Codable, Hashable, Sendable {
 		return declared + others
 	}
 
-	/// The declared route closest to `text`, for a "did you mean" hint; `nil` for an empty map.
+	/// The declared route closest to `text`, for a "did you mean" hint; `nil` for an empty map or
+	/// when no route is plausibly what `text` meant (see ``closest(to:among:)``).
 	package func closest(to text: String) -> Route? {
 		Self.closest(to: text, among: routeNames)
 	}
@@ -110,7 +111,9 @@ public struct NavigationMap: Codable, Hashable, Sendable {
 	// MARK: - Without a map
 
 	/// The route in `known` closest to `text` by edit distance, ignoring case; ties go to the earlier
-	/// one. `nil` when `known` is empty.
+	/// one. `nil` when `known` is empty, or when even the closest is more than
+	/// `max(2, text.count / 3)` edits away: a typo is a few edits, and the nearest of unrelated
+	/// names (`nowhere` against `sidebar`) is no hint at all.
 	package static func closest(to text: String, among known: [Route]) -> Route? {
 		let target = Array(text.lowercased())
 		var best: (route: Route, distance: Int)?
@@ -119,20 +122,21 @@ public struct NavigationMap: Codable, Hashable, Sendable {
 			if let best, distance >= best.distance { continue }
 			best = (route, distance)
 		}
-		return best?.route
+		guard let best, best.distance <= max(2, target.count / 3) else { return nil }
+		return best.route
 	}
 
 	/// `unknown route 'hme'; did you mean 'home'? (known: launching, home, …)`
 	package static func unknownRouteMessage(_ route: String, known: [Route]) -> String {
-		"unknown route '\(route)'; \(suggestion(for: route, known: known))"
+		"unknown route '\(route)'\(suggestion(for: route, known: known))"
 	}
 
-	/// `did you mean 'home'? (known: launching, home, …)` — the part of every unknown-route message
-	/// that helps fix it.
+	/// `; did you mean 'home'? (known: launching, home, …)` — the part of every unknown-route message
+	/// that helps fix it, appended to it; only ` (known: …)` when no route is close enough to suggest.
 	package static func suggestion(for route: String, known: [Route]) -> String {
 		let list = "(known: \(known.map(\.rawValue).joined(separator: ", ")))"
-		guard let closest = closest(to: route, among: known) else { return list }
-		return "did you mean '\(closest)'? \(list)"
+		guard let closest = closest(to: route, among: known) else { return " \(list)" }
+		return "; did you mean '\(closest)'? \(list)"
 	}
 
 	/// Levenshtein distance, one row at a time.
