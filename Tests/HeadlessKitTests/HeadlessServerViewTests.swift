@@ -44,9 +44,14 @@ final class HeadlessServerViewTests: XCTestCase {
 		)
 	}
 
-	private func counter() -> any HeadlessApplication {
-		made += 1
-		return CounterApp()
+	/// Makes a counter application and counts it. A closure, not a method: a method reference
+	/// partially applies the non-Sendable test case, which Swift 6.2 (Xcode 26) refuses to convert
+	/// to the factory's implicitly `@Sendable` `@MainActor` function type.
+	private var counter: @MainActor () -> any HeadlessApplication {
+		{ [unowned self] in
+			made += 1
+			return CounterApp()
+		}
 	}
 
 	func testServesTheApplicationAndPublishesTheEndpoint() async throws {
