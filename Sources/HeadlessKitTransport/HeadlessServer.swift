@@ -79,11 +79,18 @@ public final class HeadlessServer {
 	@discardableResult
 	public func start() async throws -> HeadlessEndpoint {
 		if let endpoint { return endpoint }
-		if let starting { return try await starting.value }
+		if let starting { return try stillServing(try await starting.value) }
 		let attempt = Task { try await self.listen() }
 		starting = attempt
 		defer { starting = nil }
-		return try await attempt.value
+		return try stillServing(try await attempt.value)
+	}
+
+	/// `endpoint`, unless `stop()` ran between the listener's publication and this caller resuming:
+	/// a start the server no longer serves throws like any other stopped start.
+	private func stillServing(_ endpoint: HeadlessEndpoint) throws -> HeadlessEndpoint {
+		guard self.endpoint == endpoint else { throw Self.stoppedWhileStarting }
+		return endpoint
 	}
 
 	/// Stops listening, drops every connection and removes the endpoint file. A start still under way

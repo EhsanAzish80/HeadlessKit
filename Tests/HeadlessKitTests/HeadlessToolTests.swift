@@ -707,6 +707,27 @@ final class HeadlessSimulatorTests: XCTestCase {
 		}
 	}
 
+	/// On a booted device a failed container lookup is not "not running": its own error is reported.
+	func testExecOnABootedDeviceReportsAFailedContainerLookupAsItIs() async throws {
+		struct ServiceDown: Error, CustomStringConvertible { var description: String { "CoreSimulator is not available" } }
+		let booted = Data(String(decoding: deviceList([("headless-a", Self.udid)]), as: UTF8.self)
+			.replacingOccurrences(of: "Shutdown", with: "Booted").utf8)
+		let processes = FakeProcesses { arguments in
+			switch arguments.dropFirst().first {
+			case "list": return booted
+			case "get_app_container": throw ServiceDown()
+			default: return Data()
+			}
+		}
+		do {
+			try await HeadlessTool.run(["exec", "state"], project: ToolTestProject(app: directory), environment: environment(processes))
+			XCTFail("exec went on without a container")
+		} catch {
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 1, "\(error)")
+			XCTAssertEqual(HeadlessTool.message(for: error), "CoreSimulator is not available")
+		}
+	}
+
 	/// A launch that stages files stops the app `up` left running first, so it cannot write over
 	/// them as it quits; an app that is not running (terminate fails) is fine.
 	func testALaunchThatStagesTerminatesTheAppBeforeStaging() async throws {

@@ -65,8 +65,14 @@ final class DocsReferenceTests: XCTestCase {
 	}
 
 	func testAPIReferenceNamesEveryArgumentsMethod() throws {
-		let methods = try Self.captures(#"public func (\w+)\("#, in: Self.text("Sources/HeadlessKit/Arguments.swift"))
+		let source = try Self.text("Sources/HeadlessKit/Arguments.swift")
+		let methods = try Self.captures(#"public func (\w+)\("#, in: source)
 		try assertMentions(methods, in: "docs/API.md", as: { "`\($0)(_:)`" }, what: "the Arguments method")
+		// The other public accessors: properties by name, subscripts by their labels.
+		let properties = try Self.captures(#"public (?:let|var) (\w+)"#, in: source)
+		try assertMentions(properties, in: "docs/API.md", as: { "`\($0)`" }, what: "the Arguments property")
+		let subscripts = try Self.captures(#"public subscript\((\w+):"#, in: source)
+		try assertMentions(subscripts, in: "docs/API.md", as: { "`subscript(\($0):)`" }, what: "the Arguments subscript")
 	}
 
 	// MARK: - docs/SCENARIOS.md

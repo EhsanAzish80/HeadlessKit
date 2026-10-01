@@ -103,6 +103,30 @@ final class ServerLifecycleTests: XCTestCase {
 		}
 	}
 
+	func testAStopAfterPublishingButBeforeStartResumesMakesStartThrow() async throws {
+		// The listener is published and the inner start has finished, but the caller of `start()` has
+		// not resumed yet: a `stop()` in that window must not hand it a dead endpoint. Interleavings
+		// vary, so every round asserts the contract: once stopped, a start never returns success.
+		for _ in 0..<20 {
+			let fresh = HeadlessServer(session: HeadlessSession(application: CounterApp()), endpointFile: endpointFile)
+			let ended = expectation(description: "start ended")
+			var returned: HeadlessEndpoint?
+			Task { @MainActor in
+				returned = try? await fresh.start()
+				ended.fulfill()
+			}
+			while fresh.endpoint == nil, returned == nil {
+				await Task.yield()
+			}
+			let stoppedBeforeReturn = returned == nil
+			fresh.stop()
+			await fulfillment(of: [ended], timeout: 5)
+			if stoppedBeforeReturn {
+				XCTAssertNil(returned, "start() returned an endpoint the server had already stopped serving")
+			}
+		}
+	}
+
 	// MARK: - A listener that ends after it was ready
 
 	func testAListenerThatFailsAfterReadinessStopsTheServerOnce() async throws {

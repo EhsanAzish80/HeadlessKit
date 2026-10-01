@@ -208,7 +208,9 @@ pointer is the whole document. Array indices are canonical: `/actions/01` addres
 
 ## Variables
 
-Any string in a command or an expectation's value may use:
+Any string in a command (the `goto` route, the `perform` action and argument values, the `wait`
+condition and argument values) or in an expectation's `route`, `notRoute`, `equals` value or
+`matches` pattern may use (an `error` code is compared as written):
 
 - `${name}`: a variable an earlier step captured. A string that is exactly `${name}` takes the
   captured JSON value with its type, so `"value": "${step}"` compares as the number 3; inside a

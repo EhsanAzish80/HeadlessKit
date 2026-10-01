@@ -185,10 +185,18 @@ struct HeadlessSimulator: Sendable {
 			throw HeadlessUsageError("\(deviceName) does not exist; run `\(project.invocation) up` first")
 		}
 		let bundleIdentifier = try project.bundleIdentifier
-		// A shut-down device has no container to ask about: the app is not running there either.
-		guard let file = try? endpointFile(udid: udid, bundleIdentifier: bundleIdentifier),
-			  FileManager.default.fileExists(atPath: file.path) else {
-			throw HeadlessUsageError("the app on \(deviceName) is not running; run `\(project.invocation) up` first")
+		let notRunning = HeadlessUsageError("the app on \(deviceName) is not running; run `\(project.invocation) up` first")
+		let file: URL
+		do {
+			file = try endpointFile(udid: udid, bundleIdentifier: bundleIdentifier)
+		} catch {
+			// A shut-down device has no container to ask about, and the app is not running there
+			// either. Any other failure of the lookup is reported as it is.
+			guard try deviceState(udid) == "Shutdown" else { throw error }
+			throw notRunning
+		}
+		guard FileManager.default.fileExists(atPath: file.path) else {
+			throw notRunning
 		}
 		return try HeadlessEndpoint.read(from: file)
 	}
@@ -246,6 +254,12 @@ struct HeadlessSimulator: Sendable {
 			throw Failure(description: "several simulators are named \(deviceName); delete the extras")
 		}
 		return matches.first?.udid
+	}
+
+	/// The state `simctl` reports for the device, such as "Booted" or "Shutdown"; nil when it is gone.
+	private func deviceState(_ udid: String) throws -> String? {
+		let list = try JSONDecoder().decode(DeviceList.self, from: simctl(["list", "devices", "-j"]))
+		return list.devices.values.flatMap { $0 }.first { $0.udid == udid }?.state
 	}
 
 	/// The simulator a project's build targets: this installation's own, created if missing.
