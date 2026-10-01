@@ -228,7 +228,10 @@ final class HeadlessToolCommandTests: XCTestCase {
 			]}
 			"""#.utf8))
 		XCTAssertEqual(expected.routes.first?.appMoves, [.route("list", when: "On its own.")])
-		XCTAssertEqual(expected.routes.first?.legacyEdges, [TransitionDeclaration(action: "go", to: "list", condition: "Always.")])
+		XCTAssertEqual(expected.routes.first?.transitions, [
+			TransitionDeclaration(action: "go", to: "list", condition: "Always."),
+			TransitionDeclaration(action: nil, to: "list", condition: "On its own.")
+		])
 		XCTAssertEqual(try HeadlessCoding.makeDecoder().decode(NavigationMap.self, from: Data(text.utf8)), expected)
 		XCTAssertTrue(text.contains("Home/start."), text)
 		for live in ["current", "open", "available", "undeclared", "guarantee"] {

@@ -1,0 +1,67 @@
+{
+  "routes" : [
+    {
+      "route" : "home",
+      "summary" : "The counter.",
+      "transitions" : [
+        {
+          "action" : "open-drawer",
+          "condition" : "Always.",
+          "to" : "drawer"
+        },
+        {
+          "action" : "broken-transition",
+          "condition" : "Always.",
+          "to" : "about"
+        }
+      ]
+    },
+    {
+      "route" : "drawer",
+      "summary" : "The drawer.",
+      "transitions" : [
+        {
+          "action" : "close",
+          "condition" : "Always.",
+          "to" : "home"
+        },
+        {
+          "action" : "settings-from-header",
+          "condition" : "Always.",
+          "to" : "settings"
+        },
+        {
+          "action" : "settings-from-footer",
+          "condition" : "Always.",
+          "to" : "settings"
+        },
+        {
+          "action" : "profile",
+          "condition" : "Given a profile id.",
+          "to" : "profile"
+        }
+      ]
+    },
+    {
+      "route" : "settings",
+      "summary" : "Settings.",
+      "transitions" : [
+
+      ]
+    },
+    {
+      "route" : "profile",
+      "summary" : "A profile.",
+      "transitions" : [
+
+      ]
+    },
+    {
+      "route" : "about",
+      "summary" : "About the app.",
+      "transitions" : [
+
+      ]
+    }
+  ]
+}

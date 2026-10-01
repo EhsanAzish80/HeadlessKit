@@ -43,8 +43,8 @@ public struct RouteDeclaration: Codable, Hashable, Sendable {
 	/// Where the app can move from this route on its own, such as from launching to home once it
 	/// is ready, or to a prompt it raises by itself.
 	public let appMoves: [ActionOutcome]
-	/// The action edges of a map file written before catalogs existed, kept verbatim so it
-	/// round-trips; only ever set by decoding a route without `actions`.
+	/// Every edge of a map file written before catalogs existed, in its order, kept verbatim so it
+	/// round-trips; only ever set by decoding a route without `actions` that has action edges.
 	package let legacyEdges: [TransitionDeclaration]
 
 	public init(route: Route, summary: String, actions: [ActionSpec]? = nil, appMoves: [ActionOutcome] = []) {
@@ -66,8 +66,9 @@ public struct RouteDeclaration: Codable, Hashable, Sendable {
 	}
 
 	/// The route's edges, as every peer since protocol version 1 reads them: one per catalog entry's
-	/// **route** outcome (`.stays` is no edge; `.route` to this route itself is one), then any legacy
-	/// edges, then one action-less edge per app move.
+	/// **route** outcome (`.stays` is no edge; `.route` to this route itself is one), then one
+	/// action-less edge per app move. A route decoded from an older map file keeps that file's edges,
+	/// in its order.
 	public var transitions: [TransitionDeclaration] {
 		let catalog = (actions ?? []).flatMap { entry in
 			(entry.outcomes ?? []).compactMap { outcome in
@@ -77,7 +78,8 @@ public struct RouteDeclaration: Codable, Hashable, Sendable {
 		let moves = appMoves.compactMap { move in
 			move.route.map { TransitionDeclaration(action: nil, to: $0, condition: move.condition) }
 		}
-		return catalog + (actions == nil ? legacyEdges : []) + moves
+		guard legacyEdges.isEmpty else { return legacyEdges }
+		return catalog + moves
 	}
 
 	private enum CodingKeys: String, CodingKey {
@@ -93,7 +95,7 @@ public struct RouteDeclaration: Codable, Hashable, Sendable {
 		actions = try container.decodeIfPresent([ActionSpec].self, forKey: .actions)
 		let edges = try container.decode([TransitionDeclaration].self, forKey: .transitions)
 		appMoves = edges.filter { $0.action == nil }.map { ActionOutcome.route($0.to, when: $0.condition) }
-		legacyEdges = actions == nil ? edges.filter { $0.action != nil } : []
+		legacyEdges = actions == nil && edges.contains { $0.action != nil } ? edges : []
 	}
 
 	public func encode(to encoder: Encoder) throws {
