@@ -1,0 +1,33 @@
+{
+	"schemaVersion": 1,
+	"name": "counter",
+	"installations": { "a": {} },
+	"steps": [
+		{ "on": "a", "expect": [ { "route": "counter" }, { "equals": { "pointer": "/state/count", "value": 0 } } ] },
+		{ "name": "the tap's main-queue hop has landed in the same response", "on": "a", "perform": { "action": "add" },
+			"expect": [ { "equals": { "pointer": "/state/count", "value": 1 } }, { "equals": { "pointer": "/state/label", "value": "1" } } ] },
+		{ "on": "a", "perform": { "action": "add" },
+			"expect": [ { "equals": { "pointer": "/state/count", "value": 2 } } ] },
+		{ "name": "the count lives in memory", "on": "a", "relaunch": true,
+			"expect": [ { "route": "counter" }, { "equals": { "pointer": "/state/count", "value": 0 } } ] },
+		{ "name": "push", "on": "a", "goto": "settings", "expect": [ { "route": "settings" } ] },
+		{ "name": "pop, straight after the push", "on": "a", "goto": "counter", "expect": [ { "route": "counter" } ] },
+		{ "name": "push again, straight after the pop", "on": "a", "goto": "settings", "expect": [ { "route": "settings" } ] },
+		{ "on": "a", "perform": { "action": "set-step", "arguments": { "value": 3 } },
+			"expect": [ { "equals": { "pointer": "/state/step", "value": 3 } } ],
+			"capture": { "step": "/state/step" } },
+		{ "name": "a step outside 1 to 10 is refused", "on": "a", "perform": { "action": "set-step", "arguments": { "value": 0 } },
+			"expect": [ { "error": "invalidArgument" }, { "equals": { "pointer": "/state/step", "value": "${step}" } } ] },
+		{ "on": "a", "goto": "counter", "expect": [ { "route": "counter" } ] },
+		{ "on": "a", "perform": { "action": "add" },
+			"expect": [ { "equals": { "pointer": "/state/count", "value": "${step}" } },
+				{ "equals": { "pointer": "/execution/origin", "value": "counter" } } ] },
+		{ "name": "the alert is a route", "on": "a", "perform": { "action": "reset" },
+			"expect": [ { "route": "counter/reset-confirm" }, { "equals": { "pointer": "/state/count", "value": "${step}" } } ] },
+		{ "name": "cancel keeps the count", "on": "a", "perform": { "action": "cancel" },
+			"expect": [ { "route": "counter" }, { "equals": { "pointer": "/state/count", "value": "${step}" } } ] },
+		{ "on": "a", "goto": "counter/reset-confirm", "expect": [ { "route": "counter/reset-confirm" } ] },
+		{ "name": "confirm resets", "on": "a", "perform": { "action": "confirm" },
+			"expect": [ { "route": "counter" }, { "equals": { "pointer": "/state/count", "value": 0 } }, { "equals": { "pointer": "/state/label", "value": "0" } } ] }
+	]
+}

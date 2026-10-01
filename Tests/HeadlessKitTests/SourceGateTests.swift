@@ -19,7 +19,7 @@ final class SourceGateTests: XCTestCase {
 		.standardizedFileURL
 
 	/// Every module the kit ships. A module missing here, or with no file, fails the scan closed.
-	private static let modules = ["HeadlessKit", "HeadlessKitTransport", "HeadlessScenario", "HeadlessKitUI", "HeadlessSimulatorLauncher", "HeadlessCLI"]
+	private static let modules = ["HeadlessKit", "HeadlessKitTransport", "HeadlessScenario", "HeadlessKitUI", "HeadlessKitUIKit", "HeadlessSimulatorLauncher", "HeadlessCLI"]
 
 	/// The one file allowed an `#else` of the gate: the `headless` executable's entry point. A release
 	/// build without the trait still links the executable, so that branch must exit with an error.

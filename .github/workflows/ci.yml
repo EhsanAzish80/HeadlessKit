@@ -48,5 +48,8 @@ jobs:
       - name: Example app, Release has no kit and Debug does
         run: ./scripts/check-example-footprint.sh "$RUNNER_TEMP/footprint"
 
+      - name: UIKit example app, Release has no kit and Debug does
+        run: ./scripts/check-example-footprint.sh UIKitCounterApp "$RUNNER_TEMP/footprint-uikit"
+
       - name: HeadlessHost release build keeps the host code
         run: ./scripts/check-host-build.sh "$RUNNER_TEMP/host-build"
