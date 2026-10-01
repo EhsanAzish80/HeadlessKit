@@ -186,8 +186,9 @@ accepted = D ∪ hop, minus origin unless explicit
 kept: a transitive closure would accept a `close` that did nothing by a chain of the app's own moves
 back to the origin). Then the handler runs, and a landing outside `accepted` fails with
 `undeclaredTransition: 'tick' on 'meeting/record' landed on 'syncUps'; declared: stays, syncUp;
-accepted after the app's own moves: none; if the app may do this, declare .route("syncUps") among
-its outcomes`. The last clause is the migration aid for the `.stays` default.
+accepted after the app's own moves: none; if the app may do this, add .route("syncUps") to the
+outcomes of 'tick' on 'meeting/record'`. The last clause names the exact declaration to add (the
+landed route, the action and the route it ran on): it is the migration aid for the `.stays` default.
 
 Every rule here works on **targets**, never on `ActionOutcome` equality: an outcome's target is its
 `route`, or the origin for `.stays`. Duplicate detection, refinement inclusion and the singleton
@@ -338,6 +339,28 @@ show routes and app moves only. The live screen's actions, with their effective 
 every response.
 
 Old clients cannot see alternatives or constraints; the session still enforces them.
+
+## Known limits
+
+Accepted when the design was reviewed; adopters should know them.
+
+- **No catalog, no action edges in the map.** Without a catalog the `map` result and the dot graph
+  show routes and the app's own moves only. The live screen's actions, with their outcomes, are in
+  every response.
+- **A `problem` seen only by an `unless` read is not reported.** The runner reads the state to
+  decide an `unless`; that read is not a step response, so an undeclared action seen only there,
+  on a step that is then skipped, fails nothing. The next step or scenario that reaches the screen
+  fails on it.
+- **Prompt-heavy apps get mostly catalog-wide lint.** When most routes declare app moves (a paywall
+  or consent prompt can appear over any screen), the candidate starts grow to most routes, and the
+  start-dependent checks rarely fire. Unknown actions, misspelled arguments and out-of-range
+  literals are still caught.
+- **A stale catalog's extra entries read as "never executed".** An entry the app no longer offers
+  looks like a coverage gap; regenerate the map file after changing the adapter. The other
+  direction (executed but not declared) is diagnosed.
+- **No map: an action that declares nothing must stay.** A change from rc.2, which did not check
+  such an action; the failure names the outcome to add.
+- **`goto` still accepts one hop of the app's own moves** after the action it takes, as in rc.2.
 
 ## Rejected alternatives
 
