@@ -162,11 +162,36 @@ final class AdapterActionCoverageTests: XCTestCase {
 		XCTAssertEqual(coverage.report(), """
 		Adapter action coverage: 2 of 5 declared pairs executed.
 		  never executed: home refresh
-		  rejected only: home count (invalidArgument, invalidDeclaration), home frob (unknownAction)
+		  rejected only: home count (invalidArgument, invalidDeclaration)
 		  skipped only: drawer pin
+		  attempted but not declared there: home frob (unknownAction)
 		  offered but undeclared: drawer ghost
 		  executed but not declared: drawer zap (the map file is stale; regenerate it with exec --format declaration map)
 		  unanswered: wipe
+		""")
+	}
+
+	/// `rejected only` and `skipped only` are gaps in the catalog's coverage, so they list declared
+	/// pairs only. A pair attempted where the catalog does not declare it, a skip whose report names
+	/// no route included, is listed once on its own line with what happened to it.
+	func testAttemptsTheCatalogDoesNotDeclareThereAreListedApart() {
+		let coverage = AdapterActionCoverage(map: Self.map, reports: [report([
+			step("perform", action: "count", route: "home", errorCode: "invalidArgument"),
+			step("perform", action: "fly", route: "home", errorCode: "unknownAction"),
+			// Declared on home, not on drawer.
+			step("perform", action: "count", route: "drawer", errorCode: "unknownAction")
+		], teardown: [
+			step("perform", action: "pin", route: "drawer", skipped: true),
+			step("perform", action: "cancel", route: "drawer", skipped: true),
+			step("perform", action: "fly", route: "home", skipped: true),
+			step("perform", action: "refresh", route: nil, skipped: true)
+		])])
+		XCTAssertEqual(coverage.report(), """
+		Adapter action coverage: 0 of 5 declared pairs executed.
+		  never executed: home open, home refresh, drawer close
+		  rejected only: home count (invalidArgument)
+		  skipped only: drawer pin
+		  attempted but not declared there: home fly (unknownAction, skipped), drawer cancel (skipped), drawer count (unknownAction), ? refresh (skipped)
 		""")
 	}
 

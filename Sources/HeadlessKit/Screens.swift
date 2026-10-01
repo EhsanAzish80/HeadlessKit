@@ -341,6 +341,11 @@ public struct ActionSpec: Codable, Hashable, Sendable {
 	}
 
 	public func encode(to encoder: Encoder) throws {
+		try encode(to: encoder, navigatesTo: true)
+	}
+
+	/// The wire form, with `navigatesTo` or without it: a map file's catalog entry leaves it out.
+	package func encode(to encoder: Encoder, navigatesTo includesNavigatesTo: Bool) throws {
 		var container = encoder.container(keyedBy: CodingKeys.self)
 		try container.encode(name, forKey: .name)
 		try container.encode(summary, forKey: .summary)
@@ -348,7 +353,9 @@ public struct ActionSpec: Codable, Hashable, Sendable {
 		try container.encodeIfPresent(outcomes, forKey: .outcomes)
 		// Sent only for an honest singleton, so an older peer never sees a destination that is one
 		// of several.
-		try container.encodeIfPresent(navigatesTo, forKey: .navigatesTo)
+		if includesNavigatesTo {
+			try container.encodeIfPresent(navigatesTo, forKey: .navigatesTo)
+		}
 		try container.encodeIfPresent(problem, forKey: .problem)
 	}
 }

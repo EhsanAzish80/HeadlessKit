@@ -35,7 +35,9 @@ package enum ActionLint {
 			}
 			steps.append(failures)
 			if let installation {
-				candidates[installation] = lint.closed(lint.after(step, starts: starts))
+				// A step that fails here cannot pass, so what it expects says nothing about where the
+				// app is next: judged from there, one mistake would be reported again on every later step.
+				candidates[installation] = failures.isEmpty ? lint.closed(lint.after(step, starts: starts)) : lint.everyRoute
 			}
 		}
 		// The teardown runs from wherever the steps stopped: only the catalog-wide checks apply.
@@ -101,9 +103,7 @@ package enum ActionLint {
 				if let problem = argumentProblem(perform.arguments, entries: entries.map(\.entry)) {
 					return ["\(problem) (on every route this step can start on: \(list(starts)))"]
 				}
-				let landings = entries.reduce(into: Set<Route>()) { landings, candidate in
-					landings.formUnion(Self.accepted(candidate.entry.outcomes ?? [], from: candidate.route, map: map))
-				}
+				let landings = self.landings(of: entries)
 				return expectedRoutes(of: step).filter { landings.contains($0) == false }.map {
 					"expect route '\($0)' cannot hold: '\(perform.action)' lands on \(list(landings)) from \(list(starts))"
 				}
@@ -158,9 +158,7 @@ package enum ActionLint {
 			}
 			if let perform = step.perform {
 				guard perform.action.contains("${") == false else { return everyRoute }
-				let landings = entries(perform.action, on: starts).reduce(into: Set<Route>()) { landings, candidate in
-					landings.formUnion(Self.accepted(candidate.entry.outcomes ?? [], from: candidate.route, map: map))
-				}
+				let landings = self.landings(of: entries(perform.action, on: starts))
 				// No entry: the step cannot pass, and later steps are judged without it.
 				return landings.isEmpty ? everyRoute : landings
 			}
@@ -186,6 +184,14 @@ package enum ActionLint {
 			map.routes.compactMap { declaration in
 				guard routes.contains(declaration.route), let entry = map.catalogEntry(name, on: declaration.route) else { return nil }
 				return (declaration.route, entry)
+			}
+		}
+
+		/// Where the app can land after one of `entries`, each from its route: the union of what the
+		/// session accepts after each.
+		private func landings(of entries: [(route: Route, entry: ActionSpec)]) -> Set<Route> {
+			entries.reduce(into: Set<Route>()) { landings, candidate in
+				landings.formUnion(Self.accepted(candidate.entry.outcomes ?? [], from: candidate.route, map: map))
 			}
 		}
 

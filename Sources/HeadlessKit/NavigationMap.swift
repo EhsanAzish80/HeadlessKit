@@ -70,6 +70,7 @@ public struct RouteDeclaration: Codable, Hashable, Sendable {
 	/// action-less edge per app move. A route decoded from an older map file keeps that file's edges,
 	/// in its order.
 	public var transitions: [TransitionDeclaration] {
+		guard legacyEdges.isEmpty else { return legacyEdges }
 		let catalog = (actions ?? []).flatMap { entry in
 			(entry.outcomes ?? []).compactMap { outcome in
 				outcome.route.map { TransitionDeclaration(action: entry.name, to: $0, condition: outcome.condition) }
@@ -78,7 +79,6 @@ public struct RouteDeclaration: Codable, Hashable, Sendable {
 		let moves = appMoves.compactMap { move in
 			move.route.map { TransitionDeclaration(action: nil, to: $0, condition: move.condition) }
 		}
-		guard legacyEdges.isEmpty else { return legacyEdges }
 		return catalog + moves
 	}
 
@@ -104,7 +104,9 @@ public struct RouteDeclaration: Codable, Hashable, Sendable {
 		try container.encode(route, forKey: .route)
 		try container.encode(summary, forKey: .summary)
 		// Absent and empty differ: `[]` says the route offers no actions in a map that has a catalog.
-		try container.encodeIfPresent(actions, forKey: .actions)
+		// Without `navigatesTo`: the outcomes say it, and a peer that reads only `navigatesTo` ignores
+		// `actions`.
+		try container.encodeIfPresent(actions?.map(CatalogEntry.init(spec:)), forKey: .actions)
 		// Always sent: an older peer requires it.
 		try container.encode(transitions, forKey: .transitions)
 	}
@@ -113,9 +115,18 @@ public struct RouteDeclaration: Codable, Hashable, Sendable {
 /// A catalog entry as a map reads it. ``ActionSpec``'s wire decoding is lenient on purpose: an
 /// older or newer peer's field is dropped, never fatal to a response. A map is the declaration
 /// itself, and a dropped outcome set or constraint would silently check less, so here `outcomes` is
-/// required (no `navigatesTo` fallback) and a constraint that is present must read.
-private struct CatalogEntry: Decodable {
+/// required (no `navigatesTo` fallback) and a constraint that is present must read. It is written
+/// without `navigatesTo`, which the outcomes already say; one that is present is ignored.
+private struct CatalogEntry: Codable {
 	let spec: ActionSpec
+
+	init(spec: ActionSpec) {
+		self.spec = spec
+	}
+
+	func encode(to encoder: Encoder) throws {
+		try spec.encode(to: encoder, navigatesTo: false)
+	}
 
 	private enum CodingKeys: String, CodingKey {
 		case outcomes, parameters
@@ -194,13 +205,13 @@ public struct NavigationMap: Codable, Hashable, Sendable {
 
 	/// Whether `from` declares a transition to `to` taken by `action`. The pair is what matters: an
 	/// action renamed to an already-declared target is still undeclared.
-	public func declares(action: String, from: Route, to: Route) -> Bool {
+	package func declares(action: String, from: Route, to: Route) -> Bool {
 		declaration(for: from)?.transitions.contains { $0.action == action && $0.to == to } ?? false
 	}
 
 	/// Where `action` from `route` is declared to lead, in declaration order; empty when the map
 	/// declares no edge for it.
-	public func targets(of action: String, from route: Route) -> [Route] {
+	package func targets(of action: String, from route: Route) -> [Route] {
 		declaration(for: route)?.transitions.filter { $0.action == action }.map(\.to) ?? []
 	}
 

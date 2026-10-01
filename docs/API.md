@@ -481,7 +481,7 @@ never the handler. On the wire:
 |-|-|
 | `name`, `summary`, `parameters` | As declared. |
 | `outcomes` | Each outcome as `{"to": "<route>"}` or `{"stays": true}`, with `"condition"` when it is not empty. In Swift, `outcomes` is `nil` only when decoded from a peer older than 1.0.0-rc.3: unknown, never read as `.stays`. |
-| `navigatesTo` | A projection for older peers, sent only when `outcomes` is exactly one `.route`. In Swift, a computed property. |
+| `navigatesTo` | A projection for older peers, sent only when `outcomes` is exactly one `.route`. In Swift, a computed property. A map file's catalog entries leave it out. |
 | `problem` | Present only on an offered action whose declaration does not resolve: why. The session refuses that action until the adapter is fixed. |
 
 An offered action that does not resolve is still listed, so the failure shows before anyone
@@ -530,8 +530,9 @@ entry with no outcomes, or with two outcomes of one target; an outcome or an app
 the map does not declare; `.stays` among app moves; or a parameter declared twice, or with a
 constraint that cannot apply ([ParameterSpec](#parameterspec)).
 
-While the map has problems, every `perform` and `goto` fails with `invalidDeclaration` (`the
-navigation map is invalid: …`). `state`, `help`, `map` and `wait` still work, and the `map` result
+While the map has problems, or carries action edges read from a map file older than 1.0.0-rc.3
+([the map file](#the-map-command-and-the-checked-in-map-file)), every `perform` and `goto` fails
+with `invalidDeclaration` (`the navigation map is invalid: …`). `state`, `help`, `map` and `wait` still work, and the `map` result
 lists the problems.
 
 Before anything uses a live action, the session resolves it to its **effective spec**: its inline
@@ -576,7 +577,9 @@ the message says what was accepted and which declaration would accept it:
 ```
 
 Without a map, the moves part reads `none (no navigation map)`; with `AppMoves.off`,
-`none (app moves off)`.
+`none (app moves off)`. A landing on the route the action ran on ends with `add .stays to the
+outcomes of 'x' on 'r'`; a landing on a route a non-empty map does not declare ends with
+`declare route 'X' in the map, then add .route("X") to the outcomes of 'x' on 'r'`.
 
 The hop comes from `AppMoves`. `.oneHop`, the default, adds one hop, never a chain. `.off` adds
 nothing, so only what the action declares is accepted: a map audit, where every failure is a
@@ -626,7 +629,15 @@ swift run --package-path <kit> headless exec --format declaration map > Headless
 swift run --package-path <kit> headless down
 ```
 
-Regenerate it whenever the adapter's map changes.
+Regenerate it whenever the adapter's map changes. Its catalog entries carry no `navigatesTo`: the
+outcomes say it, and a peer older than 1.0.0-rc.3 ignores `actions`. One that is present is
+ignored.
+
+A map file written before 1.0.0-rc.3 still reads, as a map without a catalog whose action edges are
+kept as written, so a host's route checks accept it. An app must not serve such a map: the session
+cannot hold a landing to an edge no outcome set holds, so `perform` and `goto` fail with
+`invalidDeclaration` (`route 'home' carries action edges from an rc.2 map file; declare them as
+outcomes`) and the `map` result lists it among its `problems`. `NavigationMap.problems` does not.
 
 ### Behavior changes in 1.0.0-rc.3
 

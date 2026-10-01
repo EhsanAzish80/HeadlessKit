@@ -79,7 +79,7 @@ final class TransitionTests: XCTestCase {
 			from: "drawer",
 			landingOn: "drawer",
 			message: "'close' on 'drawer' landed on 'drawer'; declared: home; accepted after the app's own moves: paywall, consent"
-				+ "; if the app may do this, add .route(\"drawer\") to the outcomes of 'close' on 'drawer'"
+				+ "; if the app may do this, add .stays to the outcomes of 'close' on 'drawer'"
 		)
 	}
 
@@ -117,7 +117,7 @@ final class TransitionTests: XCTestCase {
 			from: "drawer",
 			landingOn: "drawer",
 			message: "'upgrade' on 'drawer' landed on 'drawer'; declared: paywall; accepted after the app's own moves: home"
-				+ "; if the app may do this, add .route(\"drawer\") to the outcomes of 'upgrade' on 'drawer'"
+				+ "; if the app may do this, add .stays to the outcomes of 'upgrade' on 'drawer'"
 		)
 	}
 
@@ -132,6 +132,33 @@ final class TransitionTests: XCTestCase {
 			landingOn: "home",
 			message: "'refresh' on 'drawer' landed on 'home'; declared: stays; accepted after the app's own moves: paywall"
 				+ "; if the app may do this, add .route(\"home\") to the outcomes of 'refresh' on 'drawer'"
+		)
+	}
+
+	/// The hint names the declaration that would accept the landing: `.stays` on the origin, and the
+	/// route itself first when the map lacks it (an outcome to it would be a map problem).
+	func testTheHintNamesTheDeclarationThatWouldAcceptTheLanding() async {
+		await assertRefused(
+			"close",
+			from: "drawer",
+			landingOn: "nowhere",
+			message: "'close' on 'drawer' landed on 'nowhere'; declared: home; accepted after the app's own moves: paywall, consent"
+				+ "; if the app may do this, declare route 'nowhere' in the map, then add .route(\"nowhere\") to the outcomes of 'close' on 'drawer'"
+		)
+		await assertRefused(
+			"close",
+			from: "drawer",
+			landingOn: "drawer",
+			message: "'close' on 'drawer' landed on 'drawer'; declared: home; accepted after the app's own moves: paywall, consent"
+				+ "; if the app may do this, add .stays to the outcomes of 'close' on 'drawer'"
+		)
+		app.map = .empty
+		await assertRefused(
+			"close",
+			from: "drawer",
+			landingOn: "nowhere",
+			message: "'close' on 'drawer' landed on 'nowhere'; declared: home; accepted after the app's own moves: none (no navigation map)"
+				+ "; if the app may do this, add .route(\"nowhere\") to the outcomes of 'close' on 'drawer'"
 		)
 	}
 

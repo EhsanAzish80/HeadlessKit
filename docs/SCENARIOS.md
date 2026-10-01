@@ -263,9 +263,9 @@ when sending it can never succeed. Two kinds of check:
   route that no action on those routes leads to; and an `expect route` that no landing from
   there can meet, after a `perform`, a `goto`, a `wait route` or a step with no command. The
   routes a step can start on follow from the steps before it, per installation, and include
-  every route the app's own moves reach from them. At the start, after a `relaunch`, and after
-  a step that expects an error, the app may be on any route, and these checks reduce to the
-  catalog-wide ones. Landings are computed as with `--app-moves oneHop`, so a run with
+  every route the app's own moves reach from them. At the start, after a `relaunch`, after
+  a step that expects an error, and after a step that fails the check, the app may be on any
+  route, and these checks reduce to the catalog-wide ones: one mistake is reported once. Landings are computed as with `--app-moves oneHop`, so a run with
   `--app-moves off` is covered too.
 
 Not checked: an action name that contains `${…}`; a value that contains `${…}`, which counts as
@@ -372,7 +372,8 @@ map, or with a map that has none, it is a usage error (exit 64). It cannot be co
 ```
 Adapter action coverage: 40 of 42 declared pairs executed.
   never executed: syncUp/speechRestricted cancel, meeting/past back
-  rejected only: meeting/past frob (unknownAction)
+  rejected only: meeting/past edit (invalidArgument)
+  attempted but not declared there: meeting/past frob (unknownAction), syncUp cancel (skipped)
 ```
 
 The headline counts the catalog's pairs whose handler ran: a step's `execution` (`origin`,
@@ -382,8 +383,9 @@ in this order, each pair once, in map order:
 | Line | Pairs |
 |-|-|
 | `never executed` | Declared, and neither run, rejected nor skipped. |
-| `rejected only` | A `perform` the app refused before its handler (`unknownAction`, `invalidArgument`, `invalidDeclaration`), at the route it answered from, with the codes seen. |
-| `skipped only` | A teardown `perform` whose `unless` held, at the route the `unless` read. |
+| `rejected only` | A declared pair whose `perform` the app refused before its handler (`unknownAction`, `invalidArgument`, `invalidDeclaration`), at the route it answered from, with the codes seen. |
+| `skipped only` | A declared pair whose `perform` was skipped because its `unless` held, at the route the `unless` read. |
+| `attempted but not declared there` | A pair refused or skipped at a route whose catalog does not declare it, with the codes seen and `skipped`. A skip whose report names no route shows the route as `?`. |
 | `offered but undeclared` | An action a response offered with a `problem`. |
 | `executed but not declared` | A handler ran for a pair the map file's catalog lacks: the map file is stale; regenerate it with `exec --format declaration map`. |
 | `unanswered` | A `perform` the app never answered, by action name. |

@@ -34,7 +34,7 @@ public final class HeadlessSession {
 	/// the slot may still have a command running here, and the next client's commands wait behind it.
 	private var tail: Task<Void, Never>?
 
-	/// What the running command's handler did, set by ``perform(_:on:arguments:)`` and taken by
+	/// What the running command's handler did, set by ``perform(_:as:on:arguments:)`` and taken by
 	/// ``execute(_:)`` for the response it builds. One slot is enough: `schedule` runs one command
 	/// at a time, so no other command can set or take it in between.
 	private var pendingExecution: HeadlessExecution?
@@ -42,8 +42,14 @@ public final class HeadlessSession {
 	/// The app's navigation map, read once on first use: it is a declaration for the whole
 	/// connection, so every answer derives from this one value.
 	private lazy var navigationMap: NavigationMap = application.navigationMap
-	/// ``navigationMap``'s problems, computed once with it.
-	private lazy var mapProblems: [String] = navigationMap.problems
+	/// ``navigationMap``'s problems, computed once with it, then what makes it unusable for a live
+	/// session though a host may still read it: action edges decoded from an rc.2 map file, which
+	/// no outcome set holds, so the session could not check a landing against them.
+	private lazy var mapProblems: [String] = navigationMap.problems + navigationMap.routes.compactMap { declaration in
+		declaration.legacyEdges.isEmpty == false
+			? "route '\(declaration.route)' carries action edges from an rc.2 map file; declare them as outcomes"
+			: nil
+	}
 
 	public init(
 		application: any HeadlessApplication,
@@ -238,7 +244,8 @@ public final class HeadlessSession {
 
 	/// `'tick' on 'meeting/record' landed on 'syncUps'; declared: stays, syncUp; accepted after the
 	/// app's own moves: none; if the app may do this, add .route("syncUps") to the outcomes of 'tick'
-	/// on 'meeting/record'` — the last clause names the exact declaration that would accept it.
+	/// on 'meeting/record'` — the last clause names the exact declaration that would accept it:
+	/// `.stays` for a landing on the origin, and the route itself first when the map lacks it.
 	static func undeclared(
 		_ action: String,
 		from origin: Route,
@@ -256,8 +263,16 @@ public final class HeadlessSession {
 		} else {
 			moves = landings.appMoves.isEmpty ? "none" : landings.appMoves.map(\.rawValue).joined(separator: ", ")
 		}
+		let fix: String
+		if arrived == origin {
+			fix = "add .stays to the outcomes of '\(action)' on '\(origin)'"
+		} else if map.isEmpty == false, map.routeNames.contains(arrived) == false {
+			fix = "declare route '\(arrived)' in the map, then add .route(\"\(arrived)\") to the outcomes of '\(action)' on '\(origin)'"
+		} else {
+			fix = "add .route(\"\(arrived)\") to the outcomes of '\(action)' on '\(origin)'"
+		}
 		return "'\(action)' on '\(origin)' landed on '\(arrived)'; declared: \(declared); accepted after the app's own moves: \(moves)"
-			+ "; if the app may do this, add .route(\"\(arrived)\") to the outcomes of '\(action)' on '\(origin)'"
+			+ "; if the app may do this, \(fix)"
 	}
 
 	private func wait(for name: String, raw: [String: JSONValue], timeout seconds: Double?) async throws {

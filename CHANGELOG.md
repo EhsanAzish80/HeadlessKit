@@ -33,8 +33,9 @@ moves, and changes which moves pass. Wire protocol version 1: every new field is
   report an action no route declares, arguments no entry accepts, and an `expect route` that no
   landing can meet. A map file with problems is refused before any scenario is checked.
 - **`test --coverage`** prints which `(route, action)` pairs of the catalog the run executed, and
-  which were rejected, skipped or never reached. It needs a catalog, cannot be combined with
-  `--lint`, and never changes the exit status.
+  which were rejected, skipped or never reached; a pair refused or skipped where the catalog does
+  not declare it is listed apart (`attempted but not declared there`). It needs a catalog, cannot
+  be combined with `--lint`, and never changes the exit status.
 - `StepReport.action` and `StepReport.errorCode`, in `--report` too.
 - `Examples/CounterApp` declares its actions in a catalog, and its `HeadlessMap.json` carries them;
   `set-step` declares its 1 to 10 bounds instead of checking them in the handler.
@@ -48,7 +49,9 @@ moves, and changes which moves pass. Wire protocol version 1: every new field is
   inline or in the catalog. It refuses with `invalidDeclaration` while any offered action does not
   resolve, and its `unreachable` message names an action that may lead there among other routes.
 - `undeclaredTransition`'s message ends with the declaration that would accept the landing:
-  `if the app may do this, add .route("syncUps") to the outcomes of 'tick' on 'meeting/record'`.
+  `if the app may do this, add .route("syncUps") to the outcomes of 'tick' on 'meeting/record'`;
+  `add .stays …` for a landing on the action's own route, and `declare route 'X' in the map, then
+  add .route("X") …` for a route the map does not declare.
 - The session reads `navigationMap` once, on first use, and keeps it.
 - `test --lint` without a map says `Route and action checks skipped: …`.
 - `RouteDeclaration.transitions` is a projection of the catalog and the app moves, never
@@ -56,7 +59,9 @@ moves, and changes which moves pass. Wire protocol version 1: every new field is
 - **Breaking:** `HeadlessAction(…, navigatesTo:)`, `HeadlessAction.spec` (use `name`),
   `ActionSpec(name:summary:parameters:navigatesTo:)` (use `ActionSpec(_:summary:parameters:outcomes:)`;
   `navigatesTo` stays as a read-only projection), `RouteDeclaration(…, transitions:)` and
-  `TransitionDeclaration`'s public initializers are removed. `docs/API.md` has the migration table.
+  `TransitionDeclaration`'s public initializers are removed. `NavigationMap.declares(action:from:to:)`
+  and `NavigationMap.targets(of:from:)` are no longer public: read a route's `actions` or
+  `transitions`. `docs/API.md` has the migration table.
 
 **Behavior changes**
 
@@ -84,7 +89,11 @@ moves, and changes which moves pass. Wire protocol version 1: every new field is
   no destination) or constraints; the session still enforces both.
 - This build reads rc.2 payloads: `navigatesTo` as a single outcome, an absent `outcomes` as
   unknown (never `.stays`), and an rc.2 map file as a map without a catalog whose action-less
-  edges are app moves. `WireCompatibilityTests` checks both directions with real rc.2 payloads.
+  edges are app moves. A host's route checks accept such a file; an app that serves a map with
+  its action edges fails `perform` and `goto` with `invalidDeclaration` until they are declared
+  as outcomes, and its `map` result lists them among its `problems`.
+- A map file's catalog entries carry no `navigatesTo` (the outcomes say it, and an rc.2 peer
+  ignores `actions`); one that is present is ignored. A response's actions keep it. `WireCompatibilityTests` checks both directions with real rc.2 payloads.
 
 **Known limits:** see [docs/moves.md](docs/moves.md#known-limits). Without a catalog the map has no
 action edges; a `problem` seen only by an `unless` read is not reported; apps whose routes mostly

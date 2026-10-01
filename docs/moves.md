@@ -189,6 +189,9 @@ back to the origin). Then the handler runs, and a landing outside `accepted` fai
 accepted after the app's own moves: none; if the app may do this, add .route("syncUps") to the
 outcomes of 'tick' on 'meeting/record'`. The last clause names the exact declaration to add (the
 landed route, the action and the route it ran on): it is the migration aid for the `.stays` default.
+A landing on the origin asks for `add .stays to the outcomes of 'tick' on 'meeting/record'`; a
+landing on a route a non-empty map does not declare asks first to `declare route 'X' in the map`,
+since an outcome to it would be a map problem.
 
 Every rule here works on **targets**, never on `ActionOutcome` equality: an outcome's target is its
 `route`, or the origin for `.stays`. Duplicate detection, refinement inclusion and the singleton
@@ -277,8 +280,9 @@ The candidate starts are a set C per installation, in file order, closed under t
 (`appMoves`, transitively: between two requests the app may move on its own any number of times):
 
 - the start of a scenario, after `relaunch`, the teardown, and after any step that expects an
-  `error`, has `unless` or is `bestEffort`: every route (start-dependent checks then reduce to the
-  catalog-wide ones);
+  `error`, has `unless`, is `bestEffort` or fails the lint: every route (start-dependent checks then
+  reduce to the catalog-wide ones; a failing step cannot pass, so its impossible expectation must
+  not report every later step again);
 - after a step with an `expect route X`: {X}; else after `goto X`: X's accepted set as `goto`'s
   action would have it ({X} ∪ one hop); else after `wait route X`: {X}; else after a `perform`: the
   union of the accepted sets of its entry over C; else C;
@@ -303,8 +307,12 @@ catalog and the steps' reports:
   `invalidArgument`, `invalidDeclaration`) and no `execution`, at the response's route, which is
   where the refusal happened; a step with no response (transport failure) is "unanswered", never
   rejected;
-- **skipped**: steps whose `unless` held, at the route the `unless` read; the action name is
-  substituted best-effort and printed as written when a variable is missing;
+- **skipped**: steps whose `unless` held, at the route the `unless` read (`?` when the report
+  names none: still counted); the action name is substituted best-effort and printed as written
+  when a variable is missing;
+- `rejected only` and `skipped only` list **declared** pairs: they are gaps in the catalog's
+  coverage. A pair refused or skipped where the catalog does not declare it is listed once on
+  **attempted but not declared there**, with what happened to it;
 - **offered but undeclared**: any response that listed an action with a `problem`;
 - **executed but not declared**: an `execution` pair the map file's catalog lacks. The session
   refuses unreferenced actions, so this means the map file is stale: "regenerate it with
@@ -313,7 +321,8 @@ catalog and the steps' reports:
 ```
 Adapter action coverage: 40 of 42 declared pairs executed.
   never executed: syncUp/speechRestricted cancel, meeting/past back
-  rejected only: meeting/past frob (unknownAction)
+  rejected only: meeting/past edit (invalidArgument)
+  attempted but not declared there: meeting/past frob (unknownAction), syncUp cancel (skipped)
 ```
 
 `StepReport` gains two optional fields, `action` (a `perform`'s action name) and `errorCode` (the
@@ -326,7 +335,7 @@ says which declared actions the scenarios drove, not which UI controls exist.
 |-|-|-|
 | `ActionSpec` | `outcomes` = `[.route(navigatesTo)]` when present, else `nil` (unknown, never invented as `.stays`); decoded defensively, like `execution` | `navigatesTo` is sent only for an honest singleton `[.route(x)]`; `outcomes` is ignored, so an old client sees no destination for a multi-outcome action |
 | `ParameterSpec` | no constraints | `allowed`/`minimum`/`maximum` ignored |
-| `RouteDeclaration` (map result, map file) | app moves = its action-less `transitions`; its action edges are kept verbatim as a legacy projection (so `--format declaration` and `--format dot` round-trip an old app's map); no catalog, so no action lint | `transitions` is always sent (rc.2's decoder requires it, and `condition` on each); `actions` is ignored |
+| `RouteDeclaration` (map result, map file) | app moves = its action-less `transitions`; its action edges are kept verbatim as a legacy projection (so `--format declaration` and `--format dot` round-trip an old app's map, and a host's route checks accept the file); no catalog, so no action lint. A session refuses `perform` and `goto` on a map with legacy edges (`invalidDeclaration`: "route 'home' carries action edges from an rc.2 map file; declare them as outcomes"); `NavigationMap.problems` does not list it | `transitions` is always sent (rc.2's decoder requires it, and `condition` on each); `actions` is ignored, so its entries omit `navigatesTo` (a response's actions keep it); the strict decoder ignores one that is present |
 | `ActionSpec.problem` | absent → `nil` | ignored; a missing reference still carries `summary` and `parameters`, which rc.2's decoder requires |
 | error code | — | `invalidDeclaration` decodes (open set) |
 | `map` result `problems` | absent | ignored; `undeclared` keeps `{action, to}` |

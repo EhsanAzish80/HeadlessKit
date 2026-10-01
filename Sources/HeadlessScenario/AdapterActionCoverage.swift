@@ -41,12 +41,16 @@ package struct AdapterActionCoverage: Equatable, Sendable {
 	package let executed: Set<Pair>
 	/// Pairs refused before a handler ran, at the route the refusal happened on, with every code seen.
 	package let rejected: [Pair: [String]]
-	/// Pairs not sent because their `unless` held, at the route the `unless` read.
+	/// Pairs not sent because their `unless` held, at the route the `unless` read, or at
+	/// ``unknownRoute`` when that read named none.
 	package let skipped: Set<Pair>
 	/// Pairs a response offered with a `problem`.
 	package let offeredUndeclared: Set<Pair>
 	/// `perform`s the app never answered, by action name: no route says where they were.
 	package let unanswered: Set<String>
+
+	/// Where a skipped step stood when its report names no route: still counted, never dropped.
+	package static let unknownRoute = Route("?")
 
 	private let map: NavigationMap
 
@@ -68,9 +72,7 @@ package struct AdapterActionCoverage: Equatable, Sendable {
 			offered.formUnion(Self.offeredUndeclared(in: step.response))
 			guard step.command == "perform", let action = step.action else { continue }
 			if step.skipped {
-				if let route = step.route {
-					skipped.insert(Pair(route: route, action: action))
-				}
+				skipped.insert(Pair(route: step.route ?? Self.unknownRoute, action: action))
 			} else if let route = step.route {
 				if step.execution == nil, let code = step.errorCode, Self.refusals.contains(code) {
 					let pair = Pair(route: route, action: action)
@@ -102,18 +104,23 @@ package struct AdapterActionCoverage: Equatable, Sendable {
 	/// The report `headless test --coverage` prints: the headline, then one indented line for each
 	/// kind of gap that has any, every pair in map order (routes as the map declares them, actions
 	/// as their route's catalog does; anything undeclared after, by name). Each declared pair that
-	/// did not run is listed once: rejected before skipped before never executed.
+	/// did not run is listed once: rejected before skipped before never executed. A pair that was
+	/// refused or skipped where the catalog does not declare it is not a gap in the catalog's
+	/// coverage: it is listed once, with what happened to it, on its own line.
 	///
 	/// ```
 	/// Adapter action coverage: 40 of 42 declared pairs executed.
 	///   never executed: syncUp/speechRestricted cancel, meeting/past back
-	///   rejected only: meeting/past frob (unknownAction)
+	///   rejected only: meeting/past edit (invalidArgument)
+	///   attempted but not declared there: meeting/past frob (unknownAction), syncUp cancel (skipped)
 	/// ```
 	package func report() -> String {
 		let declaredSet = Set(declared)
-		let rejectedOnly = Set(rejected.keys).subtracting(executed)
-		let skippedOnly = skipped.subtracting(executed).subtracting(rejectedOnly)
+		let attempted = Set(rejected.keys).union(skipped).subtracting(executed)
+		let rejectedOnly = Set(rejected.keys).intersection(declaredSet).subtracting(executed)
+		let skippedOnly = skipped.intersection(declaredSet).subtracting(executed).subtracting(rejectedOnly)
 		let neverExecuted = declaredSet.subtracting(executed).subtracting(rejectedOnly).subtracting(skippedOnly)
+		let undeclaredAttempts = attempted.subtracting(declaredSet)
 		let stale = executed.subtracting(declaredSet)
 		var lines = ["Adapter action coverage: \(declaredSet.intersection(executed).count) of \(declared.count) declared pairs executed."]
 		func add(_ label: String, _ items: [String], note: String = "") {
@@ -123,6 +130,9 @@ package struct AdapterActionCoverage: Equatable, Sendable {
 		add("never executed", ordered(neverExecuted).map(\.description))
 		add("rejected only", ordered(rejectedOnly).map { "\($0) (\(rejected[$0, default: []].joined(separator: ", ")))" })
 		add("skipped only", ordered(skippedOnly).map(\.description))
+		add("attempted but not declared there", ordered(undeclaredAttempts).map { pair in
+			"\(pair) (\((rejected[pair, default: []] + (skipped.contains(pair) ? ["skipped"] : [])).joined(separator: ", ")))"
+		})
 		add("offered but undeclared", ordered(offeredUndeclared).map(\.description))
 		add("executed but not declared", ordered(stale).map(\.description),
 			note: " (the map file is stale; regenerate it with exec --format declaration map)")

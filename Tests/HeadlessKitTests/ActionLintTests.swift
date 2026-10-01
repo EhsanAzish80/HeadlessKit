@@ -211,6 +211,23 @@ final class ActionLintTests: XCTestCase {
 		"""#), ["steps[1]: 'next' is declared on record, but this step can only start on list"])
 	}
 
+	/// A step that fails the lint cannot pass, so its impossible expectation does not decide where the
+	/// next step starts: one mistake is one failure, not one per later step.
+	func testAFailedStepStartsTheNextFromEveryRoute() throws {
+		XCTAssertEqual(try failures(#"""
+		[ { "expect": [ { "route": "detail" } ] },
+		  { "perform": { "action": "start" }, "expect": [ { "route": "end" } ] },
+		  { "perform": { "action": "next" } },
+		  { "expect": [ { "route": "record" } ] } ]
+		"""#), ["steps[1]: expect route 'end' cannot hold: 'start' lands on record, alert, denied from detail"])
+		// An observation's impossible expectation, too.
+		XCTAssertEqual(try failures(#"""
+		[ { "expect": [ { "route": "list" } ] },
+		  { "expect": [ { "route": "end" } ] },
+		  { "perform": { "action": "next" } } ]
+		"""#), ["steps[1]: expect route 'end' cannot hold: the app can only be on list here"])
+	}
+
 	func testARelaunchStartsFromEveryRouteAgain() throws {
 		XCTAssertEqual(try failures(#"[ { "expect": [ { "route": "list" } ] }, { "relaunch": true }, { "perform": { "action": "next" } } ]"#), [])
 	}

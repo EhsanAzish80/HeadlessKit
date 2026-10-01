@@ -93,7 +93,7 @@ final class HeadlessSessionTests: XCTestCase {
 		XCTAssertEqual(
 			response.error?.message,
 			"'broken-transition' on 'home' landed on 'home'; declared: about; accepted after the app's own moves: none"
-				+ "; if the app may do this, add .route(\"home\") to the outcomes of 'broken-transition' on 'home'",
+				+ "; if the app may do this, add .stays to the outcomes of 'broken-transition' on 'home'",
 			"the declared route passes the map check and fails on arrival"
 		)
 		XCTAssertEqual(response.route, "home")

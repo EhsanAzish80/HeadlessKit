@@ -146,6 +146,34 @@ final class WireCompatibilityTests: XCTestCase {
 		XCTAssertEqual(String(decoding: try encodePretty(map), as: UTF8.self), String(decoding: file, as: UTF8.self))
 	}
 
+	/// A host reads an rc.2 map file for its route checks, but a session cannot check a landing
+	/// against action edges that no outcome set holds: an app that serves one refuses `perform` and
+	/// `goto` until its edges are declared as outcomes, before any handler runs.
+	func testASessionRefusesAMapWithRC2ActionEdges() async throws {
+		let map = try decode(NavigationMap.self, try fixture("map-declaration.json"))
+		XCTAssertEqual(map.problems, [], "still a valid map for a host")
+		XCTAssertEqual(HeadlessRouteLint(map: map).mapProblems, [])
+		let app = MoveApp(route: "home", map: map)
+		app.landing = "drawer"
+		app.screens["home"] = [
+			HeadlessAction("open-drawer", summary: "Open the drawer.", outcomes: [.route("drawer")], handler: app.handler("open-drawer"))
+		]
+		let expected = "the navigation map is invalid: route 'home' carries action edges from an rc.2 map file; declare them as outcomes; 1 more"
+		let performed = await app.send(.perform(action: "open-drawer", arguments: [:]))
+		XCTAssertEqual(performed.error?.code, .invalidDeclaration)
+		XCTAssertEqual(performed.error?.message, expected)
+		let went = await app.send(.goto("drawer"))
+		XCTAssertEqual(went.error?.code, .invalidDeclaration)
+		XCTAssertEqual(went.error?.message, expected)
+		XCTAssertEqual(app.ran, [], "refused before any handler")
+		XCTAssertEqual(app.route, "home")
+		let described = await app.send(.map)
+		XCTAssertEqual(described.result?.objectValue?["problems"], [
+			"route 'home' carries action edges from an rc.2 map file; declare them as outcomes",
+			"route 'drawer' carries action edges from an rc.2 map file; declare them as outcomes"
+		])
+	}
+
 	/// `exec --format declaration map` against an rc.2 app writes the map file rc.2 wrote.
 	func testAnRC2MapResultWritesTheRC2MapFile() throws {
 		let response = try decode(Response.self, try fixture("response-map-drawer.json"))
@@ -321,6 +349,36 @@ final class WireCompatibilityTests: XCTestCase {
 		let routes = try XCTUnwrap(old.result?.objectValue?["routes"])
 		let fromResult = try decode(RC2NavigationMap.self, try encode(JSONValue.object(["routes": routes])))
 		XCTAssertEqual(fromResult, fromFile)
+	}
+
+	/// A map file's catalog entries leave `navigatesTo` out: their outcomes say it, and a peer that
+	/// reads only `navigatesTo` ignores `actions`. A response's single-outcome action keeps it. The
+	/// strict decoder reads an entry with or without it, and ignores it when present.
+	func testAMapFilesCatalogEntriesOmitNavigatesToWhileAResponseKeepsIt() async throws {
+		let file = try decode(JSONValue.self, try encodePretty(Self.catalogMap))
+		let routes = try XCTUnwrap(file.objectValue?["routes"]?.arrayValue)
+		let entries = routes.flatMap { $0.objectValue?["actions"]?.arrayValue ?? [] }
+		XCTAssertEqual(entries.compactMap { $0.objectValue?["name"]?.stringValue }.first, "open")
+		for entry in entries {
+			XCTAssertNil(entry.objectValue?["navigatesTo"], "\(entry)")
+		}
+
+		let response = try decode(JSONValue.self, try encode(await catalogApp().send(.state)))
+		let open = response.objectValue?["actions"]?.arrayValue?.first { $0.objectValue?["name"] == "open" }
+		XCTAssertEqual(open?.objectValue?["navigatesTo"], "drawer", "a response's single outcome keeps its rc.2 projection")
+
+		// An entry that carries one (a map file written before this build) reads the same.
+		let withNavigatesTo = JSONValue.object(["routes": .array(routes.map { route in
+			guard var members = route.objectValue, let actions = members["actions"]?.arrayValue else { return route }
+			members["actions"] = .array(actions.map { entry in
+				guard var fields = entry.objectValue, fields["name"] == "open" else { return entry }
+				fields["navigatesTo"] = "nowhere"
+				return .object(fields)
+			})
+			return .object(members)
+		})])
+		XCTAssertEqual(try decode(NavigationMap.self, try encode(withNavigatesTo)), Self.catalogMap)
+		XCTAssertEqual(try decode(NavigationMap.self, try encode(file)), Self.catalogMap)
 	}
 
 	func testAnRC2PeerReadsUndeclaredEntriesOfANewMapResult() async throws {
