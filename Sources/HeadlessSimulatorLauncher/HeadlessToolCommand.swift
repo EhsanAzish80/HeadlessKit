@@ -17,8 +17,10 @@ import HeadlessKit
 enum HeadlessToolCommand: Equatable {
 	case help
 	case build
-	/// `launch` is the block the project's `up` options built, as a scenario's `launch` holds it.
-	case up(installation: String, appMoves: AppMoves, launch: [String: JSONValue])
+	/// `launchFile` is the file `--launch` names, relative to the working directory, unread: its
+	/// launch block is the base. `values` are the project's `up` options as given, by option name,
+	/// each already accepted on an empty block; `launchBlock(base:values:upOptions:)` applies them.
+	case up(installation: String, appMoves: AppMoves, launchFile: String?, values: [String: [String]])
 	/// `command` is already read and checked against `format`.
 	case exec(installation: String, format: HeadlessExecFormat, command: Command)
 	case down(installation: String)
@@ -38,16 +40,19 @@ enum HeadlessToolCommand: Equatable {
 			let scanned = try scan(rest, options: [], positionals: .none)
 			return scanned.isHelp ? .help : .build
 		case "up":
-			let scanned = try scan(rest, options: [.state, .appMoves] + upOptions.map(OptionSpec.init), positionals: .none)
+			// The project's own `--launch` replaces the tool's.
+			let builtIn: [OptionSpec] = projectOwnsLaunch(upOptions) ? [.state, .appMoves] : [.state, .appMoves, .launch]
+			let scanned = try scan(rest, options: builtIn + upOptions.map(OptionSpec.init), positionals: .none)
 			if scanned.isHelp { return .help }
-			var launch: [String: JSONValue] = [:]
-			// In the project's order, each option's values in the order given.
-			for option in upOptions {
-				for value in scanned.values[option.name] ?? [] {
-					try option.apply(&launch, value)
-				}
-			}
-			return .up(installation: scanned.state, appMoves: try scanned.appMoves(), launch: launch)
+			let values = scanned.values.filter { name, _ in upOptions.contains { $0.name == name } }
+			// A value an option refuses is a usage error now, before any file is read.
+			_ = try launchBlock(base: [:], values: values, upOptions: upOptions)
+			return .up(
+				installation: scanned.state,
+				appMoves: try scanned.appMoves(),
+				launchFile: projectOwnsLaunch(upOptions) ? nil : scanned.single(OptionSpec.launch.name),
+				values: values
+			)
 		case "exec":
 			let scanned = try scan(rest, options: [.state, .format], positionals: .rest)
 			if scanned.isHelp { return .help }
@@ -90,6 +95,56 @@ enum HeadlessToolCommand: Equatable {
 		}
 	}
 
+	/// Whether the project declares an `up` option named `launch`: it then replaces the tool's
+	/// `--launch <file>`, which is neither read nor listed.
+	static func projectOwnsLaunch(_ upOptions: [HeadlessUpOption]) -> Bool {
+		upOptions.contains { $0.name == launchOptionName }
+	}
+
+	static let launchOptionName = "launch"
+
+	/// What `up` and `help` say when the project's own `--launch` hides the tool's.
+	static let projectOwnsLaunchNote = "note: this project's own --launch replaces the tool's --launch <file>"
+
+	/// `base` with the project's `up` options applied on top: in the project's order, each option's
+	/// values in the order given.
+	static func launchBlock(base: [String: JSONValue], values: [String: [String]], upOptions: [HeadlessUpOption]) throws -> [String: JSONValue] {
+		var launch = base
+		for option in upOptions {
+			for value in values[option.name] ?? [] {
+				try option.apply(&launch, value)
+			}
+		}
+		return launch
+	}
+
+	/// The launch block `--launch <file>` names. A JSON object with an `installations` member is a
+	/// scenario: the block is its installation `installation`'s `launch` (`{}` when it has none).
+	/// Any other JSON object is the block itself. Paths inside it (`stage` sources) are not touched:
+	/// the project resolves them as it does a scenario's, against the `headless.json` directory.
+	static func launchBlock(inFile path: String, installation: String) throws -> [String: JSONValue] {
+		let document: JSONValue
+		do {
+			document = try HeadlessCoding.makeDecoder().decode(JSONValue.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+		} catch {
+			throw HeadlessUsageError("--launch: cannot read \(path) as JSON: \(error.localizedDescription)")
+		}
+		guard let members = document.objectValue else {
+			throw HeadlessUsageError("--launch: \(path) must hold a JSON object: a scenario, or a launch block")
+		}
+		guard let installations = members["installations"] else { return members }
+		guard let named = installations.objectValue else {
+			throw HeadlessUsageError("--launch: \(path): \"installations\" must be an object")
+		}
+		guard let chosen = named[installation] else {
+			throw HeadlessUsageError("--launch: the scenario \(path) has no installation '\(installation)'; it has \(named.keys.sorted().joined(separator: ", ")) (choose one with --state)")
+		}
+		guard let block = (chosen.objectValue?["launch"] ?? .object([:])).objectValue, chosen.objectValue != nil else {
+			throw HeadlessUsageError("--launch: \(path): installation '\(installation)' must be an object whose \"launch\" is an object")
+		}
+		return block
+	}
+
 	/// The text `help` prints.
 	static func usage(invocation: String, upOptions: [HeadlessUpOption]) -> String {
 		var lines = [
@@ -111,7 +166,7 @@ enum HeadlessToolCommand: Equatable {
 			"  up, test:",
 			"    --app-moves <mode>    oneHop (default) or off: off accepts only declared transitions, to audit the navigation map.",
 			"  exec:",
-			"    --format <format>     json (the response), dot (the map result as a Graphviz graph; map only) or",
+			"    --format <format>     json (the response on one line), dot (the map result as a Graphviz graph; map only) or",
 			"                          declaration (the map as a map file, live fields dropped; map only):",
 			"                          exec --format declaration map > HeadlessMap.json",
 			"  test:",
@@ -124,8 +179,19 @@ enum HeadlessToolCommand: Equatable {
 			"                          executed, and which were rejected, skipped or never reached. Needs a map with a catalog.",
 			"    <file> …              Scenario files."
 		]
-		if upOptions.isEmpty == false {
+		if projectOwnsLaunch(upOptions) {
 			lines.append("  up:")
+			lines.append("    \(projectOwnsLaunchNote)")
+		} else {
+			lines += [
+				"  up:",
+				"    --launch <file>       Start from a launch block in <file> (relative to the working directory): a scenario,",
+				"                          whose installation --state names gives its \"launch\", or a JSON file that is the",
+				"                          block itself (arguments, environment, and whatever else the project reads, such as",
+				"                          stage). The options below then apply on top."
+			]
+		}
+		if upOptions.isEmpty == false {
 			for option in upOptions {
 				let name = "--\(option.name) <value>"
 				let padded = name.count < 22 ? name.padding(toLength: 22, withPad: " ", startingAt: 0) : name + " "
@@ -139,6 +205,8 @@ enum HeadlessToolCommand: Equatable {
 
 	/// The names `up` and help already use. A project option with one of them would take the same
 	/// value as the built-in, or never be reached.
+	/// `launch` is not among them: a project that had its own before the tool did keeps it, and the
+	/// tool's is hidden (`projectOwnsLaunch`).
 	static let reservedOptionNames: Set<String> = ["state", "app-moves", "help", "h"]
 
 	/// Refuses project options a command line could not tell apart: reserved, repeated, or not a
@@ -166,6 +234,7 @@ enum HeadlessToolCommand: Equatable {
 
 		static let state = OptionSpec(name: "state", takesValue: true, isRepeatable: false)
 		static let appMoves = OptionSpec(name: "app-moves", takesValue: true, isRepeatable: false)
+		static let launch = OptionSpec(name: launchOptionName, takesValue: true, isRepeatable: false)
 		static let format = OptionSpec(name: "format", takesValue: true, isRepeatable: false)
 		static let noBuild = OptionSpec(name: "no-build", takesValue: false, isRepeatable: false)
 		static let lint = OptionSpec(name: "lint", takesValue: false, isRepeatable: false)

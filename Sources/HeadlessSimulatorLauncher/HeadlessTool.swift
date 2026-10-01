@@ -85,7 +85,14 @@ public enum HeadlessTool {
 				break
 			case .build:
 				try await build()
-			case .up(let installation, let appMoves, let launch):
+			case .up(let installation, let appMoves, let launchFile, let values):
+				// On standard error: `up` prints one JSON object, and a script reads it.
+				if HeadlessToolCommand.projectOwnsLaunch(project.upOptions), values[HeadlessToolCommand.launchOptionName] != nil {
+					environment.writeError(HeadlessToolCommand.projectOwnsLaunchNote)
+				}
+				// The file's block first, then the project's options on top of it.
+				let base = try launchFile.map { try HeadlessToolCommand.launchBlock(inFile: $0, installation: installation) } ?? [:]
+				let launch = try HeadlessToolCommand.launchBlock(base: base, values: values, upOptions: project.upOptions)
 				let simulator = try simulator(installation)
 				let client = try await simulator.launch(options: .object(launch), fresh: false, install: true, appMoves: appMoves)
 				let hello = try await client.connect()
@@ -118,6 +125,29 @@ public enum HeadlessTool {
 			try await project.build(destination: { try simulator("a").buildDestination() })
 		}
 
+		/// `test`'s build. A `headless.json` build is quiet when it succeeds: one line says it runs,
+		/// and its output — kept in a temporary file — is printed, whole, only when it fails. Any
+		/// other project's `build` is its own code, and prints as it always did.
+		private func buildForTest() async throws {
+			guard let file = project as? HeadlessProjectFile else { return try await build() }
+			write("Building…")
+			let log = FileManager.default.temporaryDirectory.appendingPathComponent("headless-build-\(UUID().uuidString).log")
+			guard FileManager.default.createFile(atPath: log.path, contents: nil), let output = try? FileHandle(forWritingTo: log) else {
+				return try await build() // Nowhere to keep the output: let it through.
+			}
+			defer {
+				try? output.close()
+				try? FileManager.default.removeItem(at: log) // Best-effort cleanup of a temp file.
+			}
+			do {
+				try await file.build(destination: { try simulator("a").buildDestination() }, output: output)
+			} catch {
+				let text = ((try? String(decoding: Data(contentsOf: log), as: UTF8.self)) ?? "").trimmingCharacters(in: .newlines)
+				if text.isEmpty == false { write(text) }
+				throw error
+			}
+		}
+
 		/// `parsed` was read and checked against `format` with the command line, before anything
 		/// touches a simulator.
 		private func exec(installation: String, format: HeadlessExecFormat, parsed: Command) async throws {
@@ -131,7 +161,7 @@ public enum HeadlessTool {
 			case (.declaration, let result?):
 				write(try HeadlessExecFormat.declaration(of: result))
 			default:
-				write(response.document.jsonString)
+				write(HeadlessExecFormat.orderedJSON(response.document))
 			}
 			if response.ok == false { throw Reported() }
 		}
@@ -211,7 +241,7 @@ public enum HeadlessTool {
 			}
 			if noBuild == false {
 				do {
-					try await build()
+					try await buildForTest()
 				} catch {
 					// The report must not keep describing an earlier run: every scenario that would
 					// have run is recorded as not run, beside those the check rejected.

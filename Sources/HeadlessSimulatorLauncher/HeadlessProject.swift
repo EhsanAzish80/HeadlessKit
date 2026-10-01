@@ -39,18 +39,22 @@ public protocol HeadlessProject: Sendable {
 	/// Before every install. Default: nothing.
 	func willInstall() throws
 	/// A launch block (a scenario's `launch`, or what `up` options built) → the app's arguments and
-	/// staging. Default: accepts only `{}` or `{"arguments": [String]}`; any other key throws
-	/// (strict, like scenarios).
+	/// staging. Default: accepts only `{"arguments": [String], "environment": {name: String}}`, both
+	/// optional; any other key throws (strict, like scenarios).
 	func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation
 	/// Checks the app's handshake. Throw to refuse: the tool then closes the connection, terminates
 	/// the app, and rethrows. Default: nothing.
 	func accept(_ hello: ServerHello, appMoves: AppMoves) throws
 }
 
-/// What one launch passes to the app, and what it puts in the app's container first.
+/// What one launch passes to the app — arguments and environment — and what it puts in the app's
+/// container first.
 public struct HeadlessLaunchPreparation: Sendable {
 	/// The app's launch arguments, after the ones that request headless mode.
 	public var arguments: [String]
+	/// The app's environment variables, added to the ones it would have anyway, on every launch,
+	/// relaunches included. A name is non-empty and has no "=". Default: none.
+	public var environment: [String: String] = [:]
 	/// Runs before every launch, relaunches included, with the app's data container (the directory
 	/// `simctl get_app_container … data` reports; it exists once the app is installed). Nil: nothing
 	/// to stage, and the container is not looked up.
@@ -58,6 +62,16 @@ public struct HeadlessLaunchPreparation: Sendable {
 
 	public init(arguments: [String] = [], stage: (@Sendable (_ dataContainer: URL) throws -> Void)? = nil) {
 		self.arguments = arguments
+		self.stage = stage
+	}
+
+	public init(
+		arguments: [String] = [],
+		environment: [String: String],
+		stage: (@Sendable (_ dataContainer: URL) throws -> Void)? = nil
+	) {
+		self.arguments = arguments
+		self.environment = environment
 		self.stage = stage
 	}
 }
@@ -149,26 +163,48 @@ enum HeadlessProjectDefaults {
 		return identifier
 	}
 
-	/// `{}` or `{"arguments": [String]}`; anything else is refused, as the scenario format refuses
-	/// an unknown key.
+	/// `{"arguments": [String], "environment": {name: String}}`, both optional; anything else is
+	/// refused, as the scenario format refuses an unknown key.
 	static func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation {
 		guard let members = options.objectValue else {
 			throw Invalid(description: "launch options must be an object")
 		}
-		let unknown = Set(members.keys).subtracting(["arguments"])
+		let unknown = Set(members.keys).subtracting(["arguments", "environment"])
 		guard unknown.isEmpty else {
-			throw Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\" is accepted")
+			throw Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\" and \"environment\" are accepted")
 		}
-		guard let arguments = members["arguments"] else { return HeadlessLaunchPreparation() }
-		guard let entries = arguments.arrayValue else {
-			throw Invalid(description: "arguments must be an array of strings")
-		}
-		return HeadlessLaunchPreparation(arguments: try entries.map { entry in
-			guard let text = entry.stringValue else {
-				throw Invalid(description: "arguments must be strings, got \(entry.jsonString)")
+		var preparation = HeadlessLaunchPreparation()
+		if let arguments = members["arguments"] {
+			guard let entries = arguments.arrayValue else {
+				throw Invalid(description: "arguments must be an array of strings")
 			}
-			return text
-		})
+			preparation.arguments = try entries.map { entry in
+				guard let text = entry.stringValue else {
+					throw Invalid(description: "arguments must be strings, got \(entry.jsonString)")
+				}
+				return text
+			}
+		}
+		if let environment = members["environment"] {
+			guard let variables = environment.objectValue else {
+				throw Invalid(description: "environment must be an object mapping a variable's name to its string value, got \(environment.jsonString)")
+			}
+			preparation.environment = try variables.mapValues { value in
+				guard let text = value.stringValue else {
+					throw Invalid(description: "environment values must be strings, got \(value.jsonString)")
+				}
+				return text
+			}
+			try checkEnvironmentNames(preparation.environment)
+		}
+		return preparation
+	}
+
+	/// Refuses a variable name the app could not receive: empty, or with "=", which ends a name.
+	static func checkEnvironmentNames(_ environment: [String: String]) throws {
+		for name in environment.keys.sorted() where name.isEmpty || name.contains("=") {
+			throw Invalid(description: "environment: the name \(JSONValue.string(name).jsonString) must be non-empty and must not contain \"=\"")
+		}
 	}
 }
 

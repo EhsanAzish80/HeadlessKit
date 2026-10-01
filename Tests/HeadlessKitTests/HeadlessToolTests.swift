@@ -19,18 +19,26 @@ final class FakeProcesses: ProcessRunning, @unchecked Sendable {
 	// @unchecked: every access to `recorded` holds `lock`.
 	private let lock = NSLock()
 	private var recorded: [[String]] = []
+	private var recordedEnvironments: [[String: String]] = []
 	private let respond: @Sendable (_ arguments: [String]) throws -> Data
 
 	init(_ respond: @escaping @Sendable (_ arguments: [String]) throws -> Data = { _ in Data() }) {
 		self.respond = respond
 	}
 
-	func run(executable: String, arguments: [String]) throws -> Data {
-		lock.withLock { recorded.append([executable] + arguments) }
+	func run(executable: String, arguments: [String], environment: [String: String]) throws -> Data {
+		lock.withLock {
+			recorded.append([executable] + arguments)
+			recordedEnvironments.append(environment)
+		}
 		return try respond(arguments)
 	}
 
 	var calls: [[String]] { lock.withLock { recorded } }
+
+	/// The environment each call added to the tool's own, call by call.
+	var environments: [[String: String]] { lock.withLock { recordedEnvironments } }
+
 
 	/// The `simctl` calls, without `xcrun simctl`.
 	var simctl: [[String]] {
@@ -120,9 +128,9 @@ final class HeadlessToolCommandTests: XCTestCase {
 	}
 
 	func testBothOptionFormsAndTheDefaults() throws {
-		XCTAssertEqual(try parse(["up"]), .up(installation: "a", appMoves: .oneHop, launch: [:]))
-		XCTAssertEqual(try parse(["up", "--state", "b", "--app-moves", "off"]), .up(installation: "b", appMoves: .off, launch: [:]))
-		XCTAssertEqual(try parse(["up", "--state=b", "--app-moves=off"]), .up(installation: "b", appMoves: .off, launch: [:]))
+		XCTAssertEqual(try parse(["up"]), .up(installation: "a", appMoves: .oneHop, launchFile: nil, values: [:]))
+		XCTAssertEqual(try parse(["up", "--state", "b", "--app-moves", "off"]), .up(installation: "b", appMoves: .off, launchFile: nil, values: [:]))
+		XCTAssertEqual(try parse(["up", "--state=b", "--app-moves=off"]), .up(installation: "b", appMoves: .off, launchFile: nil, values: [:]))
 		XCTAssertEqual(try parse(["down", "--state=c"]), .down(installation: "c"))
 		XCTAssertEqual(try parse(["reset"]), .reset(installation: "a"))
 		XCTAssertEqual(try parse(["build"]), .build)
@@ -144,13 +152,97 @@ final class HeadlessToolCommandTests: XCTestCase {
 
 	func testRepeatableUpOptionsAccumulateAndOthersRefuseASecondValue() throws {
 		let options = [Self.flag, Self.mode]
+		let values = ["flag": ["x=true", "y=false"], "mode": ["m"]]
 		XCTAssertEqual(
 			try parse(["up", "--flag", "x=true", "--mode=m", "--flag=y=false"], upOptions: options),
-			.up(installation: "a", appMoves: .oneHop, launch: ["flags": ["x=true", "y=false"], "mode": "m"])
+			.up(installation: "a", appMoves: .oneHop, launchFile: nil, values: values)
+		)
+		XCTAssertEqual(
+			try HeadlessToolCommand.launchBlock(base: [:], values: values, upOptions: options),
+			["flags": ["x=true", "y=false"], "mode": "m"]
 		)
 		assertUsageError(["up", "--mode", "m", "--mode", "n"], upOptions: options, containing: "--mode given more than once")
 		assertUsageError(["up", "--mode", "bad"], upOptions: options, containing: "--mode refuses bad")
 		assertUsageError(["up", "--flag", "x"], containing: "unknown option '--flag'")
+	}
+
+	/// `parse` reads no file: it carries the name, and the project's options as given.
+	func testUpLaunchCarriesTheFileUnreadBesideTheProjectsOptions() throws {
+		XCTAssertEqual(
+			try parse(["up", "--launch", "/nonexistent/launch.json", "--state=b", "--mode", "m"], upOptions: [Self.mode]),
+			.up(installation: "b", appMoves: .oneHop, launchFile: "/nonexistent/launch.json", values: ["mode": ["m"]])
+		)
+		assertUsageError(["up", "--launch", "a.json", "--launch", "b.json"], containing: "--launch given more than once")
+		assertUsageError(["up", "--launch"], containing: "--launch expects a value")
+		assertUsageError(["test", "--launch", "a.json"], containing: "unknown option '--launch'")
+	}
+
+	/// Not a reserved name: a project that has its own `--launch` keeps it, and the tool's is hidden.
+	func testAProjectOptionNamedLaunchReplacesTheToolsOwn() throws {
+		let own = HeadlessUpOption("launch", help: "The project's own.", repeatable: true) { launch, value in
+			launch["own"] = .array((launch["own"]?.arrayValue ?? []) + [.string(value)])
+		}
+		XCTAssertEqual(
+			try parse(["up", "--launch", "x", "--launch=y"], upOptions: [own]),
+			.up(installation: "a", appMoves: .oneHop, launchFile: nil, values: ["launch": ["x", "y"]]),
+			"the project's option took the values, twice: the tool's own takes one"
+		)
+		let usage = HeadlessToolCommand.usage(invocation: "tool", upOptions: [own])
+		XCTAssertTrue(usage.contains("    note: this project's own --launch replaces the tool's --launch <file>"), usage)
+		XCTAssertFalse(usage.contains("--launch <file>       Start from"), usage)
+		XCTAssertTrue(usage.contains("--launch <value>      The project's own. (repeatable)"), usage)
+		let plain = HeadlessToolCommand.usage(invocation: "tool", upOptions: [Self.mode])
+		XCTAssertTrue(plain.contains("--launch <file>       Start from a launch block in <file>"), plain)
+		XCTAssertFalse(plain.contains("note:"), plain)
+		XCTAssertTrue(HeadlessToolCommand.usage(invocation: "tool", upOptions: []).contains("--launch <file>"), "listed without any project option")
+	}
+
+	func testALaunchFileIsAScenarioOrABareBlock() throws {
+		let directory = try temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) } // Best-effort cleanup of a temp directory.
+		func file(_ json: String) throws -> String {
+			let file = directory.appendingPathComponent("\(UUID().uuidString).json")
+			try Data(json.utf8).write(to: file)
+			return file.path
+		}
+		func assertRefused(_ path: String, _ installation: String = "a", containing text: String, line: UInt = #line) {
+			XCTAssertThrowsError(try HeadlessToolCommand.launchBlock(inFile: path, installation: installation), line: line) { error in
+				XCTAssertEqual(HeadlessTool.exitCode(for: error), 64, line: line)
+				XCTAssertTrue("\(error)".contains(text), "\(error)", line: line)
+			}
+		}
+		let scenario = try file(#"""
+			{ "schemaVersion": 1, "name": "two", "steps": [],
+			  "installations": { "a": { "launch": { "arguments": ["-a"] } }, "b": { "launch": { "arguments": ["-b"], "stage": { "x": "y" } } }, "c": {} } }
+			"""#)
+		XCTAssertEqual(try HeadlessToolCommand.launchBlock(inFile: scenario, installation: "a"), ["arguments": ["-a"]])
+		XCTAssertEqual(try HeadlessToolCommand.launchBlock(inFile: scenario, installation: "b"), ["arguments": ["-b"], "stage": ["x": "y"]])
+		XCTAssertEqual(try HeadlessToolCommand.launchBlock(inFile: scenario, installation: "c"), [:], "an installation without a launch block")
+		assertRefused(scenario, "d", containing: "has no installation 'd'; it has a, b, c")
+		// Any other object is the block itself, whatever its keys: the project judges them.
+		let bare = try file(#"{ "arguments": ["-x"], "environment": { "K": "v" }, "anything": 1 }"#)
+		XCTAssertEqual(try HeadlessToolCommand.launchBlock(inFile: bare, installation: "b"), ["arguments": ["-x"], "environment": ["K": "v"], "anything": 1])
+		assertRefused(try file("[1]"), containing: "must hold a JSON object")
+		assertRefused(try file("{ nope"), containing: "cannot read")
+		assertRefused(directory.appendingPathComponent("missing.json").path, containing: "cannot read")
+		assertRefused(try file(#"{ "installations": [] }"#), containing: #""installations" must be an object"#)
+		assertRefused(try file(#"{ "installations": { "a": { "launch": [] } } }"#), containing: #"whose "launch" is an object"#)
+	}
+
+	func testExecJSONOrdersTheTopLevelForAReader() throws {
+		let document: JSONValue = [
+			"id": "7", "actions": [["name": "b/c", "a": 1]], "context": ["z": 1, "a": 2], "state": ["b": 1, "a": 2], "route": "home",
+			"ok": false, "error": ["code": "x"], "result": 3, "execution": ["action": "go"], "zeta": 1, "al\"pha": 2
+		]
+		let line = HeadlessExecFormat.orderedJSON(document)
+		XCTAssertEqual(
+			line,
+			#"{"ok":false,"error":{"code":"x"},"route":"home","state":{"a":2,"b":1},"result":3,"execution":{"action":"go"},"context":{"a":2,"z":1},"al\"pha":2,"zeta":1,"id":"7","actions":[{"a":1,"name":"b/c"}]}"#
+		)
+		XCTAssertEqual(try HeadlessCoding.makeDecoder().decode(JSONValue.self, from: Data(line.utf8)), document, "the same object")
+		// Absent members are left out, not printed as null.
+		XCTAssertEqual(HeadlessExecFormat.orderedJSON(["actions": [], "id": "1", "ok": true, "route": "r"]), #"{"ok":true,"route":"r","id":"1","actions":[]}"#)
+		XCTAssertEqual(HeadlessExecFormat.orderedJSON([1, 2]), "[1,2]")
 	}
 
 	func testTestTakesFlagsOptionsAndFilesInAnyOrderAndEverythingAfterDoubleDashAsFiles() throws {
@@ -439,11 +531,142 @@ final class HeadlessProjectFileTests: XCTestCase {
 		XCTAssertThrowsError(try project.prepareLaunch(["flags": [:]]))
 		XCTAssertThrowsError(try project.prepareLaunch(["-a"]))
 	}
+
+	func testDefaultPrepareLaunchAcceptsAnEnvironmentOfStrings() throws {
+		let project = ToolTestDefaultProject(app: directory)
+		let preparation = try project.prepareLaunch(["arguments": ["-a"], "environment": ["API_URL": "http://localhost:1", "EMPTY": ""]])
+		XCTAssertEqual(preparation.environment, ["API_URL": "http://localhost:1", "EMPTY": ""])
+		XCTAssertEqual(preparation.arguments, ["-a"])
+		XCTAssertEqual(try project.prepareLaunch([:]).environment, [:])
+		XCTAssertEqual(HeadlessLaunchPreparation(arguments: ["-a"]).environment, [:])
+		XCTAssertEqual(HeadlessLaunchPreparation(environment: ["A": "1"]).environment, ["A": "1"])
+		func assertRefused(_ options: JSONValue, containing text: String, line: UInt = #line) {
+			XCTAssertThrowsError(try project.prepareLaunch(options), line: line) { error in
+				XCTAssertTrue("\(error)".contains(text), "\(error)", line: line)
+			}
+		}
+		assertRefused(["environment": ["A": 1]], containing: "environment values must be strings, got 1")
+		assertRefused(["environment": ["A": ["x"]]], containing: "environment values must be strings")
+		assertRefused(["environment": ["A=B"]], containing: "environment must be an object")
+		assertRefused(["environment": ["": "x"]], containing: #"the name "" must be non-empty"#)
+		assertRefused(["environment": ["A=B": "x"]], containing: #"the name "A=B" must be non-empty and must not contain "=""#)
+		assertRefused(["flags": [:]], containing: #"only "arguments" and "environment" are accepted"#)
+	}
 }
 
 /// A project that relies on every default.
 private struct ToolTestDefaultProject: HeadlessProject {
 	let app: URL
+	/// Set where the bundle has no Info.plist to read it from.
+	var bundle: String?
+
+	var bundleIdentifier: String {
+		get throws { try bundle ?? HeadlessProjectDefaults.bundleIdentifier(of: app) }
+	}
+}
+
+// MARK: - Quiet builds
+
+/// `test` keeps a `headless.json` build quiet unless it fails; `build` passes it through.
+@MainActor
+final class HeadlessQuietBuildTests: XCTestCase {
+
+	private var directory: URL!
+
+	override func setUp() async throws {
+		directory = try temporaryDirectory()
+	}
+
+	override func tearDown() async throws {
+		try? FileManager.default.removeItem(at: directory) // Best-effort cleanup of a temp directory.
+	}
+
+	private func write(_ json: String) throws {
+		try Data(json.utf8).write(to: directory.appendingPathComponent(HeadlessProjectFile.fileName))
+	}
+
+	/// Runs `body` with this process's standard output — which a child inherits — sent to a file,
+	/// and returns what was written there.
+	private func capturingStandardOutput(_ body: () async throws -> Void) async throws -> String {
+		let file = directory.appendingPathComponent("stdout-\(UUID().uuidString).txt")
+		XCTAssertTrue(FileManager.default.createFile(atPath: file.path, contents: nil))
+		let handle = try FileHandle(forWritingTo: file)
+		fflush(stdout)
+		let saved = dup(STDOUT_FILENO)
+		dup2(handle.fileDescriptor, STDOUT_FILENO)
+		defer {
+			fflush(stdout)
+			dup2(saved, STDOUT_FILENO)
+			close(saved)
+			try? handle.close()
+		}
+		try await body()
+		fflush(stdout)
+		return String(decoding: try Data(contentsOf: file), as: UTF8.self)
+	}
+
+	private func writeScenario() throws -> String {
+		let file = directory.appendingPathComponent("good.json")
+		try Data(#"{ "schemaVersion": 1, "name": "good", "installations": { "a": {} }, "steps": [ { "perform": { "action": "increment" } } ] }"#.utf8).write(to: file)
+		return file.path
+	}
+
+	private func toolEnvironment(_ output: OutputLines) -> HeadlessToolEnvironment {
+		var environment = HeadlessToolEnvironment(processes: FakeProcesses { _ in deviceList([]) }, isProcessRunning: { _ in true }, write: output.write)
+		environment.scenarioLauncher = FakeLauncher()
+		return environment
+	}
+
+	func testTestKeepsASuccessfulBuildQuietAndBuildStaysVerbose() async throws {
+		try write(#"{ "app": "App.app", "build": ["sh", "-c", "echo build-says-out; echo build-says-err >&2"] }"#)
+		let scenario = try writeScenario()
+		let project = try HeadlessProjectFile.load(from: directory)
+		let output = OutputLines()
+		let environment = toolEnvironment(output)
+		let passedThrough = try await capturingStandardOutput {
+			try await HeadlessTool.run(["test", scenario], project: project, environment: environment)
+		}
+		XCTAssertFalse(passedThrough.contains("build-says"), "the build's output went to a file: \(passedThrough)")
+		XCTAssertTrue(output.lines.contains("Building…"), "\(output.lines)")
+		XCTAssertFalse(output.lines.contains { $0.contains("build-says") }, "a build that succeeds prints nothing: \(output.lines)")
+		XCTAssertEqual(output.lines.last, "All 1 scenario(s) passed.")
+
+		let verbose = OutputLines()
+		let verboseEnvironment = toolEnvironment(verbose)
+		let shown = try await capturingStandardOutput {
+			try await HeadlessTool.run(["build"], project: project, environment: verboseEnvironment)
+		}
+		XCTAssertTrue(shown.contains("build-says-out"), "`build` passes its output through: \(shown)")
+		XCTAssertEqual(verbose.lines, [], "and announces nothing")
+	}
+
+	func testTestPrintsTheWholeBuildOutputWhenTheBuildFails() async throws {
+		try write(#"{ "app": "App.app", "build": ["sh", "-c", "echo build-says-out; echo build-says-err >&2; exit 3"] }"#)
+		let scenario = try writeScenario()
+		let project = try HeadlessProjectFile.load(from: directory)
+		let output = OutputLines()
+		let environment = toolEnvironment(output)
+		let passedThrough = try await capturingStandardOutput {
+			do {
+				try await HeadlessTool.run(["test", scenario], project: project, environment: environment)
+				XCTFail("a failing build ran the scenarios")
+			} catch {
+				XCTAssertEqual(HeadlessTool.message(for: error), "build failed with exit code 3")
+			}
+		}
+		XCTAssertFalse(passedThrough.contains("build-says"), passedThrough)
+		XCTAssertEqual(Array(output.lines.suffix(2)), ["Building…", "build-says-out\nbuild-says-err"], "the output, whole, then the failure is thrown")
+	}
+
+	/// A project with its own `build` is its own code: nothing is announced or captured for it.
+	func testTestLeavesACustomProjectsBuildAsItIs() async throws {
+		let scenario = try writeScenario()
+		let output = OutputLines()
+		let environment = toolEnvironment(output)
+		try await HeadlessTool.run(["test", scenario], project: ToolTestProject(app: directory), environment: environment)
+		XCTAssertFalse(output.lines.contains("Building…"), "\(output.lines)")
+		XCTAssertEqual(output.lines.last, "All 1 scenario(s) passed.")
+	}
 }
 
 // MARK: - Devices and launching
@@ -550,7 +773,7 @@ final class HeadlessSimulatorTests: XCTestCase {
 		let endpointFile = container.appendingPathComponent(HeadlessEndpoint.containerPath)
 		let processes = FakeProcesses { arguments in
 			switch arguments.dropFirst().first {
-			case "list": return deviceList([("headless-a", Self.udid), ("other-a", "OTHER")])
+			case "list": return deviceList([("headless-a", Self.udid), ("headless-b", "UDID-B"), ("other-a", "OTHER")])
 			case "get_app_container": return Data((container.path + "\n").utf8)
 			case "launch":
 				try FileManager.default.createDirectory(at: endpointFile.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -594,6 +817,307 @@ final class HeadlessSimulatorTests: XCTestCase {
 		XCTAssertTrue(processes.simctl.contains(["install", Self.udid, app.path]))
 		XCTAssertFalse(processes.simctl.contains { $0.first == "erase" }, "up keeps the installation's data")
 		XCTAssertFalse(processes.calls.contains { $0.contains("OTHER") }, "another device is never touched")
+	}
+
+	// MARK: Environment
+
+	private struct EnvironmentProject: HeadlessProject {
+		var app: URL
+		var bundleIdentifier: String { ToolTestProject.bundle }
+		var variables: [String: String]
+
+		func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation {
+			HeadlessLaunchPreparation(environment: variables)
+		}
+	}
+
+	/// Each variable is handed to `simctl launch` alone, as `SIMCTL_CHILD_<name>`: no other call
+	/// carries it, and a relaunch sends it again.
+	func testTheLaunchBlocksEnvironmentReachesOnlyTheLaunchCall() async throws {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		let launcher = SimulatorLauncher(project: ToolTestDefaultProject(app: app, bundle: ToolTestProject.bundle), environment: environment(processes), appMoves: .oneHop)
+		let options: JSONValue = ["environment": ["API_URL": "http://localhost:1", "MODE": ""]]
+		for relaunch in [false, true] {
+			let before = processes.calls.count
+			let client = try await launcher.launch(installation: "a", options: options, relaunch: relaunch)
+			await (client as? HeadlessClient)?.close()
+			let calls = Array(zip(processes.calls, processes.environments).dropFirst(before))
+			XCTAssertGreaterThan(calls.count, 2, "relaunch \(relaunch): \(calls)")
+			for (call, environment) in calls {
+				if call.dropFirst(2).first == "launch" {
+					XCTAssertEqual(environment, ["SIMCTL_CHILD_API_URL": "http://localhost:1", "SIMCTL_CHILD_MODE": ""], "relaunch \(relaunch)")
+				} else {
+					XCTAssertEqual(environment, [:], "relaunch \(relaunch): \(call)")
+				}
+			}
+			XCTAssertEqual(calls.filter { $0.0.dropFirst(2).first == "launch" }.count, 1)
+		}
+		XCTAssertNil(ProcessInfo.processInfo.environment["SIMCTL_CHILD_API_URL"], "the tool's own environment is never changed")
+	}
+
+	/// The real runner adds the variables to the child alone.
+	func testSystemProcessesAddTheEnvironmentToTheChildOnly() throws {
+		let processes = SystemProcesses()
+		let seen = try processes.run(executable: "/bin/sh", arguments: ["-c", "printf '%s|%s' \"$HEADLESS_TEST_ONLY\" \"${PATH:+path}\""], environment: ["HEADLESS_TEST_ONLY": "a b=c"])
+		XCTAssertEqual(String(decoding: seen, as: UTF8.self), "a b=c|path", "added to the inherited environment, not replacing it")
+		XCTAssertNil(getenv("HEADLESS_TEST_ONLY"))
+		let without = try processes.run(executable: "/bin/sh", arguments: ["-c", "printf '%s' \"$HEADLESS_TEST_ONLY\""])
+		XCTAssertEqual(String(decoding: without, as: UTF8.self), "")
+	}
+
+	/// A project's own `prepareLaunch` is checked too, before any device is touched.
+	func testAMalformedEnvironmentNameIsRefusedBeforeTouchingADevice() async throws {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		for name in ["", "A=B"] {
+			do {
+				try await HeadlessTool.run(["up"], project: EnvironmentProject(app: app, variables: [name: "x"]), environment: environment(processes))
+				XCTFail("launched with the variable '\(name)'")
+			} catch {
+				XCTAssertTrue("\(error)".contains("must be non-empty and must not contain"), "\(error)")
+			}
+		}
+		XCTAssertEqual(processes.simctl, [], "refused before any simctl call")
+	}
+
+	// MARK: up --launch
+
+	private static let arg = HeadlessUpOption("arg", help: "An argument.", repeatable: true) { launch, value in
+		launch["arguments"] = .array((launch["arguments"]?.arrayValue ?? []) + [.string(value)])
+	}
+
+	private func launchArguments(_ processes: FakeProcesses) throws -> [String] {
+		let launch = try XCTUnwrap(processes.simctl.last { $0.first == "launch" })
+		return Array(launch.dropFirst(4 + HeadlessLaunch(isRequested: true).arguments.count))
+	}
+
+	private func writeLaunchFile(_ json: String) throws -> String {
+		let file = directory.appendingPathComponent("launch-\(UUID().uuidString).json")
+		try Data(json.utf8).write(to: file)
+		return file.path
+	}
+
+	private static let twoInstallations = #"""
+		{ "schemaVersion": 1, "name": "two", "steps": [],
+		  "installations": { "a": { "launch": { "arguments": ["-from", "a"], "environment": { "WHO": "a" } } },
+		                     "b": { "launch": { "arguments": ["-from", "b"], "environment": { "WHO": "b" } } } } }
+		"""#
+
+	func testUpLaunchTakesTheBlockOfTheScenarioInstallationStateNames() async throws {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		let scenario = try writeLaunchFile(Self.twoInstallations)
+		var project = ToolTestProject(app: app)
+		project.upOptions = [Self.arg]
+		for (words, device, expected) in [([String](), Self.udid, "a"), (["--state", "b"], "UDID-B", "b")] {
+			try await HeadlessTool.run(["up", "--launch", scenario] + words, project: project, environment: environment(processes))
+			let launch = try XCTUnwrap(processes.simctl.last { $0.first == "launch" })
+			XCTAssertEqual(launch[2], device)
+			XCTAssertEqual(try launchArguments(processes), ["-from", expected])
+			XCTAssertEqual(processes.environments[try XCTUnwrap(processes.calls.lastIndex { $0.dropFirst(2).first == "launch" })], ["SIMCTL_CHILD_WHO": expected])
+		}
+	}
+
+	func testUpLaunchAppliesTheProjectsOptionsOnTopOfTheFilesBlock() async throws {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		var project = ToolTestProject(app: app)
+		project.upOptions = [Self.arg]
+		let bare = try writeLaunchFile(#"{ "arguments": ["-from", "file"] }"#)
+		try await HeadlessTool.run(["up", "--arg", "-extra", "--launch", bare, "--arg=1"], project: project, environment: environment(processes))
+		XCTAssertEqual(try launchArguments(processes), ["-from", "file", "-extra", "1"], "the file's block, then the options in the order given")
+		// Without the file, the options alone, as before.
+		try await HeadlessTool.run(["up", "--arg", "-only"], project: project, environment: environment(processes))
+		XCTAssertEqual(try launchArguments(processes), ["-only"])
+	}
+
+	func testUpLaunchRefusesAScenarioWithoutTheInstallationBeforeTouchingADevice() async throws {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		let scenario = try writeLaunchFile(Self.twoInstallations)
+		do {
+			try await HeadlessTool.run(["up", "--launch", scenario, "--state", "c"], project: ToolTestProject(app: app), environment: environment(processes))
+			XCTFail("launched an installation the scenario does not have")
+		} catch {
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 64)
+			XCTAssertTrue("\(error)".contains("has no installation 'c'; it has a, b"), "\(error)")
+		}
+		XCTAssertEqual(processes.simctl, [])
+	}
+
+	/// The project's `--launch` takes the value; the tool's is hidden, and says so on standard
+	/// error, so `up` still prints one JSON object.
+	func testAProjectsOwnLaunchOptionReceivesTheValueAndUpSaysSo() async throws {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		var project = ToolTestProject(app: app)
+		project.upOptions = [HeadlessUpOption("launch", help: "The project's own.") { launch, value in
+			launch["arguments"] = ["-own", .string(value)]
+		}]
+		// A file the tool's own `--launch` would read; the project's option gets its name instead.
+		let file = try writeLaunchFile(#"{ "arguments": ["-from", "file"] }"#)
+		let output = OutputLines()
+		let notes = OutputLines()
+		var environment = environment(processes, output)
+		environment.writeError = notes.write
+		try await HeadlessTool.run(["up", "--launch", file], project: project, environment: environment)
+		XCTAssertEqual(try launchArguments(processes), ["-own", file])
+		XCTAssertEqual(notes.lines, ["note: this project's own --launch replaces the tool's --launch <file>"])
+		XCTAssertEqual(output.lines.count, 1, "up's output is still one JSON object: \(output.lines)")
+		try await HeadlessTool.run(["up"], project: project, environment: environment)
+		XCTAssertEqual(notes.lines.count, 1, "said only when --launch is given")
+		try await HeadlessTool.run(["help"], project: project, environment: environment)
+		XCTAssertTrue(output.lines.last?.contains("note: this project's own --launch replaces the tool's --launch <file>") == true)
+	}
+
+	// MARK: A launch that exits
+
+	/// The device's data directory on the host, as `simctl list` reports it.
+	private var deviceData: URL { directory.appendingPathComponent("device-data", isDirectory: true) }
+
+	/// A fake `simctl` whose launched app writes `stderr` where `--stderr=` says — a path in the
+	/// device's data, appended to as `simctl` does — then is gone.
+	private func exitingProcesses(stderr: String) -> FakeProcesses {
+		let container = directory.appendingPathComponent("container", isDirectory: true)
+		let deviceData = deviceData
+		return FakeProcesses { arguments in
+			switch arguments.dropFirst().first {
+			case "list":
+				return Data(#"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-0":[{"name":"headless-a","udid":"\#(Self.udid)","state":"Booted","isAvailable":true,"dataPath":"\#(deviceData.path)"}]}}"#.utf8)
+			case "get_app_container": return Data((container.path + "\n").utf8)
+			case "launch":
+				if let path = arguments.first(where: { $0.hasPrefix("--stderr=") })?.dropFirst("--stderr=".count) {
+					let file = deviceData.appendingPathComponent(String(path))
+					try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+					let earlier = (try? Data(contentsOf: file)) ?? Data()
+					try (earlier + Data(stderr.utf8)).write(to: file)
+				}
+				return Data("\(ToolTestProject.bundle): 4242\n".utf8)
+			default: return Data()
+			}
+		}
+	}
+
+	private func exitedEnvironment(_ processes: FakeProcesses) -> HeadlessToolEnvironment {
+		var environment = environment(processes)
+		environment.isProcessRunning = { _ in false }
+		environment.diagnosticReports = directory.appendingPathComponent("reports", isDirectory: true)
+		environment.crashReportWait = .zero
+		return environment
+	}
+
+	private func upFailure(_ app: URL, _ environment: HeadlessToolEnvironment) async -> String {
+		do {
+			try await HeadlessTool.run(["up"], project: ToolTestProject(app: app), environment: environment)
+			XCTFail("an app that exited launched")
+			return ""
+		} catch {
+			return HeadlessTool.message(for: error) ?? ""
+		}
+	}
+
+	func testALaunchThatExitsSaysWhatItsStandardErrorAndCrashReportSay() async throws {
+		let app = directory.appendingPathComponent("App.app")
+		try makeApp(app)
+		try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "Counter"], format: .xml, options: 0)
+			.write(to: app.appendingPathComponent("Info.plist"))
+		let noise = (1...30).map { "line \($0)\n\n" }.joined()
+		let processes = exitingProcesses(stderr: noise + "Counter/App.swift:12: Fatal error: HeadlessLaunch refused\n")
+		let environment = exitedEnvironment(processes)
+		let reports = environment.diagnosticReports
+		try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+		func report(_ name: String, fatal: String, modified: Date? = nil) throws -> URL {
+			let file = reports.appendingPathComponent(name)
+			try Data(("""
+				{"app_name":"Counter","timestamp":"2026-10-02 10:10:10.00 +0200","bug_type":"309","name":"Counter"}
+				{
+				  "exception" : {"codes":"0x0000000000000001, 0x00000001a2b3c4d5","type":"EXC_BREAKPOINT","signal":"SIGTRAP"},
+				  "termination" : {"flags":0,"code":5,"namespace":"SIGNAL","indicator":"Trace/BPT trap: 5","byProc":"exc handler","byPid":4242},
+				  "asi" : {"libswiftCore.dylib":["Fatal error: \(fatal)"]},
+				  "threads" : []
+				}
+				""").utf8).write(to: file)
+			if let modified {
+				try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+			}
+			return file
+		}
+		_ = try report("Counter-2026-10-01-090000.ips", fatal: "an earlier launch", modified: Date().addingTimeInterval(-3600))
+		_ = try report("CounterWidgets-2026-10-02-101010.ips", fatal: "another executable")
+		_ = try report("Counter-2026-10-02-101010.crash", fatal: "another format")
+		let expected = try report("Counter-2026-10-02-101010.ips", fatal: "HeadlessLaunch refused")
+
+		// What an earlier launch left: `simctl` would append to it, so the tool removes it first.
+		let stderrFile = deviceData.appendingPathComponent("tmp/headless-launch/stderr.log")
+		try FileManager.default.createDirectory(at: stderrFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+		try Data("an earlier launch's last words\n".utf8).write(to: stderrFile)
+
+		let message = await upFailure(app, environment)
+		XCTAssertEqual(message.components(separatedBy: "\n"), [
+			"the app on headless-a exited during launch:",
+			"  its standard error ended (\(stderrFile.path)):"
+		] + (12...30).map { "    line \($0)" } + [
+			"    Counter/App.swift:12: Fatal error: HeadlessLaunch refused",
+			"  crash report: \(expected.path)",
+			"    exception: EXC_BREAKPOINT (SIGTRAP)",
+			"    termination: SIGNAL, code 5, Trace/BPT trap: 5",
+			"    libswiftCore.dylib: Fatal error: HeadlessLaunch refused",
+			"  if that does not explain it, check its launch arguments (an unknown one can stop it) and the device log"
+		])
+		let launch = try XCTUnwrap(processes.simctl.first { $0.first == "launch" })
+		XCTAssertEqual(Array(launch[2...3]), ["--stdout=/tmp/headless-launch/stdout.log", "--stderr=/tmp/headless-launch/stderr.log"], "paths in the device, before the device's name")
+	}
+
+	/// Nothing found is never a failure of its own: the hint alone, as before.
+	func testALaunchThatExitsWithoutATraceKeepsTheHint() async throws {
+		let app = directory.appendingPathComponent("App.app")
+		try makeApp(app)
+		let hint = "the app on headless-a exited during launch; check its launch arguments (an unknown one can stop it) and the device log"
+		// No Info.plist, empty stderr, no reports directory.
+		var message = await upFailure(app, exitedEnvironment(exitingProcesses(stderr: "\n \n")))
+		XCTAssertEqual(message, hint)
+		// An executable name, a reports directory, but only a report this launch did not write, and one
+		// that is not an .ips at all.
+		try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "Counter"], format: .xml, options: 0)
+			.write(to: app.appendingPathComponent("Info.plist"))
+		let environment = exitedEnvironment(exitingProcesses(stderr: ""))
+		try FileManager.default.createDirectory(at: environment.diagnosticReports, withIntermediateDirectories: true)
+		let old = environment.diagnosticReports.appendingPathComponent("Counter-2026-10-01-090000.ips")
+		try Data("{}\n{}".utf8).write(to: old)
+		try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: old.path)
+		message = await upFailure(app, environment)
+		XCTAssertEqual(message, hint)
+		// A report that cannot be read still names itself.
+		let unreadable = environment.diagnosticReports.appendingPathComponent("Counter-2026-10-02-101010.ips")
+		try Data("not a report".utf8).write(to: unreadable)
+		message = await upFailure(app, environment)
+		XCTAssertEqual(message.components(separatedBy: "\n"), [
+			"the app on headless-a exited during launch:",
+			"  crash report: \(unreadable.path)",
+			"  if that does not explain it, check its launch arguments (an unknown one can stop it) and the device log"
+		])
+	}
+
+	/// The default (`--format json`) line: the same object, ordered for a reader.
+	func testExecPrintsTheResponseOrderedForAReader() async throws {
+		let (processes, app) = try await launchingProcesses()
+		_ = try processes.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
+		let output = OutputLines()
+		try await HeadlessTool.run(["exec", "state"], project: ToolTestProject(app: app), environment: environment(processes, output))
+		XCTAssertEqual(output.lines.count, 1)
+		let line = try XCTUnwrap(output.lines.first)
+		XCTAssertFalse(line.contains("\n"), "one line")
+		let document = try HeadlessCoding.makeDecoder().decode(JSONValue.self, from: Data(line.utf8))
+		let response = try HeadlessCoding.makeDecoder().decode(Response.self, from: Data(line.utf8))
+		XCTAssertEqual(document, response.document, "the same members as before")
+		XCTAssertEqual(Data(line.utf8).count, Data(document.jsonString.utf8).count, "and nothing but their order differs")
+		let order = ["\"ok\":", "\"route\":", "\"state\":", "\"context\":", "\"id\":", "\"actions\":"].map { key in
+			line.range(of: key)?.lowerBound
+		}
+		XCTAssertEqual(order.compactMap { $0 }.count, order.count, line)
+		XCTAssertEqual(order.compactMap { $0 }, order.compactMap { $0 }.sorted(), line)
+		XCTAssertTrue(line.hasPrefix(#"{"ok":true,"route":"#), line)
 	}
 
 	func testUpRefusesArgumentsThatWouldOverrideTheRunsRuleBeforeTouchingADevice() async throws {
