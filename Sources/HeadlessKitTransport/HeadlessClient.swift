@@ -39,11 +39,20 @@ public actor HeadlessClient: HeadlessDriving {
 	/// with itself and with `send`: it waits its turn like any exchange.
 	@discardableResult
 	public func connect() async throws -> ServerHello {
-		try await serialized { try await self.establish() }
+		try await serialized { try await self.establish(within: self.requestTimeout) }
 	}
 
 	public func send(_ command: Command) async throws -> Response {
-		try await serialized { try await self.exchange(command) }
+		try await serialized { try await self.exchange(command, within: self.requestTimeout) }
+	}
+
+	/// ``send(_:)`` with this command's own limit in place of ``requestTimeout``, for a caller that
+	/// knows how long one answer may take: a scenario step, say. The limit bounds the wait for the
+	/// response and, when the command has to reconnect first, each wait of that handshake. A
+	/// ``HeadlessTransportError/Kind/timeout`` means what it does for ``send(_:)``: nothing arrived
+	/// and the app did not close the connection.
+	public func send(_ command: Command, timeout: Duration) async throws -> Response {
+		try await serialized { try await self.exchange(command, within: timeout) }
 	}
 
 	/// The routes from the last handshake; `nil` before `connect()` and after `close()`.
@@ -92,7 +101,7 @@ public actor HeadlessClient: HeadlessDriving {
 		return try await current.value
 	}
 
-	private func establish() async throws -> ServerHello {
+	private func establish(within timeout: Duration) async throws -> ServerHello {
 		if let serverHello { return serverHello }
 		guard endpoint.port != 0, let port = NWEndpoint.Port(rawValue: endpoint.port) else {
 			throw HeadlessTransportError(.connectionFailed, "invalid port \(endpoint.port)")
@@ -101,9 +110,9 @@ public actor HeadlessClient: HeadlessDriving {
 		let connection = NWConnection(host: NWEndpoint.Host(endpoint.host), port: port, using: .tcp)
 		self.connection = connection
 		do {
-			try await withTimeout { try await Self.waitUntilReady(connection, queue: self.queue) }
+			try await withTimeout(timeout) { try await Self.waitUntilReady(connection, queue: self.queue) }
 			try await write(LineBuffer.line(Envelope.ClientHelloLine(hello: ClientHello(token: endpoint.token))))
-			let line = try await withTimeout { try await self.readLine() }
+			let line = try await withTimeout(timeout) { try await self.readLine() }
 			let decoder = HeadlessCoding.makeDecoder()
 			if let hello = try? decoder.decode(Envelope.ServerHelloLine.self, from: line).hello {
 				serverHello = hello
@@ -121,12 +130,12 @@ public actor HeadlessClient: HeadlessDriving {
 
 	// MARK: - Exchange
 
-	private func exchange(_ command: Command) async throws -> Response {
-		_ = try await establish()
+	private func exchange(_ command: Command, within timeout: Duration) async throws -> Response {
+		_ = try await establish(within: timeout)
 		nextID += 1
 		let id = String(nextID)
 		try await write(LineBuffer.line(Request(id: id, command: command)))
-		let line = try await withTimeout { try await self.readLine() }
+		let line = try await withTimeout(timeout) { try await self.readLine() }
 		let response: Response
 		do {
 			response = try HeadlessCoding.makeDecoder().decode(Response.self, from: line)
@@ -177,10 +186,9 @@ public actor HeadlessClient: HeadlessDriving {
 		return lines.removeFirst()
 	}
 
-	/// Runs `operation`, cancelling the connection if it outlives `requestTimeout` — which is also
-	/// what unblocks a read still waiting on the socket.
-	private func withTimeout<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
-		let timeout = requestTimeout
+	/// Runs `operation`, cancelling the connection if it outlives `timeout` — which is also what
+	/// unblocks a read still waiting on the socket.
+	private func withTimeout<T: Sendable>(_ timeout: Duration, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
 		let expiry = Expiry()
 		do {
 			return try await withThrowingTaskGroup(of: T.self) { group in

@@ -108,6 +108,30 @@ final class TransportTests: XCTestCase {
 		await client.close()
 	}
 
+	/// One command's own limit replaces the client's for that command only, and bounds the
+	/// handshake of the reconnect it may need.
+	func testACommandsOwnTimeoutReplacesTheClientsForThatCommand() async throws {
+		let endpoint = try await server.start()
+		let client = HeadlessClient(endpoint: endpoint, requestTimeout: .seconds(30))
+		let clock = ContinuousClock()
+		let started = clock.now
+		do {
+			_ = try await client.send(.wait(condition: "count-at-least", arguments: ["value": 1], timeout: 1), timeout: .milliseconds(200))
+			XCTFail("the request outlived its own timeout")
+		} catch let error as HeadlessTransportError {
+			XCTAssertEqual(error.kind, .timeout, "\(error)")
+			XCTAssertEqual(error.message, "no answer within 0.2 seconds")
+		}
+		XCTAssertLessThan(clock.now - started, .seconds(10), "its own limit, not the client's 30 s")
+		// The next command reconnects, and waits as long as the client says: the abandoned wait
+		// ends in the app first.
+		let recovered = try await client.send(.state)
+		XCTAssertEqual(recovered.route, "home")
+		let answered = try await client.send(.state, timeout: .seconds(5))
+		XCTAssertEqual(answered.route, "home", "a command answered within its limit is as any other")
+		await client.close()
+	}
+
 	/// Strict wire types: text for a typed parameter is refused on the wire, before the
 	/// handler runs; converting `k=v` is the command line's job.
 	func testAStringForATypedParameterIsRejectedOnTheWire() async throws {
