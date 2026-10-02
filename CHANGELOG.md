@@ -29,6 +29,12 @@ any unknown key is.
   and `HeadlessServerView(appMoves:endpointFile:onStatus:settle:application:)` make a session
   that awaits `settle` after each action's handler, as `HeadlessUIKit.serve` always did. The
   overloads without it are unchanged.
+- **`exec wait route <name>`**, short for `exec wait route route=<name>`, which still reads.
+- **`ParameterSpec(…, minLength:)`** for a `string` parameter: the fewest Swift `Character`s it
+  accepts, nothing trimmed. The session refuses a shorter value with `invalidArgument` before
+  the handler, and `test --lint` refuses a literal one when the map has a catalog. On the wire
+  it is `"minLength"`, dropped by a client that cannot read it; a map file must read it whole.
+  Regenerate a checked-in map after adding one, as after any declaration change.
 
 ## 1.1.0 (2026-10-02)
 

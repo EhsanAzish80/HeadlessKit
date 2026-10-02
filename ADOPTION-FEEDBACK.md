@@ -61,7 +61,7 @@ Full report: ../sample-food-truck/HEADLESS-SPIKE.md and aiarcheology#1004.
    Status: fixed in 1.0.0-rc.2 (README "Adopt in a SwiftUI app"; docs/API.md "HeadlessApplication").
 7. **Small CLI friction.** `up` prints `{}` when `metadata` is empty (looks like nothing
    happened); `exec wait route route=social-feed` repeats `route`.
-   Status: partly fixed in 1.0.0-rc.2 (`up` prints the device, the endpoint, the protocol version, the route count and the metadata); `exec wait route route=…` still repeats `route`: open.
+   Status: partly fixed in 1.0.0-rc.2 (`up` prints the device, the endpoint, the protocol version, the route count and the metadata); `exec wait route route=…` repeating `route`: fixed in 1.2.0 (`exec wait route <name>`).
 
 ### Kit bugs
 
@@ -184,7 +184,7 @@ A2-10. [CLI] [nit] `up` prints `{}` when the app gives no metadata
 - README said: `up` "prints the app's handshake metadata".
 - What it took: nothing, but `{}` confirms little.
 - Suggested fix: also print the device, protocol version and route count.
-- Status: fixed in 1.0.0-rc.2 (`up` prints the device, the endpoint, the protocol version, the route count and the metadata); A1-7's `exec wait route route=…` repetition is open.
+- Status: fixed in 1.0.0-rc.2 (`up` prints the device, the endpoint, the protocol version, the route count and the metadata); A1-7's `exec wait route route=…` repetition: fixed in 1.2.0 (`exec wait route <name>`).
 
 A2-11. [CLI] [nit] `goto` suggests a route that is not close
 - Needed: help after a typo.
@@ -696,7 +696,7 @@ A6-10. [API] [nit] A text field and its button as one action
 - Docs said: "An action the UI would disable is absent, not present and failing"; values that depend on the model "stay in the handler: throw `invalidArgument`".
 - What it took: one action `add-attendee name=…` that sets the field and throws `invalidArgument` for an empty name. The two rules pull apart here: the action cannot be absent, since its own argument enables it.
 - Suggested fix: one sentence and an example for an action whose argument is the enabling input; a `minLength` on string parameters would let the session refuse it.
-- Status: partly fixed in 1.1.0 (docs/API.md "HeadlessScreen": one action that takes the text and throws `invalidArgument`); a `minLength` on string parameters is open.
+- Status: partly fixed in 1.1.0 (docs/API.md "HeadlessScreen": one action that takes the text and throws `invalidArgument`); a `minLength` on string parameters: fixed in 1.2.0 (`ParameterSpec(…, minLength:)`, counted in characters with nothing trimmed, checked by the session and the lint).
 
 A6-11. [CLI] [nit] `up` after `test` serves the last scenario's data; `swift run` adds about 3 s per `exec`
 - Needed: a clean app for a few `exec` commands after a test run.

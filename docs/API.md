@@ -138,10 +138,13 @@ never the handler; see [ActionSpec](#actionspec).
 ```swift
 ParameterSpec(_ name: String, _ kind: Kind, required: Bool = true, summary: String = "",
 	allowed: [String]? = nil, minimum: Double? = nil, maximum: Double? = nil)
+
+ParameterSpec(_ name: String, _ kind: Kind, required: Bool = true, summary: String = "",
+	allowed: [String]? = nil, minLength: Int)
 ```
 
 On the wire a parameter is `{"name", "type", "required", "summary"}`, plus `"allowed"`,
-`"minimum"` and `"maximum"` when they are set. The session checks every argument against the
+`"minLength"`, `"minimum"` and `"maximum"` when they are set. The session checks every argument against the
 action's effective parameters before the handler runs: an unknown name, a missing required value,
 a value of the wrong JSON type, or a value its constraints refuse fails with `invalidArgument`,
 and the handler never sees it. A JSON `null` counts as absent. Types are strict; nothing is
@@ -159,22 +162,27 @@ After the type, the constraints, each only on the kinds it applies to:
 | Constraint | Kinds | A refused value, as the client reads it |
 |-|-|-|
 | `allowed` | `.string` | `'set-theme': 'theme' must be one of: bubblegum, buttercup; got 'pink'` |
+| `minLength` | `.string` | `'add-scrum': 'title' must be at least 1 character long, got 0: ''` |
 | `minimum`, `maximum` | `.integer`, `.number` | `'set-step': 'value' must be 1 to 10, got 31` |
 
 The bounds are inclusive, and either may be set alone: `'value' must be at least 1, got 0`,
-`'value' must be at most 10, got 11`. A client reads the constraints from the action's spec, so
+`'value' must be at most 10, got 11`. `minLength` counts Swift `Character`s as given: nothing
+is trimmed, so `" "` meets `minLength: 1`, and a rule about blank text stays in the handler. With
+`allowed` too, `allowed` is checked first. A client reads the constraints from the action's spec, so
 it learns the valid values without failing; a client older than 1.0.0 ignores them, and
 the session still enforces them.
 
 A constraint that cannot apply is a declaration problem, not a refused value: `allowed` on
-another kind or empty, bounds on a string or boolean, a bound that is not finite, a `minimum`
+another kind or empty, `minLength` on another kind or negative, bounds on a string or boolean, a bound that is not finite, a `minimum`
 above the `maximum`, or a fractional bound on an integer. The session then refuses the action
 with `invalidDeclaration` (see [Problems](#problems-invaliddeclaration)).
 
 CounterApp's `set-step` declares `ParameterSpec("value", .integer, minimum: 1, maximum: 10)`
 (from its `1...10`), so the session refuses `value=0` and a client sees the range. Values
 that depend on the model (an order id, an index into today's list) and rules across parameters
-stay in the handler: throw `invalidArgument`.
+stay in the handler: throw `invalidArgument`. A title that must not be empty is
+`ParameterSpec("title", .string, minLength: 1)`: the session refuses `""` before the handler, and
+with a catalog in the map file `test --lint` refuses a scenario that writes it.
 
 `headless exec perform set-step value=3` reads the current screen's parameters first and converts
 `3` to the declared kind, so the command line can type text; a scenario writes JSON values.
@@ -256,7 +264,7 @@ response is `timeout`. Its arguments are checked like an action's. A wait runs n
 response has no `execution`.
 
 The built-in condition `route`, with one string parameter `route`, holds when the current screen
-has that route: `wait route route=settings` on the command line,
+has that route: `wait route settings` on the command line (short for `wait route route=settings`),
 `{"wait": {"condition": "route", "arguments": {"route": "settings"}}}` in a scenario. With a
 navigation map, a route the map does not declare is refused at once with `invalidArgument`
 rather than waited out.

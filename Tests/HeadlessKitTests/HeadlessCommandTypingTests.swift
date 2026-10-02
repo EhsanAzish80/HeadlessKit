@@ -73,6 +73,12 @@ final class HeadlessCommandTypingTests: XCTestCase {
 		XCTAssertEqual(driver.sent.last, .wait(condition: "route", arguments: ["route": "home"], timeout: 1))
 	}
 
+	func testTheRouteShorthandReachesTheAppAsTheNamedArgument() async throws {
+		let response = try await exec(["wait", "route", "home", "timeout=1"])
+		XCTAssertTrue(response.ok, "\(String(describing: response.error))")
+		XCTAssertEqual(driver.sent.last, .wait(condition: "route", arguments: ["route": "home"], timeout: 1))
+	}
+
 	func testACommandWithoutArgumentsCostsNoExtraRequest() async throws {
 		_ = try await exec(["perform", "noop"])
 		_ = try await exec(["wait", "route", "timeout=1"])

@@ -282,10 +282,7 @@ package enum ActionLint {
 				// and the value left out. An undeclared name is unknown whatever its value, so it stays.
 				let checked = arguments.filter { symbolic.contains($0.key) == false || declared[$0.key] == nil }
 				let parameters = entry.parameters.map { parameter in
-					symbolic.contains(parameter.name)
-						? ParameterSpec(parameter.name, parameter.kind, required: false, summary: parameter.summary,
-										allowed: parameter.allowed, minimum: parameter.minimum, maximum: parameter.maximum)
-						: parameter
+					symbolic.contains(parameter.name) ? parameter.optional : parameter
 				}
 				let message: String
 				do {
