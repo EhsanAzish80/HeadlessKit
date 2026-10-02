@@ -1,23 +1,33 @@
 # HeadlessKit
 
 Operate a real app **without its UI**. An agent or a test sends commands and reads JSON back,
-while the app runs its real models, persistence and backends.
+while the app runs its real models, persistence and backends. Debug builds only: a Release build
+carries nothing of the kit.
 
 | Product | Depends on | Purpose |
 |-|-|-|
 | `HeadlessKit` | Foundation | Screen/action model, `HeadlessSession`, wire types, `InProcessDriver` |
 | `HeadlessKitTransport` | Network.framework | `HeadlessServer` (loopback JSON Lines) and `HeadlessClient` |
 | `HeadlessScenario` | `HeadlessKit` | Declarative JSON scenarios, `ScenarioRunner` and `HeadlessRouteLint` |
-| `HeadlessKitUI` | SwiftUI | `.headless(when:)` and `HeadlessServerView`: the in-app wiring |
+| `HeadlessKitUI` | SwiftUI | `.headless(when:)` and `HeadlessServerView`: the in-app wiring for a SwiftUI app |
+| `HeadlessKitUIKit` | UIKit | `HeadlessUIKit.serve` and `HeadlessUIKit.settle`: the in-app wiring for a UIKit app |
 | `HeadlessSimulatorLauncher` | `HeadlessKitTransport`, `HeadlessScenario` | macOS host library: `HeadlessProject` and `HeadlessTool` drive an app in the Simulator |
 | `headless` (executable) | `HeadlessSimulatorLauncher` | The command line over `headless.json`: build, up, exec, down, reset, test, help |
 
-An app links `HeadlessKit` and `HeadlessKitUI`. The other products are for host tools and tests.
-No third-party dependencies. iOS 17 and macOS 14 or later; Swift tools 6.1 (Xcode 16.3 or later).
+A SwiftUI app links `HeadlessKit` and `HeadlessKitUI`. A UIKit app links `HeadlessKit` and
+`HeadlessKitUIKit`. The other products are for host tools and tests. No third-party dependencies.
+iOS 17 and macOS 14 or later, for the whole app target ([Install](#install)); Swift tools 6.1
+(Xcode 16.3 or later).
 
-This README gets an app from zero to a passing scenario. Two references hold the detail:
+The two kinds of app are driven differently. In a SwiftUI app, `.headless` replaces the views with
+one status line, so the views do not run and the adapter drives the model. A UIKit app keeps its
+views on screen, and the adapter drives the live view controllers: see
+[docs/UIKIT.md](docs/UIKIT.md).
+
+This README gets a SwiftUI app from zero to a passing scenario. Three references hold the detail:
 [docs/API.md](docs/API.md), the adapter API (parameters, errors, wait conditions, the navigation
-map), and [docs/SCENARIOS.md](docs/SCENARIOS.md), every scenario key and expectation.
+map); [docs/SCENARIOS.md](docs/SCENARIOS.md), every scenario key and expectation; and
+[docs/UIKIT.md](docs/UIKIT.md), adopting in a UIKit app.
 
 ## Quick start
 
@@ -32,11 +42,13 @@ the example app, then runs the example's one scenario on a Simulator device name
 `headlesskit-counter-a`, which it creates and erases; the tool uses only devices named
 `headlesskit-counter-*` here. Once both are built, the scenario takes 30 to 40 s and the whole
 command under a minute, most of it the first boot of the freshly erased device.
+`scripts/check-example.sh UIKitCounterApp` runs the UIKit example the same way.
 
 To adopt it in your app:
 
 1. Add the package to the app's Xcode project ([Install](#install)) and link `HeadlessKit` and
-   `HeadlessKitUI` to the app target.
+   `HeadlessKitUI` to the app target. (A UIKit app: `HeadlessKit` and `HeadlessKitUIKit`, then
+   follow [docs/UIKIT.md](docs/UIKIT.md) for step 2.)
 2. Write an adapter over your model, and serve it from the window:
    `CounterView(counter: counter).headless { counter }`, under `#if DEBUG`. The smallest is one
    screen whose actions declare themselves inline:
@@ -91,9 +103,12 @@ struct CounterScreen: HeadlessScreen {
    private. `swift run` keeps your working directory, so the tool finds your files.
 
 ```sh
-gh repo clone aiarcheology-com/HeadlessKit .build/HeadlessKit -- --branch v1.0.0-rc.3
+gh repo clone aiarcheology-com/HeadlessKit .build/HeadlessKit
 swift run --package-path .build/HeadlessKit headless test
 ```
+
+   The clone is the newest kit. To run the tool at the version the app resolved, check out that
+   tag: `git -C .build/HeadlessKit checkout <tag>`.
 
 `test` builds the app, then runs each scenario in the iOS Simulator, on devices named
 `<devicePrefix><installation>` (here `headlesskit-counter-a`). The tool creates and erases those
@@ -101,25 +116,111 @@ devices and touches no other.
 
 ## Install
 
+**The deployment target first.** The package needs iOS 17 or macOS 14, and that floor applies to
+the whole target that links it, Release included, even though a Release build carries nothing of
+the kit. An app with a lower deployment target must raise it to 17.0 in every configuration.
+
 In a `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/aiarcheology-com/HeadlessKit.git", exact: "1.0.0-rc.3")
+.package(url: "https://github.com/aiarcheology-com/HeadlessKit.git", from: "1.0.0")
 ```
 
 In an app's Xcode project, with no manifest:
 
 1. In Xcode, choose File > Add Package Dependencies… and enter
    `https://github.com/aiarcheology-com/HeadlessKit.git`.
-2. Set Dependency Rule to Exact Version, `1.0.0-rc.3`, and add the package.
-3. Add `HeadlessKit` and `HeadlessKitUI` to the app target only. Do not add them to a widget,
-   extension or test target unless that target uses them.
+2. Set Dependency Rule to Up to Next Major Version, from `1.0.0`, and add the package.
+3. Add `HeadlessKit` and `HeadlessKitUI` to the app target only; in a UIKit app, `HeadlessKit` and
+   `HeadlessKitUIKit`. Do not add them to a widget, extension or test target unless that target
+   uses them.
+
+Every 1.x release keeps the 1.0.0 Swift API ([Versioning](#versioning)), so the range is safe. To
+pin one release exactly, for a reproducible build, write `exact: "<version>"`, or Exact Version in
+Xcode.
 
 The repository is private: resolving it needs GitHub credentials for git over HTTPS.
 `gh auth setup-git` sets them up for the system git, which `swift` uses. Xcode resolves packages
 with its own git: add your GitHub account in Xcode > Settings > Accounts, or make Xcode use the
 system git and its credentials with
 `defaults write com.apple.dt.Xcode IDEPackageSupportUseBuiltinSCM -bool NO`.
+
+### Without the Xcode GUI
+
+An agent or a script adds the package by editing `<App>.xcodeproj/project.pbxproj`. These are the
+entries, for a SwiftUI app; a UIKit app writes `HeadlessKitUIKit` where this says `HeadlessKitUI`.
+Each goes into the section or the list its comment names. Create a section, or a list, that the
+file does not have yet; the sections sit inside `objects = { … }`.
+
+```
+/* Begin PBXBuildFile section */
+		AD0000000000000000000011 /* HeadlessKit in Frameworks */ = {isa = PBXBuildFile; productRef = AD0000000000000000000002 /* HeadlessKit */; };
+		AD0000000000000000000012 /* HeadlessKitUI in Frameworks */ = {isa = PBXBuildFile; productRef = AD0000000000000000000003 /* HeadlessKitUI */; };
+
+/* The app target's PBXFrameworksBuildPhase: in files = ( … ) */
+				AD0000000000000000000011 /* HeadlessKit in Frameworks */,
+				AD0000000000000000000012 /* HeadlessKitUI in Frameworks */,
+
+/* The app's PBXNativeTarget: in packageProductDependencies = ( … ) */
+				AD0000000000000000000002 /* HeadlessKit */,
+				AD0000000000000000000003 /* HeadlessKitUI */,
+
+/* The PBXProject object: in packageReferences = ( … ) */
+				AD0000000000000000000001 /* XCRemoteSwiftPackageReference "HeadlessKit" */,
+
+/* Begin XCRemoteSwiftPackageReference section */
+		AD0000000000000000000001 /* XCRemoteSwiftPackageReference "HeadlessKit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/aiarcheology-com/HeadlessKit.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.0;
+			};
+		};
+
+/* Begin XCSwiftPackageProductDependency section */
+		AD0000000000000000000002 /* HeadlessKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AD0000000000000000000001 /* XCRemoteSwiftPackageReference "HeadlessKit" */;
+			productName = HeadlessKit;
+		};
+		AD0000000000000000000003 /* HeadlessKitUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AD0000000000000000000001 /* XCRemoteSwiftPackageReference "HeadlessKit" */;
+			productName = HeadlessKitUI;
+		};
+```
+
+- The five ids are any 24 hexadecimal characters that no other object in the file uses.
+- A project file from before Swift packages may need a newer format: if Xcode rejects the entries,
+  set `objectVersion = 52;` or higher at the top of the file.
+- Then resolve: `xcodebuild -resolvePackageDependencies -project <App>.xcodeproj`. It uses the
+  GitHub credentials above.
+
+### Screens in a local Swift package
+
+When the app target is a few lines and the views and models live in a local package, add the kit
+to that package, not to the Xcode project. The dependency goes in the package's `Package.swift`,
+and each target links the products it imports: `HeadlessKit` in the target that holds the adapter,
+and `HeadlessKitUI` (or `HeadlessKitUIKit`) in the target that calls `.headless` (or
+`HeadlessUIKit.serve`).
+
+```swift
+dependencies: [
+	.package(url: "https://github.com/aiarcheology-com/HeadlessKit.git", from: "1.0.0")
+],
+targets: [
+	.target(name: "Screens", dependencies: [
+		.product(name: "HeadlessKit", package: "HeadlessKit"),
+		.product(name: "HeadlessKitUI", package: "HeadlessKit")
+	])
+]
+```
+
+Put the adapter in the module that owns the model, so it reaches internal types. The app target
+links nothing of the kit when the call site is in the package; a target links only the products
+whose modules it imports. The package's own `platforms` must be iOS 17 and macOS 14 or later. The Release footprint is unchanged: the check below passed on an app
+that links the kit only through a local package.
 
 ## Adopt in a SwiftUI app
 
@@ -250,6 +351,18 @@ never both; see [docs/API.md](docs/API.md#moves).
 - `currentScreen()` derives the screen from app state on every call, here from the sheet's flag.
   Each screen gives its `route`, its `state()` and the `actions()` legal now; each action calls
   the same model methods the view calls, and returns once their effect has completed.
+- **Where to put `.headless`: at the composition root**, wherever the app builds its
+  dependencies and its root view. In CounterApp that is the `App`. In an app with a dependency
+  container or an app delegate, it is the function that makes the root view; `HeadlessLaunch.isRequested`
+  is safe to read there. The postfix form avoids writing the view twice:
+
+  ```swift
+  RootView(container: container)
+  	#if DEBUG
+  	.headless { AppHeadless(container: container) }
+  	#endif
+  ```
+
 - **Where the model comes from the environment** (SwiftData's `modelContext`, an `@Environment`
   object), apply `.headless` inside whatever provides it: in the root view that reads
   `@Environment(\.modelContext)`, not on the `WindowGroup` content in the `App`, where the
@@ -261,9 +374,22 @@ never both; see [docs/API.md](docs/API.md#moves).
   app keeps that default: its container is its own. An unsandboxed Mac app shares that directory
   with every other app, so it passes its own `endpointFile:`.
 - The server belongs to the process: it starts once, the first time the view appears, and runs
-  until the process ends. A second window shows the same status. `application` runs once; throw
-  `HeadlessRefusal` from it to refuse serving (say, against a production backend). `onStatus`
-  reports each status change for your own logging.
+  until the process ends. A second window shows the same status. `onStatus` reports each status
+  change for your own logging.
+- **The `application` closure** is `@MainActor () throws -> any HeadlessApplication`: synchronous,
+  run once, when the server starts. Return the application; throw `HeadlessRefusal` to refuse
+  serving (say, against a production backend). It is also where a headless launch does what the
+  root view would have done on appear: see
+  [Loads on appear](#loads-on-appear-on-disappear-and-at-launch). The modifier in full:
+
+  ```swift
+  func headless(
+  	when requested: Bool = HeadlessLaunch.isRequested,
+  	endpointFile: URL = HeadlessEndpoint.defaultFile,
+  	onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
+  	application: @escaping @MainActor () throws -> any HeadlessApplication
+  ) -> some View
+  ```
 - An app with a separate headless `App` uses `HeadlessServerView { … }` as its window's content.
 - `HeadlessLaunch` reads `-interface ui|headless` and `-headlessAppMoves oneHop|off`;
   `HeadlessLaunch.isRequested` says whether this process runs headless, and `arguments` are what
@@ -282,20 +408,33 @@ never both; see [docs/API.md](docs/API.md#moves).
 
 `.headless` replaces the whole view subtree it is applied to with one status line. Nothing in
 those views runs: no `body`, no modifiers. What the app does in its views must move where the
-adapter reaches it.
+adapter reaches it. This section is about SwiftUI: a UIKit app keeps its views
+([docs/UIKIT.md](docs/UIKIT.md)).
 
 - **Navigation.** A selected tab, a navigation path or a sheet's flag kept in a view's `@State`
   must move to a model. The adapter derives the route from model state; CounterApp's
   `isShowingSettings` lives in `Counter`, and the sheet binds to it.
-- **View-owned effects.** `.task`, `.onAppear`, `.onChange` (say, `dismiss()` when a model flag
-  turns true), and alert or sheet bindings that clear themselves all vanish. Move them into the
-  model, or have the adapter's handlers do the same.
+- **A one-shot trigger is not the navigation fact.** Routing state that a view consumes and
+  clears (a deep link's `countryCode` that the view pushes onto its own path, then sets back to
+  `nil`) is a command. Derive the route from state that stays in step with the stack both ways:
+  set when the screen opens, cleared when it closes.
+- **View-owned effects.** `.task`, `.onAppear`, `.onDisappear`, `.onChange` (say, `dismiss()` when
+  a model flag turns true), and alert or sheet bindings that clear themselves all vanish. Move
+  them into the model, and have the adapter's handlers call the same methods: see
+  [Loads on appear](#loads-on-appear-on-disappear-and-at-launch).
 - **Readiness.** A handler returns only once its effect has completed: it awaits a readiness
   signal, never a duration. For state the app changes on its own, such as a load or a write
   reaching disk, declare a wait condition and `wait` for it in the scenario
   ([docs/API.md](docs/API.md#wait-conditions)).
+- **Handlers that dispatch to the main queue.** When a model method hops through
+  `DispatchQueue.main.async`, or a binding delivers on the main queue (Combine's
+  `receive(on: DispatchQueue.main)`), the handler returns before the effect and the response
+  shows the old state with `ok: true`. End the handler with
+  `await HeadlessWait.mainQueueDrained()`, which returns once everything already enqueued on the
+  main queue has run ([docs/API.md](docs/API.md#headlesswait)).
 - **Dependencies.** Substitute what nobody can answer headless (a clock, speech, the network, a
-  permission prompt) in the `App`'s `init`, before the models are built:
+  permission prompt) at the composition root, before the models are built. In an app with one
+  `App`, that is its `init`:
 
   ```swift
   init() {
@@ -310,10 +449,88 @@ adapter reaches it.
 - **Persistence and `relaunch`.** A scenario's `relaunch` terminates the app with
   `simctl terminate` and launches it again with its data. Do not count on a graceful shutdown:
   before a `relaunch`, wait with a wait condition until the app's writes have landed.
+- **The network.** Stub a networked app at the session, and stage its fixtures. A `URLProtocol`
+  subclass, set in the `URLSessionConfiguration`'s `protocolClasses` in a headless launch, answers
+  from files that the launch block's `stage` copies into the app's container
+  ([docs/SCENARIOS.md](docs/SCENARIOS.md#installations-and-launch)). The app's own request,
+  parsing and persistence code still runs, and a run does not depend on a live backend.
 - **Foreground.** iOS may suspend a backgrounded app, so keep the app in the foreground in the
   Simulator while it is driven.
 
-A generic per-screen lifecycle hook, a headless `.task`, is not part of 1.0.0.
+### Loads on appear, on disappear and at launch
+
+A view that loads in `.task` or `.onAppear`, or saves in `.onDisappear`, does neither in headless
+mode. Give the work one home: a model method that both the view modifier and the adapter's
+handler call.
+
+```swift
+// The model owns the load and its result.
+@MainActor @Observable
+final class Library {
+	private(set) var books: [Book] = []
+	private(set) var isLoaded = false
+	var openBook: Book?
+
+	func load() async {
+		books = await store.books()
+		isLoaded = true
+	}
+}
+
+// The view calls it on appear …
+List(library.books) { … }
+	.task { await library.load() }
+
+// … and so does the handler of the action that arrives on that screen. It awaits the load, so
+// the response already shows the loaded list.
+HeadlessAction("back") { [library] _ in
+	library.openBook = nil
+	await library.load()
+	return nil
+}
+```
+
+- **At launch**, what the root view does on appear goes in the `application` closure. The closure
+  is synchronous, so start the load there and give scenarios a wait condition
+  ([docs/API.md](docs/API.md#wait-conditions)) for its end:
+
+  ```swift
+  .headless {
+  	Task { await library.load() }   // what the root view's .task does
+  	return library
+  }
+  ```
+
+- **On disappear**, the handler of each action that leaves the screen calls the teardown method,
+  after the navigation change, as the view would.
+- **What stays unobservable.** A handler returns once the load has finished, so a response never
+  shows the loading state in between. Keep the load's status in the model anyway (`isLoaded`, an
+  error), so `state()` can report how it ended.
+- **What the kit cannot check.** Nothing verifies that the adapter calls the same methods, in the
+  same order, as the views do: which pops run `.onAppear`, whether `.onDisappear` runs after a
+  self-dismiss. The copy is yours to keep true; cover each such callback with one UI test. 1.x has
+  no per-screen lifecycle hook, a headless `.task`, yet.
+
+### Timers
+
+A timer does not run in headless mode when a view starts it (`.task`, `TimelineView`), and a
+scenario must not wait real minutes anyway. Keep the timer's beat as a model method. The view's
+loop calls it once a second; an action calls it as many times as the scenario asks:
+
+```swift
+// Its catalog entry: the meeting may end on the last beat.
+ActionSpec("tick", summary: "Let seconds pass.",
+		   parameters: [ParameterSpec("seconds", .integer, minimum: 1)],
+		   outcomes: [.stays, .route("detail")])
+
+HeadlessAction("tick") { [meeting] arguments in
+	for _ in 0..<(try arguments.integer("seconds")) { meeting.tick() }
+	return nil
+}
+```
+
+When the model itself starts the loop, give it a flag that a headless launch sets to leave the
+loop off. An app that already has a clock type substitutes the clock instead.
 
 ## Drive it from the command line
 
@@ -326,18 +543,21 @@ read-only checkout. Clone the kit into the app's own ignored build directory, as
 [Quick start](#quick-start), and run it from there:
 
 ```sh
-gh repo clone aiarcheology-com/HeadlessKit .build/HeadlessKit -- --branch v1.0.0-rc.3
+gh repo clone aiarcheology-com/HeadlessKit .build/HeadlessKit
 swift run --package-path .build/HeadlessKit headless <command>
 ```
 
 For a checkout you must not write into, give `swift run` a build directory of your own:
 `swift run --package-path <kit checkout> --scratch-path <dir> headless <command>`.
 
+`swift run` adds a few seconds to every call. For a series of `exec` commands, run the binary it
+built: `.build/HeadlessKit/.build/debug/headless exec state`.
+
 | Command | What it does |
 |-|-|
 | `build` | Runs the project's build for installation `a`'s device. |
 | `up` | Installs and launches the headless app on an installation's device, keeping its data. Prints one JSON object: `device`, `endpoint` (`host:port`, never the token), `protocolVersion`, `routes` (how many the app declares) and `metadata` (the app's handshake metadata). |
-| `exec <command>` | Sends one command to a running app and prints the JSON response: `help`, `state`, `actions`, `map`, `goto <route>`, `perform <action> [k=v…]`, `wait <condition> [k=v…] [timeout=s]`. `perform` takes only an action the current screen offers (`state` lists them); `goto` first. |
+| `exec <command>` | Sends one command to a running app and prints the JSON response on one line: `help`, `state`, `actions`, `map`, `goto <route>`, `perform <action> [k=v…]`, `wait <condition> [k=v…] [timeout=s]`. `perform` takes only an action the current screen offers (`state` lists them); `goto` first. |
 | `down` | Quits the app and shuts the device down, keeping its data. |
 | `reset` | Erases the device: the next launch is a fresh install. |
 | `test [file…]` | Builds, then runs each scenario on freshly erased devices. With no files, every `*.json` in the scenarios directory, sorted by name. |
@@ -347,12 +567,32 @@ For a checkout you must not write into, give `swift run` a build directory of yo
   1 to 40 lowercase letters, digits or `-`.
 - `--app-moves oneHop|off` (`up`, `test`): `off` accepts only declared transitions, to audit the
   navigation map. The default run is the gate.
+- `--launch <file>` (`up`) launches the app the way a scenario does, so `exec` explores the same
+  app the scenarios test: `up --launch HeadlessScenarios/counter.json`. The file, relative to the
+  working directory, is one of two things. A scenario: `up` takes the `launch` block of the
+  installation that `--state` names (default `a`), and `{}` when it has none. Or a JSON object
+  that is the launch block itself: `arguments`, `environment`, `stage`. `stage` sources in it
+  resolve against the `headless.json` directory, as a scenario's do. Without `--launch`, `up`
+  launches with no arguments, no environment and nothing staged.
+- `up` keeps the device's data, so after a `test` it serves what the last scenario left. Run
+  `reset` first for a fresh install.
+- **A launch that exits.** When the app exits before it listens, `up` and `test` say why: the last
+  20 lines of the app's standard error (a dyld error and a `fatalError`'s text land there), then
+  the path of the newest crash report for the app's executable with its exception, termination
+  and application-specific lines. Neither is printed when there is nothing to read; the hint to
+  check the launch arguments and the device log always is.
 - `--format json|dot|declaration` (`exec`): `json`, the default, prints the response; `dot`
   renders a `map` result as a Graphviz graph; `declaration` prints the map the app declares,
   without the live fields, as a map file. `dot` and `declaration` render only `map`. Options go
   before the app's command: `exec --format declaration map > HeadlessMap.json` writes the map
   file.
 - `--no-build` (`test`) uses the app already built.
+- `test` keeps a build that succeeds quiet: it prints `Building…`, and the build's output only
+  when the build fails, all of it. `headless build` passes the output through. (A `HeadlessProject`
+  of your own prints whatever its `build` prints.)
+- `exec` prints the response with the members a reader looks for first: `ok`, `error`, `route`,
+  `state`, `result`, `execution`, `context`, then `id`, and the long `actions` array last. To
+  leave `actions` out: `… headless exec state | jq 'del(.actions)'`.
 - `--lint` (`test`) only checks the scenarios, with no build and no Simulator: the schema, JSON
   pointer syntax, and that every `${name}` is captured by an earlier step, with or without a map;
   routes against the map only when `headless.json` names one; and, when the map has a catalog,
@@ -390,17 +630,27 @@ Relative paths resolve against the file's directory; an unknown key is an error.
 | `scenarios` | `HeadlessScenarios` | The directory `test` reads. |
 | `map` | none: the route checks before a run are skipped | A checked-in copy of the navigation map the app declares (`{"routes": […]}`), written with `exec --format declaration map > HeadlessMap.json`. `test` and `test --lint` check every route the scenarios name against it before anything is built, and, when it has a catalog, every `perform`'s action and arguments. Regenerate it when the adapter's map changes. |
 
-A scenario installation's `launch` block takes `arguments` for the app and `stage`, fixture files
+The keys are those of 1.0.0; `headless.json` has no `launch` key. A launch block belongs to a
+scenario's installation, or to the file `up --launch` names. It takes `arguments` for the app,
+`environment`, variables for the app's process, and `stage`, fixture files or whole directories
 copied into the app's data container before every launch, relaunches included; see
 [docs/SCENARIOS.md](docs/SCENARIOS.md#installations-and-launch).
+
+Two things a `build` argv may need. A build with a build-tool plugin (the SwiftLint plugin, say)
+fails at "Validate plug-in" in a non-interactive build without `-skipPackagePluginValidation`. And
+a tool that scans the repository, such as a lint run-script phase, sees the package checkouts
+under an in-repository `-derivedDataPath`: exclude `.build` in that tool's configuration.
 
 ### More than a file: conform to `HeadlessProject`
 
 A project that needs more writes its own tool: a macOS executable that links
 `HeadlessSimulatorLauncher` and conforms a type to `HeadlessProject`. Only `app` is required;
 every other requirement has the default `headless.json` uses. `upOptions` adds `up` options that
-fill the launch block. `prepareLaunch` turns that block, or a scenario's `launch`, into the app's
-arguments and a `stage` closure that writes into the app's data container before every launch.
+fill the launch block, on top of the block `--launch <file>` gave. A project option named
+`launch` replaces the tool's `--launch`: the tool's is then hidden, and `up` and `help` say so.
+`prepareLaunch` turns that block, or a scenario's `launch`, into a `HeadlessLaunchPreparation`:
+the app's `arguments`, its `environment`, and a `stage` closure that writes into the app's data
+container before every launch.
 `accept` checks the handshake; throw to refuse, and the tool closes the connection and terminates
 the app. `build(destination:)` runs your build; call `destination()` only when you need the
 device, since it may create one. `willInstall` runs before every install,
@@ -431,7 +681,7 @@ type metadata, so gating the app's own calls alone would not remove the kit.
 
 - **Host tools.** A command-line tool or scenario runner that needs the client and runner in a
   `-c release` build enables the `HeadlessHost` trait:
-  `.package(url: …, exact: "1.0.0-rc.3", traits: ["HeadlessHost"])`.
+  `.package(url: …, exact: "<version>", traits: ["HeadlessHost"])`.
 - **The launcher and `headless` are gated too.** They are host products an app never links. A
   release build of `headless` needs `--traits HeadlessHost`; without it, `headless` exits 1 and
   says so. `swift run` builds in debug and needs nothing.
@@ -486,8 +736,9 @@ Run it on an `.xcarchive`, or on a build product beside its dSYMs: a Release pro
 stripped, so symbols come from the dSYM, and a stripped Release file without one fails the check.
 In the control such a file is only marked, like Xcode's `__preview.dylib` above.
 
-CI runs it on `Examples/CounterApp` (`scripts/check-example-footprint.sh`), which links the
-products an app does and also requires 0 imports, since the example links nothing else. It checks
+CI runs it on `Examples/CounterApp` and `Examples/UIKitCounterApp`
+(`scripts/check-example-footprint.sh [example]`), which link the products an app does; it also
+requires 0 imports there, since the examples link nothing else. It checks
 the trait build too (`scripts/check-host-build.sh`), which shows every module, `HeadlessScenario`
 included, empty in a release build without the trait. `SourceGateTests` fails when a source file
 under `Sources/` is not gated from its first line of code to its last.
@@ -501,13 +752,24 @@ Only a change an older peer would misread makes version 2. A server that cannot 
 client's version answers its hello with a `protocolMismatch` error and closes the connection; a
 version 2 server may still serve a version 1 client at version 1. See [CHANGELOG.md](CHANGELOG.md).
 
+The install instructions name no patch version: depend on `from: "1.0.0"` and take the newest
+1.x.
+
+To release: add the version's section at the top of `CHANGELOG.md`, then run
+`scripts/check-version.sh <tag>` before creating the tag. It fails when this README or a file in
+`docs/` names a pre-release version or a version newer than the tag, or when the changelog's
+first heading is not the tag's version. CI runs it again on the pushed tag.
+
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 260 tests, none skipped
+scripts/test.sh                     # swift test, at least 420 tests, none skipped
 scripts/check-example.sh            # builds CounterApp and runs its scenarios in the Simulator
-scripts/check-example-footprint.sh  # builds the iOS example in Debug and Release; checks the Release footprint
+scripts/check-example.sh UIKitCounterApp             # the same for the UIKit example
+scripts/check-example-footprint.sh                   # builds CounterApp in Debug and Release; checks the Release footprint
+scripts/check-example-footprint.sh UIKitCounterApp   # the same for the UIKit example
 scripts/check-host-build.sh         # -c release with and without the HeadlessHost trait, headless included
+scripts/check-version.sh <tag>      # before a release: the docs and the changelog agree with the tag
 ```
 
 `scripts/check-example.sh` needs Xcode and an iOS Simulator runtime, so `scripts/test.sh` does

@@ -4,6 +4,80 @@ This project follows [Semantic Versioning](https://semver.org). From 1.0.0 on, o
 version breaks the Swift API. The wire protocol has its own version, `HeadlessProtocol.version`:
 every 1.x release speaks version 1.
 
+## 1.0.1 (2026-10-02)
+
+UIKit adoption, and fixes for the findings of four more outside adoptions (Adoptions 4 to 7 in
+`ADOPTION-FEEDBACK.md`, aiarcheology#1020). No breaking change: every 1.0.0 signature is unchanged,
+new parameters come as overloads or with defaults, and a fixture written as a 1.0.0 adopter would
+write it compiles against both (`SourceCompatibility100Tests`). Wire protocol version 1.
+
+**Added**
+
+- **`HeadlessKitUIKit`**, a new product: the in-app wiring for a UIKit app.
+  `HeadlessUIKit.serve(when:appMoves:endpointFile:onStatus:application:)` starts the process's one
+  server, keeps it, reports `HeadlessStatus` and honors `HeadlessRefusal`, as `.headless` does
+  for SwiftUI; the app keeps its views and is driven live. `HeadlessUIKit.settle(in:timeout:)`
+  waits until the main queue has drained and no view controller is in transition; `serve`
+  installs it as the session's settle. A UIKit app links `HeadlessKit` and `HeadlessKitUIKit`.
+- **A settle after each handler.** `HeadlessSession(application:defaultWaitTimeout:pollInterval:appMoves:settle:)`
+  awaits `settle` after an action's handler returns and before it reads the landing and the
+  screen. The 1.0.0 initializer is unchanged and reads at once.
+- **`HeadlessWait.mainQueueDrained()`**: one turn of the main queue, for a handler or a settle
+  whose effect is dispatched to the main queue.
+- **`headless up --launch <file>`** launches the way a scenario does: the file is a scenario (the
+  `launch` block of the installation `--state` names) or a bare launch block. A project's own `up`
+  options apply on top; a project option named `launch` wins, and the tool says so.
+- **`environment` in a launch block**: variables for the app's process, on every launch.
+  `HeadlessLaunchPreparation.environment`, with an initializer that takes it, for a
+  `HeadlessProject` of your own.
+- **A directory as a `stage` source.** It replaces the destination whole on each launch; a
+  symlink anywhere inside it is refused.
+- **Why a launch exited.** When the app exits before it listens, the tool prints the end of the
+  app's standard error and the newest crash report for its executable, with its exception and
+  termination lines.
+- `Examples/UIKitCounterApp`: a navigation stack, an alert, a bar button and a stepper, driven
+  live with animations on. `scripts/check-example.sh` and `scripts/check-example-footprint.sh`
+  take the example's name; CI checks the Release footprint of both examples.
+- `scripts/check-version.sh <tag>`, run before tagging and by CI on a pushed tag: the README and
+  `docs/` name no pre-release version and none newer than the tag, and this file's first heading
+  is the tag's version. `DocsReferenceTests` holds the docs to the same rules.
+- **Docs.** `docs/UIKIT.md`, "Adopt in a UIKit app". README: the deployment-target floor, adding
+  the package by editing `project.pbxproj`, apps whose screens live in a local package, placement
+  at the composition root, loads on appear and at launch, timers, the network. `docs/API.md`:
+  `HeadlessWait` and both in-app entry points with their full declarations.
+
+**Changed**
+
+- `HeadlessStatus` is declared in `HeadlessKitTransport`, shared by both in-app products;
+  `HeadlessKitUI.HeadlessStatus` and `HeadlessKitUIKit.HeadlessStatus` are type aliases, so
+  existing code compiles unchanged.
+- The docs pin no patch version: install with `from: "1.0.0"`. No release-candidate string remains
+  in the README or `docs/`.
+
+**Behavior changes**
+
+- **`open` in the `map` result is narrower.** A transition is `open` only when `goto` would take
+  it now: its action has that single target, no required parameter, and is the only such action on
+  the screen. 1.0.0 also marked one `goto` would refuse; it is now `available`.
+- **`undeclaredTransition` on the action's own route says the move did not happen**: `the app is
+  still on 'commits'. Either the handler's navigation had no effect, or the handler returned
+  before it finished (await it, or settle). If staying is a real outcome, add .stays …`. 1.0.0
+  led with `add .stays`. A scenario that matches the old message needs the new text.
+- `actionFailed` carries a `LocalizedError`'s `errorDescription` when the error has one; 1.0.0
+  sent `String(describing:)` for every error.
+- `headless exec` prints the same one-line JSON object with its members in a reader's order:
+  `ok`, `error`, `route`, `state`, `result`, `execution`, `context` first, `id` and `actions`
+  last. It parses to the same object; only a consumer that compared the text sees a difference.
+- `headless test` keeps a `headless.json` build quiet when it succeeds: it prints `Building…`, and
+  the build's output only on failure. `headless build` is as verbose as before.
+- **The lint is stricter and reports everything at once.** `test --lint`, and the check before
+  `test`, report every finding of a file in one pass under the scenario's name; 1.0.0 stopped at
+  the first schema-rule or pointer mistake. A `goto` is reachable only through a catalog entry
+  with no required parameter; a `perform`'s landings come only from the entries that accept its
+  arguments; and a map file's problems are refused before the `--coverage` prerequisite and before
+  the scenarios are looked for. A scenario that could never pass may now fail the check where
+  1.0.0 let it through to the run.
+
 ## 1.0.0-rc.3 (2026-10-01)
 
 A move model for the navigation findings of the three adoptions (`ADOPTION-FEEDBACK.md`,

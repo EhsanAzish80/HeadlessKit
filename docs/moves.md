@@ -1,7 +1,8 @@
 # Moves: what an action declares can happen after it
 
-Design note for HeadlessKit 1.0.0-rc.3 (aiarcheology#1017). It replaces the scalar `navigatesTo`
-and the map's per-action transitions of 1.0.0-rc.2. [API.md](API.md) is the reference; this note
+Design note for HeadlessKit 1.0.0 (aiarcheology#1017). It replaces the scalar `navigatesTo`
+and the map's per-action transitions of the release candidate before it. Below, "rc.2" is that
+release candidate and "rc.3" is the build that became 1.0.0. [API.md](API.md) is the reference; this note
 says why the model is shaped this way and what it rejected.
 
 ## The problem
@@ -189,7 +190,11 @@ back to the origin). Then the handler runs, and a landing outside `accepted` fai
 accepted after the app's own moves: none; if the app may do this, add .route("syncUps") to the
 outcomes of 'tick' on 'meeting/record'`. The last clause names the exact declaration to add (the
 landed route, the action and the route it ran on): it is the migration aid for the `.stays` default.
-A landing on the origin asks for `add .stays to the outcomes of 'tick' on 'meeting/record'`; a
+A landing on the origin says instead that the move did not happen (`the app is still on
+'meeting/record'. Either the handler's navigation had no effect, or the handler returned before it
+finished (await it, or settle). If staying is a real outcome, add .stays to the outcomes of 'tick'
+on 'meeting/record'`): after 1.0.0 it no longer leads with `add .stays`, because an action that
+declared only moves and stayed usually has a handler to fix, not a declaration. A
 landing on a route a non-empty map does not declare asks first to `declare route 'X' in the map`,
 since an outcome to it would be a map problem.
 
@@ -225,9 +230,10 @@ It is read when the screen's actions are, before the handler, and travels in the
 So `startMeeting` keeps its three-outcome declaration, and `goto meeting/record` works whenever the
 screen narrows it to the record screen.
 
-The `map` result marks a route's projected transition `open` when the current screen offers that
-action with exactly that singleton outcome, and `available` when the offered action's effective set
-contains it among others.
+The `map` result marks a route's projected transition `open` when `goto` would take it now (rule
+5: the offered action's effective set is exactly that singleton, it has no required parameter, and
+it is the only such action), and `available` when the offered action can land there but `goto`
+would not take it. In 1.0.0, `open` did not look at parameters or at a second candidate.
 
 ## Parameters
 
@@ -270,8 +276,10 @@ a step that expects an `error` (a scenario may test `unknownAction` on purpose):
 *Start-dependent*, which narrow the same checks to the routes the step can start on, and add
 **impossible expectation**, with accepted sets computed with `oneHop` (the wider mode, so
 `test --app-moves off` stays covered):
-- a `perform` whose `expect route Y` is outside every candidate's accepted set for its entry;
-- a `goto X` where X is neither a candidate start nor a target of any entry on a candidate start, or
+- a `perform` whose `expect route Y` is outside every candidate's accepted set for its entry,
+  counting only the entries that accept the step's arguments (after 1.0.0);
+- a `goto X` where X is neither a candidate start nor a target of any entry on a candidate start
+  that has no required parameter (after 1.0.0: `goto` runs its action with no arguments), or
   whose `expect route Y` is outside {X} ∪ one hop (or C, when X is a candidate start);
 - a `wait route X` whose `expect route Y` is not X;
 - a step with no command (a `state` read) whose `expect route Y` is outside C.

@@ -4,7 +4,8 @@ The Swift API an app uses to be driven headless, and the parts of the transport 
 app or a test touches. Most examples come from `Examples/CounterApp`: a counter with a Settings
 sheet, two routes, a parameterized action and a navigation map with a catalog. Where CounterApp
 has no case to show (a constraint, an action with several outcomes), the example is an adopter's
-meeting app, SyncUps. `docs/SCENARIOS.md` covers the scenario files that drive it.
+meeting app, SyncUps. `docs/SCENARIOS.md` covers the scenario files that drive it, and
+[UIKIT.md](UIKIT.md) adopting in a UIKit app.
 
 Everything here compiles only in a configuration that defines `DEBUG` (or with the `HeadlessHost`
 trait); see "Release footprint" in the README. Write the adapter inside `#if DEBUG`.
@@ -22,10 +23,12 @@ The app as the session drives it. `@MainActor` and `AnyObject`: a class, read on
 | `var navigationMap: NavigationMap` | `.empty` | Once, on first use; the session keeps that value. The handshake, `goto`, `wait route`, `map` and every action's resolution and landing check use it. |
 
 `currentScreen()` derives the screen from the app's own state on every call. Keep no separate
-navigation stack in the adapter: it would drift from the app. Views do not run in headless mode,
-so every navigation fact the adapter reads (a selected tab, a navigation path, a sheet's flag) must
-live in a model, not in a view's `@State`. CounterApp keeps its sheet's flag in the model, and the
-view binds to it:
+navigation stack in the adapter: it would drift from the app. In a SwiftUI app served with
+`.headless`, views do not run in headless mode, so every navigation fact the adapter reads (a
+selected tab, a navigation path, a sheet's flag) must live in a model, not in a view's `@State`.
+(A UIKit app keeps its views and reads the route from its view controllers:
+[UIKIT.md](UIKIT.md#derive-the-route-from-the-controllers).) CounterApp keeps its sheet's flag in
+the model, and the view binds to it:
 
 ```swift
 @MainActor @Observable
@@ -70,7 +73,9 @@ One screen as a client sees it. `@MainActor`.
 pointer (`/state/count`). Leave out images and secrets.
 
 `actions()` lists what a user could do here now. An action the UI would disable is absent, not
-present and failing.
+present and failing. The exception is a control that the action's own argument enables, such as
+an Add button that is disabled while its text field is empty: keep one action that takes the
+text, and throw `invalidArgument` from the handler for a value the UI would not accept.
 
 ```swift
 enum CounterRoute: String { case counter, settings }
@@ -105,9 +110,9 @@ are in [Moves](#moves).
 
 The handler calls the same model methods the view calls for this action, and returns once their
 effect has completed. When the effect is asynchronous, await it: a readiness signal, never a
-duration. `HeadlessWait.until(timeout:pollInterval:_:)` polls a condition on the main actor and
-returns `false` on timeout, for a handler that has nothing better to await. The response is built
-after the handler returns, so its `state` is the state after the action.
+duration. For a handler that has nothing better to await, [HeadlessWait](#headlesswait) polls a
+named condition, or lets the main queue drain. The response is built after the handler returns
+(and after the session's `settle`, when it has one), so its `state` is the state after the action.
 
 What the handler returns lands in the response's `result`; `nil` leaves `result` out. Throwing
 fails the command (see [Errors](#errors)), and the effect the handler already had stays.
@@ -158,7 +163,7 @@ After the type, the constraints, each only on the kinds it applies to:
 
 The bounds are inclusive, and either may be set alone: `'value' must be at least 1, got 0`,
 `'value' must be at most 10, got 11`. A client reads the constraints from the action's spec, so
-it learns the valid values without failing; a client older than 1.0.0-rc.3 ignores them, and
+it learns the valid values without failing; a client older than 1.0.0 ignores them, and
 the session still enforces them.
 
 A constraint that cannot apply is a declaration problem, not a refused value: `allowed` on
@@ -206,10 +211,10 @@ A failed command still answers with the whole current screen, plus `ok: false` a
 | `unknownCondition` | the session | `wait` names a condition neither the app nor the built-in `route` defines. |
 | `unreachable` | the session | `goto`: no offered action, or several, has that route as its single outcome, or the one that does has a required parameter. |
 | `invalidArgument` | the session, `Arguments`, a handler | An argument the parameters refuse (its name, its presence, its type, `allowed` or the bounds); a `wait` timeout that is not positive or exceeds 600 s; a route the navigation map does not declare, in `goto` or `wait route`; a handler refusing a value. |
-| `actionFailed` | the session | A handler or a wait condition threw an error that is not a `HeadlessError`. The message is `String(describing: error)`. |
-| `undeclaredTransition` | the session | An action's handler returned and the app landed on a route the action does not declare. The message names the outcome to add. |
+| `actionFailed` | the session | A handler or a wait condition threw an error that is not a `HeadlessError`. The message is the error's `LocalizedError.errorDescription` when it has one, the text the app would show; otherwise `String(describing: error)`. A session's `settle` that throws such an error answers `settle failed: …`. |
+| `undeclaredTransition` | the session | An action's handler returned and the app landed on a route the action does not declare. The message names the outcome to add; for a landing on the route the action ran on, it says the move did not happen. |
 | `invalidDeclaration` | the session | The adapter's declaration is wrong: the navigation map has problems, a live action's spec is not where the map says it must be or does not resolve, or a wait condition's parameters are invalid. Refused before any handler runs. |
-| `timeout` | the session | A `wait` condition did not hold within the timeout. |
+| `timeout` | the session | A `wait` condition did not hold within the timeout. Also what `HeadlessUIKit.settle` throws when UIKit does not settle. |
 | `unauthorized` | the transport | A wrong token, or no hello within the handshake timeout (10 s by default). In the hello's error line, then the connection closes. |
 | `protocolMismatch` | the transport | The client's protocol version is not the server's. In the hello's error line, then the connection closes. |
 | `busy` | the transport | Another client is connected: one controller at a time. In the hello's error line, then the connection closes. |
@@ -248,6 +253,64 @@ has that route: `wait route route=settings` on the command line,
 navigation map, a route the map does not declare is refused at once with `invalidArgument`
 rather than waited out.
 
+## HeadlessWait
+
+Two waits for a handler whose effect is not something it can `await`.
+
+```swift
+public enum HeadlessWait {
+	@MainActor
+	public static func until(
+		timeout: Duration,
+		pollInterval: Duration = .milliseconds(50),
+		_ condition: @MainActor () throws -> Bool
+	) async throws -> Bool
+
+	@MainActor
+	public static func mainQueueDrained() async
+}
+```
+
+`until` evaluates `condition` now, then every `pollInterval`, until it holds or `timeout` passes.
+It returns `true` when the condition held and `false` on timeout: the timeout is an upper bound on
+a named condition, never the thing waited for. Both durations are `Duration` values
+(`.seconds(5)`, `.milliseconds(200)`), not a number of seconds as in a `wait` command. It throws
+whatever `condition` throws, and `CancellationError` when the task is cancelled, so the call is
+`try await`. In a handler:
+
+```swift
+HeadlessAction("open-deep-link") { [router] arguments in
+	router.open(try arguments.string("url"))
+	// The router pushes the screen a moment later: wait for the screen, not for a duration.
+	guard try await HeadlessWait.until(timeout: .seconds(5), { router.path.isEmpty == false }) else {
+		throw HeadlessError(.timeout, "the deep link opened no screen within 5 s")
+	}
+	return nil
+}
+```
+
+`mainQueueDrained()` is one turn of the main queue: it returns once everything already enqueued
+on it has run. It is the readiness signal for an effect that is dispatched to the main queue
+instead of awaited: `DispatchQueue.main.async` in a view model, Combine's
+`receive(on: DispatchQueue.main)`, RxSwift's `MainScheduler`. Such an effect often has no
+condition to poll (the new value may equal the old one), and without the wait the response shows
+the state before the action, with `ok: true`.
+
+```swift
+HeadlessAction("press") { [calculator] arguments in
+	calculator.press(try arguments.string("key"))
+	await HeadlessWait.mainQueueDrained()
+	return nil
+}
+```
+
+It catches only the work enqueued before the call. A block that enqueues another is a chain of
+hops, and the second may still be pending: wait for a named condition with `until` instead. Work
+on a background queue or behind a timer is not waited for at all.
+
+To drain after every handler without writing it in each, give the session a `settle`
+([HeadlessServer](#headlessserver)). `HeadlessUIKit.serve` does that for a UIKit app.
+
 ## Responses and execution
 
 Every command answers with the whole current screen, so a client never needs a second round trip:
@@ -264,7 +327,7 @@ Every command answers with the whole current screen, so a client never needs a s
 
 `execution.action` is the action that ran; for `goto`, the action it took. `origin` is the route it
 ran on, so `origin` and `route` together say where it went. `milliseconds` times the handler's
-await only, rounded, including any readiness it awaited. `execution` is present when the handler
+await only, rounded, including any readiness it awaited and not the session's `settle`. `execution` is present when the handler
 failed too. It is absent when no handler ran: `state`, `help`, `map`, `wait`, a `goto` to the
 route the app is already on, and a `perform` or `goto` refused before its handler
 (`unknownAction`, `invalidDeclaration`, an argument the parameters refuse).
@@ -290,17 +353,44 @@ WindowGroup {
 }
 ```
 
-`.headless(when:endpointFile:onStatus:application:)` returns the view unchanged, or, when `when`
-is true, a `HeadlessServerView` in its place. `when` defaults to `HeadlessLaunch.isRequested`.
-Apply it where the application's objects are in reach: when a model lives in the SwiftUI
-environment (a SwiftData `ModelContext`, an `@Environment` object), put the modifier inside the
-view that reads it, not on the `WindowGroup`.
+```swift
+extension View {
+	func headless(
+		when requested: Bool = HeadlessLaunch.isRequested,
+		endpointFile: URL = HeadlessEndpoint.defaultFile,
+		onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
+		application: @escaping @MainActor () throws -> any HeadlessApplication
+	) -> some View
+}
 
-`HeadlessServerView(appMoves:endpointFile:onStatus:application:)` is the same thing as a view, for
-an app with a separate headless `App`. `appMoves` defaults to the launch's `-headlessAppMoves`.
+HeadlessServerView(
+	appMoves: AppMoves = HeadlessLaunch.current.appMoves,
+	endpointFile: URL = HeadlessEndpoint.defaultFile,
+	onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
+	application: @escaping @MainActor () throws -> any HeadlessApplication
+)
+```
 
-- `application` runs once, on the main actor, when the server starts. Throw `HeadlessRefusal(_:)`
-  from it to refuse serving, for example against a production backend.
+`.headless` returns the view unchanged, or, when `requested`, a `HeadlessServerView` in its
+place. Apply it at the composition root, where the application's objects are in reach: when a
+model lives in the SwiftUI environment (a SwiftData `ModelContext`, an `@Environment` object), put
+the modifier inside the view that reads it, not on the `WindowGroup`. The postfix form writes the
+view once:
+
+```swift
+RootView(container: container)
+	#if DEBUG
+	.headless { AppHeadless(container: container) }
+	#endif
+```
+
+`HeadlessServerView` is the same thing as a view, for an app with a separate headless `App`.
+`appMoves` defaults to the launch's `-headlessAppMoves`.
+
+- `application` is synchronous and may throw. It runs once, on the main actor, when the server
+  starts, and returns the application to serve. Throw `HeadlessRefusal(_:)` from it to refuse
+  serving, for example against a production backend. It is also the place for what the root view
+  would have done on appear, such as starting the first load.
 - `endpointFile` is where the server publishes `{host, port, token}`; by default
   `HeadlessEndpoint.defaultFile`, `Headless/endpoint.json` in Application Support. An iOS app
   keeps the default. An unsandboxed Mac app passes its own file.
@@ -309,7 +399,14 @@ an app with a separate headless `App`. `appMoves` defaults to the launch's `-hea
   process ends. A second window shows the same status. The first view's arguments are the ones
   used.
 
-`HeadlessStatus` is what the view shows, one line:
+The session these two make has no `settle`: a response is read as soon as the handler returns.
+A handler whose effect is dispatched to the main queue ends with
+`await HeadlessWait.mainQueueDrained()` ([HeadlessWait](#headlesswait)).
+
+`HeadlessStatus` is what the view shows, one line. It is one type for both in-app products,
+declared in `HeadlessKitTransport`; `HeadlessKitUI.HeadlessStatus` and
+`HeadlessKitUIKit.HeadlessStatus` are type aliases of it, so `import HeadlessKitUI` or
+`import HeadlessKitUIKit` alone reaches it:
 
 | Case | Meaning |
 |-|-|
@@ -318,9 +415,28 @@ an app with a separate headless `App`. `appMoves` defaults to the launch's `-hea
 | `.refused(String)` | `application` threw a `HeadlessRefusal`. Final. |
 | `.failed(String)` | `application` threw another error, the server did not start, or it stopped after listening. Final. |
 
+## Serving it: HeadlessKitUIKit
+
+A UIKit app keeps its views and calls one function once its window exists:
+
+```swift
+import HeadlessKitUIKit   // under #if DEBUG
+
+HeadlessUIKit.serve { try AppHeadless(window: window) }
+```
+
+| Member | What it does |
+|-|-|
+| `HeadlessUIKit.serve(when:appMoves:endpointFile:onStatus:application:)` | Starts the process's one server when the launch asked for headless mode, keeps it for the process's life, reports `HeadlessStatus` to `onStatus` (by default it prints the line), and honors `HeadlessRefusal`. Its session awaits `settle` after each action's handler. |
+| `HeadlessUIKit.settle(in:timeout:)` | Waits until the main queue has drained and no view controller is in transition. Throws `timeout` when one still is. |
+
+[UIKIT.md](UIKIT.md) has the full declarations, where to call `serve`, how to derive the route
+from view controllers, what an action calls for each control, and what `settle` does not wait for.
+
 ## HeadlessServer
 
-The loopback JSON Lines server `HeadlessServerView` runs, for an app that serves without SwiftUI:
+The loopback JSON Lines server that `HeadlessServerView` and `HeadlessUIKit.serve` run. Use it
+directly only when neither fits; a UIKit app uses `HeadlessUIKit.serve`:
 
 ```swift
 let server = HeadlessServer(
@@ -338,8 +454,24 @@ listener that was ready fails or the system cancels it; by then the server has s
 connections are closed and the endpoint file is removed. It is not called for `stop()`, and
 nothing is retried. `HeadlessServerView` reports it as `.failed`.
 
-`HeadlessSession(application:defaultWaitTimeout:pollInterval:appMoves:)` runs the commands, one
-at a time; the defaults are 30 s, 50 ms and `.oneHop`.
+`HeadlessSession` runs the commands, one at a time. It has two initializers:
+
+```swift
+HeadlessSession(application: any HeadlessApplication, defaultWaitTimeout: Duration = .seconds(30),
+	pollInterval: Duration = .milliseconds(50), appMoves: AppMoves = .oneHop)
+HeadlessSession(application: any HeadlessApplication, defaultWaitTimeout: Duration = .seconds(30),
+	pollInterval: Duration = .milliseconds(50), appMoves: AppMoves = .oneHop,
+	settle: @escaping @MainActor () async throws -> Void)
+```
+
+`settle` is awaited after an action's handler returns, for `perform` and for the action `goto`
+takes, before the session reads where the app landed and what it shows. It is the place for an
+app whose handlers start work that finishes a moment later:
+`HeadlessSession(application: app, settle: { await HeadlessWait.mainQueueDrained() })`. It is not
+awaited when the handler throws, nor for a command that runs no handler (`state`, `help`, `map`,
+`wait`). A `HeadlessError` it throws is the command's error; any other becomes `actionFailed`
+(`settle failed: …`). Without `settle`, the first initializer, the session reads at once, as 1.0.0
+did.
 
 ## HeadlessLaunch
 
@@ -358,8 +490,10 @@ How the process was launched, read from its arguments:
 | `init(arguments:environment:)` | Reads a launch, throwing `HeadlessRefusal` where `current` stops. |
 
 Use `HeadlessLaunch.isRequested` to substitute what nobody can answer headless, such as a system
-permission prompt, a clock the adapter must control, or a backend: under `#if DEBUG`, in the
-`App`'s `init`, before the models are built.
+permission prompt, a clock the adapter must control, or a backend: under `#if DEBUG`, at the
+composition root, before the models are built. That is the `App`'s `init` in a SwiftUI app with
+one `App`, the function that builds the dependencies in an app with a container, and
+`application(_:didFinishLaunchingWithOptions:)` in a UIKit app.
 
 ## Driving it in-process: InProcessDriver
 
@@ -480,14 +614,14 @@ never the handler. On the wire:
 | Field | Meaning |
 |-|-|
 | `name`, `summary`, `parameters` | As declared. |
-| `outcomes` | Each outcome as `{"to": "<route>"}` or `{"stays": true}`, with `"condition"` when it is not empty. In Swift, `outcomes` is `nil` only when decoded from a peer older than 1.0.0-rc.3: unknown, never read as `.stays`. |
+| `outcomes` | Each outcome as `{"to": "<route>"}` or `{"stays": true}`, with `"condition"` when it is not empty. In Swift, `outcomes` is `nil` only when decoded from a peer older than 1.0.0: unknown, never read as `.stays`. |
 | `navigatesTo` | A projection for older peers, sent only when `outcomes` is exactly one `.route`. In Swift, a computed property. A map file's catalog entries leave it out. |
 | `problem` | Present only on an offered action whose declaration does not resolve: why. The session refuses that action until the adapter is fixed. |
 
 An offered action that does not resolve is still listed, so the failure shows before anyone
 performs it: with its inline spec or its catalog entry, or, when it has neither, as
 `{"name", "summary": "", "parameters": [], "outcomes": []}`, each with `problem`. A client older
-than 1.0.0-rc.3 sees no destination for an action with several outcomes, and no constraints; the
+than 1.0.0 sees no destination for an action with several outcomes, and no constraints; the
 session still enforces both.
 
 ### RouteDeclaration and NavigationMap
@@ -530,7 +664,7 @@ entry with no outcomes, or with two outcomes of one target; an outcome or an app
 the map does not declare; `.stays` among app moves; or a parameter declared twice, or with a
 constraint that cannot apply ([ParameterSpec](#parameterspec)).
 
-While the map has problems, or carries action edges read from a map file older than 1.0.0-rc.3
+While the map has problems, or carries action edges read from a map file older than 1.0.0
 ([the map file](#the-map-command-and-the-checked-in-map-file)), every `perform` and `goto` fails
 with `invalidDeclaration` (`the navigation map is invalid: …`). `state`, `help`, `map` and `wait` still work, and the `map` result
 lists the problems.
@@ -567,8 +701,9 @@ targets of the `appMoves` declared on those routes, when the map is not empty an
 `.route` to itself), even when an app move leads back there. The formula is in
 [moves.md](moves.md#the-sessions-acceptance-rule).
 
-After the handler returns, the session reads `currentScreen().route`. A handler that throws is not
-checked: its error is the answer. A landing outside the accepted routes fails the command with
+After the handler returns, the session awaits its `settle`, when it has one
+([HeadlessServer](#headlessserver)), then reads `currentScreen().route`. A handler that throws is
+not checked: its error is the answer. A landing outside the accepted routes fails the command with
 `undeclaredTransition`, after the handler's effect: the response shows where the app landed, and
 the message says what was accepted and which declaration would accept it:
 
@@ -577,9 +712,19 @@ the message says what was accepted and which declaration would accept it:
 ```
 
 Without a map, the moves part reads `none (no navigation map)`; with `AppMoves.off`,
-`none (app moves off)`. A landing on the route the action ran on ends with `add .stays to the
-outcomes of 'x' on 'r'`; a landing on a route a non-empty map does not declare ends with
+`none (app moves off)`. A landing on a route a non-empty map does not declare ends with
 `declare route 'X' in the map, then add .route("X") to the outcomes of 'x' on 'r'`.
+
+A landing on the route the action ran on reads differently. The action declared only moves and
+none happened, so the declaration is usually right and the handler is not:
+
+```
+'open-filter' on 'commits' landed on 'commits'; declared: filter; accepted after the app's own moves: none; the move did not happen: the app is still on 'commits'. Either the handler's navigation had no effect, or the handler returned before it finished (await it, or settle). If staying is a real outcome, add .stays to the outcomes of 'open-filter' on 'commits'
+```
+
+Check the handler first: a call that did nothing (UIKit's `present` from a controller outside the
+window), or navigation that finishes after the handler returns. Add `.stays` only when staying
+is a real outcome.
 
 The hop comes from `AppMoves`. `.oneHop`, the default, adds one hop, never a chain. `.off` adds
 nothing, so only what the action declares is accepted: a map audit, where every failure is a
@@ -611,8 +756,12 @@ by `goto` when the screen narrows it to one with `narrowedTo:`.
 
 `map` answers the declaration marked against the present. Each route has `route`, `summary`,
 `current`, its `transitions`, and, when the map has a catalog, its `actions`. On the current route
-a transition is `open` when the screen offers its action with exactly that single outcome, and
-`available` when the action's effective outcomes include it among others. `undeclared` lists, as
+a transition is `open` when `goto` would take it now: the screen offers its action, the action's
+effective outcomes have exactly that single target, it has no required parameter, and no other
+offered action qualifies for the same route. It is `available` when the screen offers the action
+and it can land there, but `goto` would not take it (other outcomes, a required parameter, or two
+candidates): use `perform`. Both marks assume a valid declaration; `goto` refuses everything while
+`problems` is not empty. `undeclared` lists, as
 `{action, to}`, each outcome of the current screen's actions to a route the map does not declare;
 it is empty without a map.
 `problems` lists the map's own problems, then one line per action on the current screen that does
@@ -630,31 +779,49 @@ swift run --package-path <kit> headless down
 ```
 
 Regenerate it whenever the adapter's map changes. Its catalog entries carry no `navigatesTo`: the
-outcomes say it, and a peer older than 1.0.0-rc.3 ignores `actions`. One that is present is
+outcomes say it, and a peer older than 1.0.0 ignores `actions`. One that is present is
 ignored.
 
-A map file written before 1.0.0-rc.3 still reads, as a map without a catalog whose action edges are
-kept as written, so a host's route checks accept it. An app must not serve such a map: the session
-cannot hold a landing to an edge no outcome set holds, so `perform` and `goto` fail with
-`invalidDeclaration` (`route 'home' carries action edges from an rc.2 map file; declare them as
-outcomes`) and the `map` result lists it among its `problems`. `NavigationMap.problems` does not.
+A map file written by a release candidate before 1.0.0 still reads, as a map without a catalog
+whose action edges are kept as written, so a host's route checks accept it. An app must not serve
+such a map: the session cannot hold a landing to an edge no outcome set holds, so `perform` and
+`goto` fail with `invalidDeclaration` and the `map` result lists it among its `problems`.
+`NavigationMap.problems` does not.
 
-### Behavior changes in 1.0.0-rc.3
+### Behavior changes after 1.0.0
 
-- **An action that declares no outcomes now stays, also in an app without a map**; rc.2 did not
-  check it there. If the app moves, the action fails with `undeclaredTransition`, and the message
-  names the declaration to add. Migration: `navigatesTo: "x"` becomes `outcomes: [.route("x")]`;
-  a moving action without `navigatesTo` lists its outcomes.
+No Swift API breaks. What an adopter of 1.0.0 can notice:
+
+- `open` in the `map` result is narrower: 1.0.0 marked a transition `open` when the action had
+  that single outcome, also when `goto` would refuse it (a required parameter, a second
+  candidate). Such a transition is now `available`.
+- `undeclaredTransition` for a landing on the action's own route says the move did not happen,
+  instead of leading with `add .stays`. A scenario that matches the old text needs the new one.
+- `actionFailed` carries a `LocalizedError`'s description; 1.0.0 sent `String(describing:)` for
+  every error.
+- `headless exec` prints the same JSON object with its members in a reader's order, `actions`
+  last; `headless test` keeps a successful build's output quiet; and `test --lint` reports every
+  finding of a file at once and is stricter about `goto` and landings
+  ([SCENARIOS.md](SCENARIOS.md#the-static-check)).
+
+### Behavior changes in 1.0.0
+
+Against the release candidates before it, for an adapter written for one of them:
+
+- **An action that declares no outcomes now stays, also in an app without a map**; before, it was
+  not checked there. If the app moves, the action fails with `undeclaredTransition`, and the
+  message names the declaration to add. Migration: `navigatesTo: "x"` becomes
+  `outcomes: [.route("x")]`; a moving action without `navigatesTo` lists its outcomes.
 - An action may land on the route it ran on when it declares that (`.stays`, or a `.route` to
-  itself); rc.2 failed a declared self-edge once a map existed.
-- One declaration per action: rc.2's `navigatesTo` silently overrode the map's edges for the same
-  action, and a staying-or-moving action could not be declared.
+  itself); before, a declared self-edge failed once a map existed.
+- One declaration per action: before, `navigatesTo` silently overrode the map's edges for the
+  same action, and a staying-or-moving action could not be declared.
 - `goto` takes an action whose effective outcomes have the single target, in either place a
-  declaration lives; rc.2 read only `navigatesTo`.
+  declaration lives; before, it read only `navigatesTo`.
 - An offered action whose declaration does not resolve, or any action while the map has problems,
   is refused with the new `invalidDeclaration` before its handler runs.
 
-| rc.2 | rc.3 |
+| Before 1.0.0 | 1.0.0 |
 |-|-|
 | `HeadlessAction(..., navigatesTo: x)` | `HeadlessAction(..., outcomes: [.route(x)])`, or a catalog entry |
 | an action with map edges and no `navigatesTo` | the edges' targets as its outcome set |
