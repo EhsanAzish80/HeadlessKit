@@ -26,7 +26,9 @@ enum HeadlessReportText {
 	/// its command as `scenario` writes it (`${…}` unresolved), then where the handler that ran
 	/// started and where the app was after. A `goto` names the action that took it when that is
 	/// not the route's own name (`goto drawer via open-drawer: home → drawer`). When no handler ran
-	/// only the route after is shown (`→ home`), and nothing when the app did not answer.
+	/// only the route after is shown (`→ home`), and nothing when the app did not answer. A step that
+	/// passed because the app answered with the error it expects says so, with the code:
+	/// `perform open-country: countries → country (actionFailed, as expected)`.
 	static func line(for step: StepReport, in scenario: Scenario) -> String {
 		let skipped = step.skipped ? " (\(StepReport.skippedNote))" : ""
 		var command = step.command
@@ -45,7 +47,9 @@ enum HeadlessReportText {
 		case (_, nil):
 			outcome = ""
 		}
-		return "  \(mark(for: step)) \(step.location) \(command)\(skipped)\(outcome)"
+		// An error fails a step unless the step expects it: one that passed with a code expected it.
+		let expectedError = step.passed && step.skipped == false ? step.errorCode.map { " (\($0), as expected)" } ?? "" : ""
+		return "  \(mark(for: step)) \(step.location) \(command)\(skipped)\(outcome)\(expectedError)"
 	}
 
 	/// The scenario step `report` is for. `nil` for a report no step wrote: the run's own

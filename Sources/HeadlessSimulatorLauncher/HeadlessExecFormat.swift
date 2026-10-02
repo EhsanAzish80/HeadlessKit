@@ -46,9 +46,10 @@ enum HeadlessExecFormat: String, CaseIterable, Sendable {
 	/// A response document as one line of JSON, its top-level members ordered for a reader:
 	/// `leadingKeys` (those present), then any other member by name, then `trailingKeys`. Every
 	/// value is its `jsonString` (sorted keys), so the line parses to the same object as
-	/// `document.jsonString`. Anything but an object prints as its `jsonString`.
-	static func orderedJSON(_ document: JSONValue) -> String {
-		guard let members = document.objectValue else { return document.jsonString }
+	/// `document.jsonString`. Anything but an object prints as its `jsonString`. The top-level
+	/// members named in `omitted` are left out (`exec --no-actions`).
+	static func orderedJSON(_ document: JSONValue, omitting omitted: Set<String> = []) -> String {
+		guard let members = document.objectValue?.filter({ omitted.contains($0.key) == false }) else { return document.jsonString }
 		let fixed = Set(leadingKeys + trailingKeys)
 		let keys = leadingKeys + members.keys.filter { fixed.contains($0) == false }.sorted() + trailingKeys
 		let parts = keys.compactMap { key in

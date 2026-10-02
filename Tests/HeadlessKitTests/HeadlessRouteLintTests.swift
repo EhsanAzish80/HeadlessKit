@@ -230,6 +230,44 @@ final class HeadlessRouteLintTests: XCTestCase {
 			["declares no installations"])
 	}
 
+	/// A teardown-only key on a step is a finding like any other: under the scenario's name, at its
+	/// step, beside the file's other findings. The runner still refuses the scenario.
+	func testATeardownOnlyKeyOnAStepIsReportedWithTheRest() throws {
+		let file = try write(#"""
+		{ "schemaVersion": 1, "name": "lint-phase", "installations": { "a": {} }, "steps": [
+		  { "goto": "home", "relaunch": true },
+		  { "expect": [ { "equals": { "pointer": "/stat/count", "value": 1 } } ] },
+		  { "perform": { "action": "rename", "arguments": { "name": "${id}" } } },
+		  { "on": "b" },
+		  { "expect": [ { "matches": { "pointer": "/state/name", "regex": "(" } } ] },
+		  { "perform": { "action": "increment" }, "unless": [ { "notRoute": "home" } ] },
+		  { "perform": { "action": "increment" }, "bestEffort": true } ] }
+		"""#, to: "lint-phase.json")
+		let outcome = try XCTUnwrap(HeadlessRouteLint(map: .empty).check([file]).first)
+		guard case .checked = outcome else { return XCTFail("reported alone, as a file that does not decode: \(outcome.failures)") }
+		let roots = "(\(ScenarioLint.responseKeys.joined(separator: ", ")))"
+		XCTAssertEqual(outcome.name, "lint-phase", "under the scenario's name, not the file's")
+		XCTAssertEqual(outcome.failures, [
+			"steps[0]: a step does at most one of goto, perform, wait, relaunch",
+			"steps[1]: expect equals: pointer '/stat/count' starts with 'stat', which is not a key of the response \(roots)",
+			"steps[2]: '${id}' is never captured before this step",
+			"steps[3]: unknown installation 'b'",
+			"steps[4]: invalid regular expression (",
+			"steps[5]: unless is only allowed in teardown",
+			"steps[6]: bestEffort is only allowed in teardown"
+		])
+		XCTAssertFalse(outcome.passed)
+
+		func refused(_ step: String, as message: String, line: UInt = #line) throws {
+			let file = try write(#"{ "schemaVersion": 1, "name": "x", "installations": { "a": {} }, "steps": [ { "goto": "home" }, \#(step) ] }"#, to: "\(UUID().uuidString).json")
+			XCTAssertThrowsError(try Scenario.load(contentsOf: file), "the runner still refuses it", line: line) { error in
+				XCTAssertEqual("\(error)", message, line: line)
+			}
+		}
+		try refused(#"{ "perform": { "action": "increment" }, "bestEffort": true }"#, as: "'x' steps[1]: bestEffort is only allowed in teardown")
+		try refused(#"{ "perform": { "action": "increment" }, "unless": [ { "notRoute": "home" } ] }"#, as: "'x' steps[1]: unless is only allowed in teardown")
+	}
+
 	func testASchemaErrorIsOneReadableLine() throws {
 		let lint = HeadlessRouteLint(map: .empty)
 		func failure(_ json: String) throws -> String {

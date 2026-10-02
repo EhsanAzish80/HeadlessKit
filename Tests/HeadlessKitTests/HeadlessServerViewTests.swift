@@ -83,6 +83,67 @@ final class HeadlessServerViewTests: XCTestCase {
 		XCTAssertNil(controller.server)
 	}
 
+	// MARK: - The status a host reads
+
+	private var statusFile: URL { directory.appendingPathComponent("status.json") }
+
+	/// A refusal or a failure is published beside the endpoint file, for the host that is waiting
+	/// for an endpoint: owner-readable only, like the endpoint.
+	func testAFinalStatusIsPublishedBesideTheEndpointFile() async throws {
+		XCTAssertEqual(HeadlessEndpoint.statusFile(beside: endpointFile), statusFile)
+		await controller.start(configuration { throw HeadlessRefusal("no fixtures staged") })
+		XCTAssertEqual(HeadlessPublishedStatus.read(from: statusFile), HeadlessPublishedStatus(status: .refused, reason: "no fixtures staged"))
+		XCTAssertEqual(
+			try HeadlessCoding.makeDecoder().decode(JSONValue.self, from: Data(contentsOf: statusFile)),
+			["status": "refused", "reason": "no fixtures staged"]
+		)
+		let permissions = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: statusFile.path)[.posixPermissions] as? NSNumber)
+		XCTAssertEqual(permissions.intValue, 0o600)
+		XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["status.json"], "written in one step, nothing left beside it")
+
+		controller = HeadlessController()
+		await controller.start(configuration { throw TestFailure() })
+		XCTAssertEqual(HeadlessPublishedStatus.read(from: statusFile), HeadlessPublishedStatus(status: .failed, reason: "the fake action failed"))
+	}
+
+	/// `stop()` removes a status published beside the endpoint file, as it removes the endpoint file.
+	func testStopRemovesAStatusPublishedBesideTheEndpointFile() async throws {
+		let server = HeadlessServer(session: HeadlessSession(application: counter()), endpointFile: endpointFile)
+		_ = try await server.start()
+		try Data(#"{"status":"failed","reason":"left behind"}"#.utf8).write(to: statusFile)
+		server.stop()
+		XCTAssertFalse(FileManager.default.fileExists(atPath: statusFile.path))
+		XCTAssertFalse(FileManager.default.fileExists(atPath: endpointFile.path))
+	}
+
+	/// What an earlier launch published is removed when this one starts, and an app that serves
+	/// publishes none.
+	func testAStatusAnEarlierLaunchLeftIsRemovedOnStart() async throws {
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		try Data(#"{"status":"refused","reason":"an earlier launch's"}"#.utf8).write(to: statusFile)
+		var seenAtStart: Bool?
+		let reporting = HeadlessController.Configuration(
+			appMoves: .oneHop,
+			endpointFile: endpointFile,
+			onStatus: { [unowned self] status in
+				if status == .starting { seenAtStart = FileManager.default.fileExists(atPath: statusFile.path) }
+			},
+			application: counter
+		)
+		await controller.start(reporting)
+
+		XCTAssertEqual(seenAtStart, false, "gone before anything is reported")
+		guard case .listening(let endpoint) = controller.status else { return XCTFail("expected listening, got \(controller.status)") }
+		XCTAssertFalse(FileManager.default.fileExists(atPath: statusFile.path), "an app that serves publishes no status")
+
+		// A server that stops after listening is a failure the host may still be waiting on.
+		try XCTUnwrap(controller.server).listenerStateChanged(.failed(.posix(.ENETDOWN)), port: nil)
+		let published = try XCTUnwrap(HeadlessPublishedStatus.read(from: statusFile))
+		XCTAssertEqual(published.status, .failed)
+		XCTAssertTrue(published.reason.hasPrefix("the server stopped"), published.reason)
+		XCTAssertFalse(try String(contentsOf: statusFile, encoding: .utf8).contains(endpoint.token), "never the token")
+	}
+
 	func testStartsOnce_whenStartedAgainOrConcurrently() async throws {
 		let first = Task { await controller.start(configuration(counter)) }
 		let second = Task { await controller.start(configuration(counter)) }
@@ -114,6 +175,7 @@ final class HeadlessServerViewTests: XCTestCase {
 		}
 		XCTAssertTrue(reason.hasPrefix("the server did not start"), reason)
 		XCTAssertNil(controller.server)
+		XCTAssertFalse(FileManager.default.fileExists(atPath: blocker.appendingPathComponent("status.json").path), "a status that cannot be published is only that")
 		await controller.start(configuration(counter))
 		XCTAssertEqual(controller.status, .failed(reason), "a failure is final")
 		XCTAssertEqual(made, 1)

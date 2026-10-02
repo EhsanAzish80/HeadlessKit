@@ -75,6 +75,8 @@ package final class HeadlessController {
 		// Set before the first suspension, so a concurrent call sees it.
 		guard hasStarted == false else { return }
 		hasStarted = true
+		// What an earlier launch published must not be read as this one's. Absent is fine.
+		try? FileManager.default.removeItem(at: HeadlessEndpoint.statusFile(beside: configuration.endpointFile))
 		configuration.onStatus(status)
 		let application: any HeadlessApplication
 		do {
@@ -111,9 +113,21 @@ package final class HeadlessController {
 
 	/// A refusal or a failure is final: nothing reported after it changes the status, so a listening
 	/// that arrives after the server has already stopped is dropped.
+	///
+	/// A final status is also published beside the endpoint file
+	/// (``HeadlessEndpoint/statusFile(beside:)``), where the host that launched the app is looking:
+	/// it would otherwise wait for an endpoint that never comes.
 	package func report(_ status: HeadlessStatus, to configuration: Configuration) {
 		guard self.status.isFinal == false else { return }
 		self.status = status
+		if let published = status.published {
+			// Best effort: the status is still shown and handed to `onStatus`, and a host that does
+			// not find the file waits out its deadline as before.
+			try? HeadlessEndpoint.writeOwnerOnly(
+				try HeadlessCoding.makeEncoder().encode(published),
+				to: HeadlessEndpoint.statusFile(beside: configuration.endpointFile)
+			)
+		}
 		configuration.onStatus(status)
 	}
 }
@@ -123,6 +137,15 @@ private extension HeadlessStatus {
 		switch self {
 		case .refused, .failed: true
 		case .starting, .listening: false
+		}
+	}
+
+	/// What a final status publishes for the host; `nil` for any other.
+	var published: HeadlessPublishedStatus? {
+		switch self {
+		case .refused(let reason): HeadlessPublishedStatus(status: .refused, reason: reason)
+		case .failed(let reason): HeadlessPublishedStatus(status: .failed, reason: reason)
+		case .starting, .listening: nil
 		}
 	}
 }

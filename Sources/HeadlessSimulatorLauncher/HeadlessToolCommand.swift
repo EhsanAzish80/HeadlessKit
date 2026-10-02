@@ -22,8 +22,9 @@ enum HeadlessToolCommand: Equatable {
 	/// not yet applied: the runner applies each once, with `launchBlock(base:values:upOptions:)`,
 	/// on the base block and before any simulator operation.
 	case up(installation: String, appMoves: AppMoves, launchFile: String?, values: [String: [String]])
-	/// `command` is already read and checked against `format`.
-	case exec(installation: String, format: HeadlessExecFormat, command: Command)
+	/// `command` is already read and checked against `format`. `noActions` leaves the response's
+	/// `actions` member out of the JSON printed.
+	case exec(installation: String, format: HeadlessExecFormat, noActions: Bool, command: Command)
 	case down(installation: String)
 	case reset(installation: String)
 	/// `report` is the file `--report` names, relative to the working directory. `coverage` prints
@@ -53,7 +54,7 @@ enum HeadlessToolCommand: Equatable {
 				values: values
 			)
 		case "exec":
-			let scanned = try scan(rest, options: [.state, .format], positionals: .rest)
+			let scanned = try scan(rest, options: [.state, .format, .noActions], positionals: .rest)
 			if scanned.isHelp { return .help }
 			let format = try scanned.single(OptionSpec.format.name).map { value in
 				guard let format = HeadlessExecFormat(rawValue: value) else {
@@ -64,7 +65,11 @@ enum HeadlessToolCommand: Equatable {
 			// Everything from the command on is the app's, verbatim.
 			let command = try HeadlessCommandLine.parse(scanned.positionals)
 			try format.check(command)
-			return .exec(installation: scanned.state, format: format, command: command)
+			let noActions = scanned.flags.contains(OptionSpec.noActions.name)
+			if noActions, format != .json {
+				throw HeadlessUsageError("--no-actions leaves a member out of the JSON response; --format \(format.rawValue) prints none")
+			}
+			return .exec(installation: scanned.state, format: format, noActions: noActions, command: command)
 		case "down", "reset":
 			let scanned = try scan(rest, options: [.state], positionals: .none)
 			if scanned.isHelp { return .help }
@@ -168,6 +173,7 @@ enum HeadlessToolCommand: Equatable {
 			"    --format <format>     json (the response on one line), dot (the map result as a Graphviz graph; map only) or",
 			"                          declaration (the map as a map file, live fields dropped; map only):",
 			"                          exec --format declaration map > HeadlessMap.json",
+			"    --no-actions          Leave the actions member out of the JSON response (json format only).",
 			"  test:",
 			"    --no-build            Use the app already built instead of building first.",
 			"    --lint                Only check the scenarios: schema, JSON pointers, ${…} captures, routes against the",
@@ -235,6 +241,7 @@ enum HeadlessToolCommand: Equatable {
 		static let appMoves = OptionSpec(name: "app-moves", takesValue: true, isRepeatable: false)
 		static let launch = OptionSpec(name: launchOptionName, takesValue: true, isRepeatable: false)
 		static let format = OptionSpec(name: "format", takesValue: true, isRepeatable: false)
+		static let noActions = OptionSpec(name: "no-actions", takesValue: false, isRepeatable: false)
 		static let noBuild = OptionSpec(name: "no-build", takesValue: false, isRepeatable: false)
 		static let lint = OptionSpec(name: "lint", takesValue: false, isRepeatable: false)
 		static let coverage = OptionSpec(name: "coverage", takesValue: false, isRepeatable: false)

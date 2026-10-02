@@ -45,6 +45,11 @@ struct HeadlessToolEnvironment: Sendable {
 		.appendingPathComponent("Library/Logs/DiagnosticReports", isDirectory: true)
 	/// How long a launch that exited waits for its crash report: ReportCrash writes it afterwards.
 	var crashReportWait: Duration = .seconds(3)
+	/// How long a launched app has to publish its endpoint and accept the handshake.
+	var connectTimeout: Duration = .seconds(120)
+	/// Where `down` and a failed `test` keep a copy of a launch's standard error: the original is in
+	/// the device, and goes when the device shuts down.
+	var keptLogs: URL = FileManager.default.temporaryDirectory.appendingPathComponent("headless-launch", isDirectory: true)
 
 	static let system = HeadlessToolEnvironment(
 		processes: SystemProcesses(),
@@ -124,6 +129,12 @@ struct HeadlessSimulator: Sendable {
 	/// Launches the app in headless mode — erasing the device first when `fresh`, installing the
 	/// current build when `install` — and returns a connected client for the new endpoint.
 	func launch(options: JSONValue, fresh: Bool, install: Bool, appMoves: AppMoves) async throws -> HeadlessClient {
+		try await launchKeepingLog(options: options, fresh: fresh, install: install, appMoves: appMoves).client
+	}
+
+	/// ``launch(options:fresh:install:appMoves:)``, and where on the host the launch's standard error
+	/// is written: `nil` when it is not kept (`launchApp`).
+	func launchKeepingLog(options: JSONValue, fresh: Bool, install: Bool, appMoves: AppMoves) async throws -> (client: HeadlessClient, stderrLog: URL?) {
 		guard FileManager.default.fileExists(atPath: project.app.path) else {
 			throw HeadlessUsageError("no build at \(project.app.path); run `\(project.invocation) build` first")
 		}
@@ -175,7 +186,7 @@ struct HeadlessSimulator: Sendable {
 			try? terminate() // Best effort: the refusal is what the user must see.
 			throw error
 		}
-		return client
+		return (client, launched.logs?.appendingPathComponent(Self.stderrLog))
 	}
 
 	/// `simctl launch`, retried while a freshly erased device is still settling: its first launch
@@ -255,14 +266,7 @@ struct HeadlessSimulator: Sendable {
 	/// its standard error (where dyld's errors and a `fatalError`'s text land) and its crash report.
 	/// Empty when neither is found; never a failure of its own.
 	private func launchExitReason(_ launched: Launched) async -> [String] {
-		var lines: [String] = []
-		if let stderrFile = launched.logs?.appendingPathComponent(Self.stderrLog) {
-			let tail = HeadlessCrashReport.lastLines(of: stderrFile, count: 20)
-			if tail.isEmpty == false {
-				lines.append("  its standard error ended (\(stderrFile.path)):")
-				lines += tail.map { "    " + $0 }
-			}
-		}
+		var lines = standardErrorTail(launched, heading: "its standard error ended")
 		// The executable's name, not the bundle identifier, starts a report's file name.
 		guard let executable = HeadlessCrashReport.executableName(of: project.app) else { return lines }
 		// Bounded: a process that exited on its own (`exit`) leaves no report.
@@ -281,6 +285,36 @@ struct HeadlessSimulator: Sendable {
 			lines += HeadlessCrashReport.summary(of: report).map { "    " + $0 }
 		}
 		return lines
+	}
+
+	/// The end of the launch's standard error, as indented lines under `heading` and the file's host
+	/// path; none when it is not kept or is empty.
+	private func standardErrorTail(_ launched: Launched, heading: String) -> [String] {
+		guard let stderrFile = launched.logs?.appendingPathComponent(Self.stderrLog) else { return [] }
+		let tail = HeadlessCrashReport.lastLines(of: stderrFile, count: 20)
+		guard tail.isEmpty == false else { return [] }
+		return ["  \(heading) (\(stderrFile.path)):"] + tail.map { "    " + $0 }
+	}
+
+	/// Copies the last launch's standard error out of the device, to `<device name>.stderr.log` in
+	/// the environment's `keptLogs`, replacing an older copy: the original goes when the device
+	/// shuts down. Returns the copy; `nil` when there is nothing to keep (no device, no log, an
+	/// empty one) or it could not be copied — never a failure of its own.
+	func keepLaunchLog() -> URL? {
+		guard let dataPath = (try? existingDeviceEntry())?.dataPath else { return nil }
+		let log = URL(fileURLWithPath: dataPath, isDirectory: true)
+			.appendingPathComponent(Self.launchLogDirectory, isDirectory: true)
+			.appendingPathComponent(Self.stderrLog)
+		guard let size = (try? FileManager.default.attributesOfItem(atPath: log.path))?[.size] as? UInt64, size > 0 else { return nil }
+		let copy = environment.keptLogs.appendingPathComponent("\(deviceName).\(Self.stderrLog)")
+		do {
+			try FileManager.default.createDirectory(at: environment.keptLogs, withIntermediateDirectories: true)
+			try? FileManager.default.removeItem(at: copy) // An older copy; absent is fine.
+			try FileManager.default.copyItem(at: log, to: copy)
+			return copy
+		} catch {
+			return nil
+		}
 	}
 
 	/// A `simctl` step that may fail while a freshly erased device settles — `install` fails with
@@ -424,20 +458,37 @@ struct HeadlessSimulator: Sendable {
 		try dataContainer(udid: udid, bundleIdentifier: bundleIdentifier).appendingPathComponent(HeadlessEndpoint.containerPath)
 	}
 
+	/// Removes the endpoint file and the status file beside it: what a launch finds there must be
+	/// its own.
 	private func removeEndpointFile(udid: String, bundleIdentifier: String) {
 		guard let file = try? endpointFile(udid: udid, bundleIdentifier: bundleIdentifier) else { return } // No container yet: nothing stale.
 		try? FileManager.default.removeItem(at: file) // Absent is fine.
+		try? FileManager.default.removeItem(at: HeadlessEndpoint.statusFile(beside: file)) // Absent is fine.
 	}
 
 	/// Waits for the launched app to publish its endpoint and accept the handshake.
 	///
 	/// A refused connection is not final while the deadline lasts: the file found may belong to a
 	/// process the launch retry has since replaced, and the live one rewrites it once listening.
+	///
+	/// An app that will not serve says so in a status file beside the endpoint file
+	/// (`HeadlessEndpoint.statusFile(beside:)`): the wait ends at once, with the app's own reason,
+	/// and the app is terminated as after a refused handshake.
 	private func connectWhenListening(udid: String, bundleIdentifier: String, launched: Launched) async throws -> (HeadlessClient, ServerHello) {
 		let file = try endpointFile(udid: udid, bundleIdentifier: bundleIdentifier)
-		let deadline = Date().addingTimeInterval(120)
+		let statusFile = HeadlessEndpoint.statusFile(beside: file)
+		let timeout = Double(environment.connectTimeout.components.seconds) + Double(environment.connectTimeout.components.attoseconds) / 1e18
+		let deadline = Date().addingTimeInterval(timeout)
 		var lastError: Error?
 		while Date() < deadline {
+			// The app's own word, before anything else: it is running and will never listen.
+			if let published = HeadlessPublishedStatus.read(from: statusFile) {
+				try? terminate() // Best effort: the app's reason is what the user must see.
+				switch published.status {
+				case .refused: throw Failure(description: "the app on \(deviceName) refused to serve: \(published.reason)")
+				case .failed: throw Failure(description: "the app on \(deviceName) failed to start headless mode: \(published.reason)")
+				}
+			}
 			// Simulator apps are host processes. One that has gone away will never listen: say so now
 			// rather than after the deadline. A malformed launch argument can stop the app on purpose.
 			if let pid = launched.pid, environment.isProcessRunning(pid) == false {
@@ -459,7 +510,9 @@ struct HeadlessSimulator: Sendable {
 			}
 			try await Task.sleep(for: .milliseconds(250))
 		}
-		throw Failure(description: "the app on \(deviceName) did not accept a connection within 120 s (\(lastError.map { "\($0)" } ?? "no endpoint published")); is it a Debug build that serves headless mode? Rebuild with `\(project.invocation) build`")
+		let summary = "the app on \(deviceName) did not accept a connection within \(Int(timeout.rounded())) s (\(lastError.map { "\($0)" } ?? "no endpoint published")); is it a Debug build that serves headless mode? Rebuild with `\(project.invocation) build`"
+		// The app is still running and has said nothing the tool reads: what it wrote may say why.
+		throw Failure(description: ([summary] + standardErrorTail(launched, heading: "its standard error so far")).joined(separator: "\n"))
 	}
 
 	// MARK: - Processes

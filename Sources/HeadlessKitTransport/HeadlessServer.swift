@@ -93,7 +93,8 @@ public final class HeadlessServer {
 		return endpoint
 	}
 
-	/// Stops listening, drops every connection and removes the endpoint file. A start still under way
+	/// Stops listening, drops every connection and removes the endpoint file and a status file
+	/// published beside it. A start still under way
 	/// throws.
 	public func stop() {
 		starting?.cancel()
@@ -120,6 +121,10 @@ public final class HeadlessServer {
 			} catch {
 				assertionFailure("Could not remove the headless endpoint file: \(error)")
 			}
+		}
+		// A status published beside it describes a server that no longer exists. Absent is fine.
+		if let endpointFile {
+			try? FileManager.default.removeItem(at: HeadlessEndpoint.statusFile(beside: endpointFile))
 		}
 	}
 
@@ -227,22 +232,7 @@ public final class HeadlessServer {
 	/// place, so it is never readable by others and never half-written.
 	private func publish(_ endpoint: HeadlessEndpoint) throws {
 		guard let endpointFile else { return }
-		let directory = endpointFile.deletingLastPathComponent()
-		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-		let staging = directory.appendingPathComponent(".\(endpointFile.lastPathComponent).\(UUID().uuidString)")
-		let data = try HeadlessCoding.makeEncoder().encode(endpoint)
-		guard FileManager.default.createFile(
-			atPath: staging.path,
-			contents: data,
-			attributes: [.posixPermissions: 0o600]
-		) else {
-			throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: staging.path])
-		}
-		guard rename(staging.path, endpointFile.path) == 0 else {
-			let code = POSIXErrorCode(rawValue: errno) ?? .EIO
-			try? FileManager.default.removeItem(at: staging) // Best effort: the rename error is what matters.
-			throw POSIXError(code)
-		}
+		try HeadlessEndpoint.writeOwnerOnly(try HeadlessCoding.makeEncoder().encode(endpoint), to: endpointFile)
 	}
 
 	private func accept(_ nwConnection: NWConnection) {

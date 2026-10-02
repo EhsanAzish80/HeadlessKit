@@ -250,8 +250,11 @@ final class ScenarioUnlessTests: XCTestCase {
 		{ "schemaVersion": 1, "name": "x", "installations": { "a": {} },
 		  "steps": [ { "perform": { "action": "increment" }, "unless": [ { "notRoute": "home" } ] } ] }
 		"""#
-		XCTAssertThrowsError(try HeadlessCoding.makeDecoder().decode(Scenario.self, from: Data(inSteps.utf8)),
-			"the decoder itself refuses a skippable step")
+		// It decodes, so a lint reports it with the file's other findings; validation refuses it.
+		let decoded = try HeadlessCoding.makeDecoder().decode(Scenario.self, from: Data(inSteps.utf8))
+		XCTAssertThrowsError(try decoded.validate(), "a skippable step would be an assertion that may never be made") {
+			XCTAssertEqual("\($0)", "'x' steps[0]: unless is only allowed in teardown")
+		}
 		let built = Scenario(name: "x", installations: ["a": Installation()], steps: [
 			Step(perform: Perform(action: "increment"), unless: [.notRoute("home")])
 		])

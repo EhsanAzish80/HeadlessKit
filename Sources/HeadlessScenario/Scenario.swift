@@ -69,21 +69,9 @@ public struct Scenario: Codable, Sendable, Equatable {
 		installations = try container.decode([String: Installation].self, forKey: .installations)
 		steps = try container.decode([Step].self, forKey: .steps)
 		teardown = try container.decodeIfPresent([Step].self, forKey: .teardown) ?? []
-		// Rejected while reading, not only by `validate()`: a best-effort *step* would be an assertion
-		// that cannot fail, which is exactly what strict decoding exists to prevent.
-		if let index = steps.firstIndex(where: \.bestEffort) {
-			throw DecodingError.dataCorrupted(.init(
-				codingPath: container.codingPath + [CodingKeys.steps],
-				debugDescription: "steps[\(index)]: bestEffort is only allowed in teardown"
-			))
-		}
-		// The same for `unless`: a skippable step would be an assertion that may never be made.
-		if let index = steps.firstIndex(where: { $0.unless != nil }) {
-			throw DecodingError.dataCorrupted(.init(
-				codingPath: container.codingPath + [CodingKeys.steps],
-				debugDescription: "steps[\(index)]: unless is only allowed in teardown"
-			))
-		}
+		// A `bestEffort` or an `unless` on a step decodes: `validate()` rejects it, as one of
+		// ``problems(pointerShapes:)``, so a check before the run reports it beside the file's other
+		// findings, and `load` and the runner refuse the scenario all the same.
 	}
 
 	/// Reads and validates a scenario file.

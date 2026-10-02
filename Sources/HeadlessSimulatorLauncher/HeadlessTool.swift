@@ -96,23 +96,30 @@ public enum HeadlessTool {
 				let base = try launchFile.map { try HeadlessToolCommand.launchBlock(inFile: $0, installation: installation) } ?? [:]
 				let launch = try HeadlessToolCommand.launchBlock(base: base, values: values, upOptions: project.upOptions)
 				let simulator = try simulator(installation)
-				let client = try await simulator.launch(options: .object(launch), fresh: false, install: true, appMoves: appMoves)
+				let (client, stderrLog) = try await simulator.launchKeepingLog(options: .object(launch), fresh: false, install: true, appMoves: appMoves)
 				let hello = try await client.connect()
 				let endpoint = await client.endpoint
 				await client.close()
 				// Never the token: the output may be logged or pasted, and the token alone drives the app.
-				write(JSONValue.object([
+				var printed: [String: JSONValue] = [
 					"device": .string(simulator.deviceName),
 					"endpoint": .string("\(endpoint.host):\(endpoint.port)"),
 					"protocolVersion": .number(Double(hello.protocolVersion)),
 					"routes": .number(Double(hello.routes?.count ?? 0)),
 					"metadata": .object(hello.metadata)
-				]).jsonString)
-			case .exec(let installation, let format, let parsed):
-				try await exec(installation: installation, format: format, parsed: parsed)
+				]
+				// Where the app's standard error goes, on the host: only when it is kept.
+				printed["stderr"] = stderrLog.map { .string($0.path) }
+				write(JSONValue.object(printed).jsonString)
+			case .exec(let installation, let format, let noActions, let parsed):
+				try await exec(installation: installation, format: format, noActions: noActions, parsed: parsed)
 			case .down(let installation):
 				let simulator = try simulator(installation)
 				try simulator.terminate()
+				// Before the shutdown: the log is in the device, and goes with it.
+				if let copy = simulator.keepLaunchLog() {
+					write("The app's standard error on \(simulator.deviceName) is kept at \(copy.path)")
+				}
 				try simulator.shutdown()
 			case .reset(let installation):
 				try await simulator(installation).erase()
@@ -151,8 +158,9 @@ public enum HeadlessTool {
 		}
 
 		/// `parsed` was read and checked against `format` with the command line, before anything
-		/// touches a simulator.
-		private func exec(installation: String, format: HeadlessExecFormat, parsed: Command) async throws {
+		/// touches a simulator. `noActions` leaves `actions` out of the JSON printed, a failed
+		/// response's too.
+		private func exec(installation: String, format: HeadlessExecFormat, noActions: Bool, parsed: Command) async throws {
 			let client = HeadlessClient(endpoint: try simulator(installation).readEndpoint())
 			let response = try await client.send(try await HeadlessCommandLine.typed(parsed, via: client))
 			await client.close()
@@ -163,7 +171,7 @@ public enum HeadlessTool {
 			case (.declaration, let result?):
 				write(try HeadlessExecFormat.declaration(of: result))
 			default:
-				write(HeadlessExecFormat.orderedJSON(response.document))
+				write(HeadlessExecFormat.orderedJSON(response.document, omitting: noActions ? ["actions"] : []))
 			}
 			if response.ok == false { throw Reported() }
 		}
@@ -282,6 +290,12 @@ public enum HeadlessTool {
 					write("❌ \(scenario.name)")
 					// Every line: a setup failure such as the route check's lists one step per line.
 					HeadlessReportText.indented(report.failures, by: "   ").forEach(write)
+					// Now, not after the run: the next scenario's fresh launch erases the device, and
+					// the shutdown after the run takes the log with it.
+					for installation in scenario.installations.keys.sorted() {
+						guard let simulator = try? simulator(installation), let copy = simulator.keepLaunchLog() else { continue }
+						write("   the app's standard error on \(simulator.deviceName): \(copy.path)")
+					}
 				}
 			}
 			for installation in installations {
