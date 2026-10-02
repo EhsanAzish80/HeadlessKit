@@ -400,6 +400,20 @@ never both; see [docs/API.md](docs/API.md#moves).
 - `currentScreen()` derives the screen from app state on every call, here from the sheet's flag.
   Each screen gives its `route`, its `state()` and the `actions()` legal now; each action calls
   the same model methods the view calls, and returns once their effect has completed.
+- **Checklist: an action is offered only while its control is visible and enabled.** Before the
+  first scenario, read each view again for its `if`, `.disabled` and empty states, and repeat
+  them in `actions()`. A client that performs an absent action gets `unknownAction`.
+
+  ```swift
+  func actions() -> [HeadlessAction] {
+  	var actions = [HeadlessAction("add") { … }]
+  	if model.items.isEmpty == false {              // an empty list shows no row to tap
+  		actions.append(HeadlessAction("open") { … })
+  		if model.swipeToDelete { actions.append(HeadlessAction("delete") { … }) }   // off: no swipe
+  	}
+  	return actions
+  }
+  ```
 - **Where to put `.headless`: at the composition root**, wherever the app builds its
   dependencies and its root view. In CounterApp that is the `App`. In an app with a dependency
   container or an app delegate, it is the function that makes the root view; `HeadlessLaunch.isRequested`

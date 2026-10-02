@@ -73,10 +73,20 @@ One screen as a client sees it. `@MainActor`.
 `state()` is what the screen shows, with a stable shape so a scenario can address it by JSON
 pointer (`/state/count`). Leave out images and secrets.
 
-`actions()` lists what a user could do here now. An action the UI would disable is absent, not
-present and failing. The exception is a control that the action's own argument enables, such as
-an Add button that is disabled while its text field is empty: keep one action that takes the
-text, and throw `invalidArgument` from the handler for a value the UI would not accept.
+**Text that exists only in a view is not assertable**: an alert's title, a toast, a display title
+or a filtered list the view computes. Move it to the model, where the view and `state()` both
+read it, or leave it out and assert nothing on it. An adapter that restates it tests its own copy.
+
+`actions()` lists what a user could do here now: an action is offered only while its control is
+visible and enabled. One the UI would hide or disable is absent, not present and failing.
+
+**An action legal only for some arguments** (upvote this row but not that one, an Add button
+disabled while its field is empty) is one action that takes the argument, offered while any
+argument is legal. `state()` reports per row the fact the view reads to show the control
+(`"canUpvote": true`), and the handler checks that same fact before it calls the app, throwing
+`invalidArgument` that names the row. That check is the adapter's, not the app's
+([Errors](#errors)). An inline spec is built on every call, so a small set can be its
+`allowed:`; a catalog entry is static.
 
 ```swift
 enum CounterRoute: String { case counter, settings }
@@ -219,8 +229,8 @@ A failed command still answers with the whole current screen, plus `ok: false` a
 | `unknownAction` | the session | `perform` names an action the current screen does not offer now. |
 | `unknownCondition` | the session | `wait` names a condition neither the app nor the built-in `route` defines. |
 | `unreachable` | the session | `goto`: no offered action, or several, has that route as its single outcome, or the one that does has a required parameter. |
-| `invalidArgument` | the session, `Arguments`, a handler | An argument the parameters refuse (its name, its presence, its type, `allowed` or the bounds); a `wait` timeout that is not positive or exceeds 600 s; a route the navigation map does not declare, in `goto` or `wait route`; a handler refusing a value. |
-| `actionFailed` | the session | A handler or a wait condition threw an error that is not a `HeadlessError`. The message is the error's `LocalizedError.errorDescription` when it has one, the text the app would show; otherwise `String(describing: error)`. A session's `settle` that throws such an error answers `settle failed: …`. |
+| `invalidArgument` | the session, `Arguments`, a handler | An argument the parameters refuse (its name, its presence, its type, `allowed` or the bounds); a `wait` timeout that is not positive or exceeds 600 s; a route the navigation map does not declare, in `goto` or `wait route`; a handler whose argument names nothing (no row at that index). |
+| `actionFailed` | the session, a handler | App code refused, and the handler threw it; or a handler or a wait condition threw an error that is not a `HeadlessError`. The message is the error's `LocalizedError.errorDescription` when it has one, the text the app would show; otherwise `String(describing: error)`. A session's `settle` that throws such an error answers `settle failed: …`. |
 | `undeclaredTransition` | the session | An action's handler returned and the app landed on a route the action does not declare. The message names the outcome to add; for a landing on the route the action ran on, it says the move did not happen. |
 | `invalidDeclaration` | the session | The adapter's declaration is wrong: the navigation map has problems, a live action's spec is not where the map says it must be or does not resolve, or a wait condition's parameters are invalid. Refused before any handler runs. |
 | `timeout` | the session | A `wait` condition did not hold within the timeout. Also what `HeadlessUIKit.settle` throws when UIKit does not settle. |
@@ -229,9 +239,19 @@ A failed command still answers with the whole current screen, plus `ok: false` a
 | `busy` | the transport | Another client is connected: one controller at a time. In the hello's error line, then the connection closes. |
 
 A handler throws a `HeadlessError` to choose the code, and the client receives it unchanged.
-Usually that is `invalidArgument`: the input is refused and nothing happened. Any other error a
-handler throws becomes `actionFailed`. Throw neither a transport code nor `undeclaredTransition`:
-the client would read it as something the kit detected.
+One rule chooses between the two a handler uses: **a refusal made by app code is
+`actionFailed`**, with the text the app shows. `invalidArgument` is only for an argument the
+adapter cannot turn into a call (no row at that index, an id that names nothing), before any
+app code ran. Any other error a handler throws becomes `actionFailed`. Throw neither a transport
+code nor `undeclaredTransition`: the client would read it as something the kit detected.
+
+**What a refusal proves.** An `invalidArgument` from the session (a declared `allowed`,
+`minLength` or bound) or from the adapter's own check never reached the app: a scenario that
+expects it tests the kit or the adapter. A declared constraint also replaces the app's check,
+since the model's validation never sees the value. Declare what the UI enforces by construction
+(a stepper's range, a picker's cases); a rule the app enforces in code, and a scenario should
+prove, stays undeclared, so that app code refuses
+([SCENARIOS.md](SCENARIOS.md#expectations)).
 
 **An operation the app refuses, or a load that ends on an error screen.** Do both: the handler
 throws `HeadlessError(.actionFailed, <the text the app shows>)` (or rethrows the stored error),
