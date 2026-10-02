@@ -428,7 +428,7 @@ HeadlessUIKit.serve { try AppHeadless(window: window) }
 | Member | What it does |
 |-|-|
 | `HeadlessUIKit.serve(when:appMoves:endpointFile:onStatus:application:)` | Starts the process's one server when the launch asked for headless mode, keeps it for the process's life, reports `HeadlessStatus` to `onStatus` (by default it prints the line), and honors `HeadlessRefusal`. Its session awaits `settle` after each action's handler. |
-| `HeadlessUIKit.settle(in:timeout:)` | Waits until the main queue has drained and no view controller is in transition. Throws `timeout` when one still is. |
+| `HeadlessUIKit.settle(in:timeout:)` | Waits until the blocks already on the main queue have run and no view controller is in transition, on two samples a main-queue turn apart. Throws `timeout` when a controller is still in transition after `timeout`; it cannot pre-empt work that is blocking the main queue. |
 
 [UIKIT.md](UIKIT.md) has the full declarations, where to call `serve`, how to derive the route
 from view controllers, what an action calls for each control, and what `settle` does not wait for.
@@ -473,6 +473,11 @@ awaited when the handler throws, nor for a command that runs no handler (`state`
 (`settle failed: …`). Without `settle`, the first initializer, the session reads at once, as 1.0.0
 did.
 
+`settle` runs inside the session's serialized queue, as part of the command that is waiting for
+it. It must read the application directly and never send the same session a command, through
+`handle` or an `InProcessDriver`: that request would queue behind the command waiting for the
+hook, and neither would finish.
+
 ## HeadlessLaunch
 
 How the process was launched, read from its arguments:
@@ -491,9 +496,13 @@ How the process was launched, read from its arguments:
 
 Use `HeadlessLaunch.isRequested` to substitute what nobody can answer headless, such as a system
 permission prompt, a clock the adapter must control, or a backend: under `#if DEBUG`, at the
-composition root, before the models are built. That is the `App`'s `init` in a SwiftUI app with
-one `App`, the function that builds the dependencies in an app with a container, and
-`application(_:didFinishLaunchingWithOptions:)` in a UIKit app.
+composition root, before the app builds the objects that use the dependency and before their
+first use. That is the `App`'s `init` in a SwiftUI app with one `App`, and the function that
+builds the dependencies in an app with a container. In a UIKit app it is
+`application(_:didFinishLaunchingWithOptions:)` (or `willFinishLaunchingWithOptions`) when the
+root view controller's view has not loaded yet, which a storyboard app should verify; see
+[UIKIT.md](UIKIT.md#substitute-dependencies), which names `URLProtocol.registerClass` for the
+network.
 
 ## Driving it in-process: InProcessDriver
 
@@ -756,11 +765,12 @@ by `goto` when the screen narrows it to one with `narrowedTo:`.
 
 `map` answers the declaration marked against the present. Each route has `route`, `summary`,
 `current`, its `transitions`, and, when the map has a catalog, its `actions`. On the current route
-a transition is `open` when `goto` would take it now: the screen offers its action, the action's
-effective outcomes have exactly that single target, it has no required parameter, and no other
-offered action qualifies for the same route. It is `available` when the screen offers the action
-and it can land there, but `goto` would not take it (other outcomes, a required parameter, or two
-candidates): use `perform`. Both marks assume a valid declaration; `goto` refuses everything while
+a transition is `open` when `goto` would take it now: its target is another route, the screen
+offers its action, the action's effective outcomes have exactly that single target, it has no
+required parameter, and no other offered action qualifies for the same route. It is `available`
+when the screen offers the action and it can land there, but `goto` would not take it (other
+outcomes, a required parameter, two candidates, or a target that is the current route itself,
+where `goto` returns without running anything): use `perform`. Both marks assume a valid declaration; `goto` refuses everything while
 `problems` is not empty. `undeclared` lists, as
 `{action, to}`, each outcome of the current screen's actions to a route the map does not declare;
 it is empty without a map.

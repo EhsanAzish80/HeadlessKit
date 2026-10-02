@@ -17,6 +17,12 @@ enum CounterRoute: String {
 	case resetConfirm = "counter/reset-confirm"
 }
 
+/// A failure of the wiring: the status is `failed`. Not a `HeadlessRefusal`, which says this
+/// process must not be served.
+struct NotWired: Error, CustomStringConvertible {
+	let description = "the window does not show the counter"
+}
+
 @MainActor
 final class CounterHeadless: HeadlessApplication {
 	let navigation: UINavigationController
@@ -25,7 +31,7 @@ final class CounterHeadless: HeadlessApplication {
 	init(window: UIWindow) throws {
 		guard let navigation = window.rootViewController as? UINavigationController,
 			  let counter = navigation.viewControllers.first as? CounterViewController else {
-			throw HeadlessRefusal("the window does not show the counter")
+			throw NotWired()
 		}
 		self.navigation = navigation
 		self.counter = counter

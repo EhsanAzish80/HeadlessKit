@@ -63,11 +63,12 @@ It gives a UIKit app what `.headless` gives a SwiftUI one:
   the default prints the line (`Headless: listening on 127.0.0.1:52644`), which never contains the
   token. A failed start is printed too, as `Headless: failed, …`.
 - **Refusal.** `application` runs at most once, on the main actor, shortly after the call. Throw
-  `HeadlessRefusal("…")` from it to refuse serving, say against a production backend, or when the
-  window does not show what the adapter expects. A refusal or a failure is final for the process.
+  `HeadlessRefusal("…")` from it to refuse serving this process, say against a production
+  backend. Any other error it throws, such as a window that does not show what the adapter
+  expects, is a failure (`Headless: failed, …`). A refusal or a failure is final for the process.
 - **Settling.** The session awaits `HeadlessUIKit.settle()` after each action's handler, so a
-  response describes the app once UIKit has finished what the handler started. See
-  [Settling](#settling).
+  response describes the app once the main-queue work the handler enqueued has run and no view
+  controller is in transition. See [Settling](#settling) for what that does not cover.
 - `appMoves: nil` takes the launch's `-headlessAppMoves`. `endpointFile` is where the launching
   tool finds the server; an iOS app keeps the default.
 
@@ -79,19 +80,17 @@ in an XCTest host, stops the process with the reason.
 
 An app that has only an app delegate calls `serve` from
 `application(_:didFinishLaunchingWithOptions:)`. When the app delegate makes the window itself,
-pass it as above. When a storyboard or a scene makes it later, the window may not exist yet, so
-the adapter looks it up on every call instead of keeping it:
+pass it as above. When a storyboard makes it later, the window may not exist yet, so the adapter
+reads the app delegate's `window` on every call instead of keeping it:
 
 ```swift
 #if DEBUG
 @MainActor
 final class AppHeadless: HeadlessApplication {
-	/// Looked up on every call: at launch there may be no window yet.
+	/// Looked up on every call: at launch there may be no window yet. An app without scenes has
+	/// its window on the app delegate, not in `connectedScenes`.
 	private var root: UIViewController? {
-		UIApplication.shared.connectedScenes
-			.compactMap { $0 as? UIWindowScene }
-			.flatMap(\.windows)
-			.first { $0.isKeyWindow }?.rootViewController
+		(UIApplication.shared.delegate?.window ?? nil)?.rootViewController
 	}
 
 	func currentScreen() -> any HeadlessScreen {
@@ -246,10 +245,18 @@ What it does not wait for:
 A handler that starts one of those waits for its own named condition with
 [`HeadlessWait.until`](API.md#headlesswait).
 
+`settle` returns only after two samples in a row found every controller idle, with one turn of
+the main queue between them: what a finished transition's completion enqueued runs in that turn,
+and a transition it starts is seen by the second sample. Each sample lays the windows out first,
+so a transition that starts on the next layout pass has started.
+
 `root` is the controller whose hierarchy is watched; `nil` is the root view controller of every
-window of every connected window scene. `timeout` is an upper bound, never the thing waited for:
-when a controller is still in transition after it, `settle` throws a `HeadlessError` with the code
-`timeout` that names the controller, and the command answers with that error.
+window of every connected window scene and, for an app without scenes, of the app delegate's
+window. `timeout` bounds the waiting between samples while a controller is in transition, never
+the thing waited for: when one is still in transition after it, `settle` throws a `HeadlessError`
+with the code `timeout` that names the controller, and the command answers with that error. It
+cannot pre-empt work that is blocking the main queue: a turn of the main queue returns only when
+that work has run.
 
 **In the middle of a handler.** Call `try await HeadlessUIKit.settle()` yourself when a handler
 needs UIKit to finish one step before it takes the next, as `confirm` does above between the
@@ -266,8 +273,10 @@ beforehand. Substitute the service that asks, so a headless launch never raises 
 ## Substitute dependencies
 
 Substitute what nobody can answer headless (the network, a clock, a random result, a permission)
-in `application(_:didFinishLaunchingWithOptions:)`. It runs before the root view controller's
-first `viewDidLoad`, so a request that the first screen starts already meets the substitute.
+before the app builds the objects that use the dependency, and before their first use. That is
+`application(_:didFinishLaunchingWithOptions:)`, or `application(_:willFinishLaunchingWithOptions:)`,
+when the root view controller's view has not loaded yet. A storyboard app should verify that: a
+request the first screen starts in `viewDidLoad` must already meet the substitute.
 
 ```swift
 func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {

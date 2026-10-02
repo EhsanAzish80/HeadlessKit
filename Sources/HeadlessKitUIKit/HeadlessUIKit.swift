@@ -40,7 +40,8 @@ public enum HeadlessUIKit {
 	/// refusal or a failure is final for the process.
 	///
 	/// The session awaits ``settle(in:timeout:)`` after each action's handler, so a response
-	/// describes the app once UIKit has finished what the handler started.
+	/// describes the app once the main-queue work the handler enqueued has run and no view
+	/// controller is in transition.
 	///
 	/// - Parameters:
 	///   - requested: whether to serve, by default whether the launch asked for headless mode.
@@ -80,6 +81,10 @@ public enum HeadlessUIKit {
 	/// - view-controller transitions: a push or a pop, a presentation or a dismissal, a controller
 	///   moving to or from its parent.
 	///
+	/// It returns only after two samples in a row found every controller idle, with one turn of the
+	/// main queue between them: what a finished transition's completion enqueued runs in that turn,
+	/// and a transition it starts is seen by the second sample.
+	///
 	/// It does not wait for work on a background queue, for a timer, or for an animation that is
 	/// not a view-controller transition (`UIView.animate`, a layer animation): a handler that
 	/// starts one of those waits for its own named condition with
@@ -90,42 +95,61 @@ public enum HeadlessUIKit {
 	///
 	/// - Parameters:
 	///   - root: the controller whose hierarchy is watched; `nil` is the root view controller of
-	///     every window of every connected window scene.
-	///   - timeout: an upper bound on the wait, never the thing waited for.
-	/// - Throws: a `HeadlessError` with the code `timeout`, naming a controller still in transition.
+	///     every window of every connected window scene and, for an app without scenes, of the app
+	///     delegate's window.
+	///   - timeout: bounds the waiting between samples while a controller is in transition, never
+	///     the thing waited for. It cannot pre-empt work that is blocking the main queue: a turn of
+	///     the main queue returns only when that work has run.
+	/// - Throws: a `HeadlessError` with the code `timeout`, naming a controller still in transition;
+	///   `CancellationError` when the task is cancelled.
 	public static func settle(in root: UIViewController? = nil, timeout: Duration = .seconds(10)) async throws {
-		await HeadlessWait.mainQueueDrained()
 		let clock = ContinuousClock()
 		let deadline = clock.now.advanced(by: timeout)
+		await HeadlessWait.mainQueueDrained()
 		// Idle must hold on two samples a main-queue turn apart: an animated push starts its
-		// transition on the next layout pass, so a single sample can read an idle that is about to end.
-		var wasIdle = false
+		// transition on the next layout pass, and a finished transition's completion may start
+		// another. The last thing before returning is always an idle sample.
+		var idleSamples = 0
 		while true {
-			guard let busy = controllerInTransition(under: root) else {
-				if wasIdle { break }
-				wasIdle = true
-				await HeadlessWait.mainQueueDrained()
+			if let busy = controllerInTransition(under: root) {
+				idleSamples = 0
+				guard clock.now < deadline else {
+					// The type's name is for the message only.
+					throw HeadlessError(.timeout, "UIKit did not settle within \(timeout): \(String(describing: type(of: busy))) is still in transition")
+				}
+				try await Task.sleep(for: min(pollInterval, deadline - clock.now))
 				continue
 			}
-			wasIdle = false
-			guard clock.now < deadline else {
-				// The type's name is for the message only.
-				throw HeadlessError(.timeout, "UIKit did not settle within \(timeout): \(String(describing: type(of: busy))) is still in transition")
-			}
-			try await Task.sleep(for: min(pollInterval, deadline - clock.now))
+			idleSamples += 1
+			if idleSamples == 2 { return }
+			await HeadlessWait.mainQueueDrained()
+			try Task.checkCancellation()
 		}
-		await HeadlessWait.mainQueueDrained()
 	}
 
-	/// One sample: lays the roots out, then the first controller under them that is in transition,
-	/// or `nil` when every one is idle.
+	/// One sample: lays the windows out, then the first controller under their roots that is in
+	/// transition, or `nil` when every one is idle.
 	private static func controllerInTransition(under root: UIViewController?) -> UIViewController? {
-		let roots = root.map { [$0] } ?? UIApplication.shared.connectedScenes
-			.compactMap { $0 as? UIWindowScene }
-			.flatMap(\.windows)
-			.compactMap(\.rootViewController)
-		for root in roots where root.isViewLoaded && root.view.window != nil {
-			root.view.layoutIfNeeded()
+		let roots: [UIViewController]
+		if let root {
+			// The window, not the root's view: a presented controller's view is not under it, so a
+			// push inside a presented navigation controller would never be made to start.
+			if let view = root.viewIfLoaded {
+				(view.window ?? view).layoutIfNeeded()
+			}
+			roots = [root]
+		} else {
+			// An app without scenes has its window on the app delegate alone.
+			let sceneWindows = UIApplication.shared.connectedScenes
+				.compactMap { $0 as? UIWindowScene }
+				.flatMap(\.windows)
+			let delegateWindow: UIWindow? = UIApplication.shared.delegate?.window ?? nil
+			var seen = Set<ObjectIdentifier>()
+			let windows = (sceneWindows + [delegateWindow].compactMap { $0 }).filter { seen.insert(ObjectIdentifier($0)).inserted }
+			for window in windows {
+				window.layoutIfNeeded()
+			}
+			roots = windows.compactMap(\.rootViewController)
 		}
 		// A presented controller is reachable from every controller under its presenter.
 		var seen = Set<ObjectIdentifier>()

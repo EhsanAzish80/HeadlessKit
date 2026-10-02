@@ -21,7 +21,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - name: Docs name no pre-release and nothing newer than the tag
+      - name: Docs name no pre-release and nothing newer than the tag's X.Y.Z; the changelog's first heading is the tag's X.Y.Z
         run: ./scripts/check-version.sh "$GITHUB_REF_NAME"
 
   test:

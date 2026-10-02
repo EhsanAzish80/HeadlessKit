@@ -52,14 +52,22 @@ lowercase letters, digits or `-`, starting with a letter or digit, since each na
 For a `headless.json` project, `launch` takes three optional keys, and any other is refused:
 
 - `arguments`: an array of strings, passed to the app after the arguments that ask for headless
-  mode. `-interface` and `-headlessAppMoves` are refused: the tool sets them.
+  mode. `-interface` and `-headlessAppMoves` are refused: the tool sets them. So is an argument
+  with a NUL character (`\u0000`), which would end it where the app receives it.
 - `environment`: an object mapping a variable's name to its string value. The variables are added
   to the app's environment on every launch, relaunches included, and reach only the app: the tool
   hands them to that one `simctl launch` as `SIMCTL_CHILD_<name>`. A name must be non-empty and
-  contain no `=`; a value must be a string.
+  contain no `=`; a value must be a string; neither may contain a NUL character (`\u0000`). A
+  launch block that breaks one of these rules is refused before any simulator is touched.
 - `stage`: an object mapping a destination in the app's data container to a source, a file or a
   directory, copied before the app launches. The source is relative to the directory of
   `headless.json`, must exist, and must stay inside that directory once symlinks are resolved.
+  That is checked when the launch block is read, and each source is checked again just before
+  its copy: the path that was read must still be a file or a directory as it was, must not
+  itself have become a symlink, must be reached through no symlink, and must still be inside
+  the `headless.json` directory; otherwise the launch is refused and that entry is not copied.
+  The second check narrows the window; it is not a guarantee against a writer that changes
+  the source while the copy itself runs.
   The destination is relative to the app's data container (`Documents/…`, `Library/…`), with no
   `.` or `..` components; the directory it goes into must stay inside the container once symlinks
   are resolved. Intermediate directories are created. Entries are copied in destination order,
@@ -70,7 +78,7 @@ For a `headless.json` project, `launch` takes three optional keys, and any other
     everything in it, a file, a link) is removed, then the directory is copied with everything
     in it, hidden files included. Nothing is merged, and an empty source leaves an empty
     directory. A symlink anywhere inside the source is refused, when the block is read and again
-    when it is copied: the copy would carry the link, not what it points to.
+    just before it is copied: the copy would carry the link, not what it points to.
 
 Staging happens before **every** launch, `relaunch` included, so a staged path is overwritten each
 time. Never stage a path the scenario expects the app to keep across a `relaunch`: the copy would

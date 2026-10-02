@@ -167,7 +167,7 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 	/// it once symlinks are resolved) to `destination` (relative to the app's data container, e.g.
 	/// "Documents/sync-ups.json"; no "." or ".." components), creating intermediate directories.
 	/// Everything checkable without a device is checked here; the container side is checked when the
-	/// entries are copied. Entries are copied in destination order, before every launch, relaunches
+	/// entries are copied, and each source is checked again just before its copy. Entries are copied in destination order, before every launch, relaunches
 	/// included: a staged path is overwritten on each one, so stage nothing the app is expected to
 	/// keep across a relaunch.
 	///
@@ -204,6 +204,8 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		let source: String
 		/// Whether `source` is a directory, copied with everything in it.
 		let isDirectory: Bool
+		/// The `headless.json` directory `source` was found inside: absolute, symlinks resolved.
+		let root: String
 	}
 
 	/// The first symlink anywhere inside `directory`, as an absolute path; nil when there is none.
@@ -269,7 +271,7 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 			if isDirectory.boolValue {
 				try refuseSymlinks(inside: resolved, refuse: refuse)
 			}
-			return StagedEntry(destination: destination, source: resolved, isDirectory: isDirectory.boolValue)
+			return StagedEntry(destination: destination, source: resolved, isDirectory: isDirectory.boolValue, root: root)
 		}
 	}
 
@@ -287,10 +289,40 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		}
 	}
 
+	/// Checks `entry`'s source again, as it is now: the launch block was read a while ago — a build,
+	/// an erase and an install may lie in between. The path must still be what was prepared: not a
+	/// symlink itself, the same kind (a file or a directory), reached through no symlink (it resolves
+	/// to itself), and inside the project directory; a directory must still hold no symlink.
+	///
+	/// A check, then a copy: it does not stop a writer that changes the source while it is copied.
+	private static func recheckSource(_ entry: StagedEntry, refuse: (String) -> HeadlessProjectDefaults.Invalid) throws {
+		var status = stat()
+		guard lstat(entry.source, &status) == 0 else {
+			throw refuse("the source \(entry.source) no longer exists")
+		}
+		let kind = status.st_mode & S_IFMT
+		guard kind != S_IFLNK else {
+			throw refuse("the source \(entry.source) has become a symlink since the launch block was read")
+		}
+		guard kind == (entry.isDirectory ? S_IFDIR : S_IFREG) else {
+			throw refuse("the source \(entry.source) is no longer a \(entry.isDirectory ? "directory" : "file")")
+		}
+		guard let resolved = realPath(entry.source) else {
+			throw refuse("the source \(entry.source) no longer exists")
+		}
+		guard resolved == entry.source, isWithin(resolved, entry.root) else {
+			throw refuse("the source \(entry.source) now resolves to \(resolved); it must still be the path that was read, inside \(entry.root)")
+		}
+		if entry.isDirectory {
+			try refuseSymlinks(inside: entry.source, refuse: refuse)
+		}
+	}
+
 	/// Copies `entries` into `container`, in order. Each destination's deepest existing ancestor
 	/// directory must resolve inside the resolved container, so a symlinked directory in the
 	/// container cannot lead the copy outside it; the destination itself is replaced, never followed.
-	/// A directory is checked for symlinks again, then replaces the destination whole.
+	/// Each source is checked again immediately before its copy (`recheckSource`); a directory then
+	/// replaces the destination whole.
 	static func stage(_ files: [StagedEntry], into container: URL) throws {
 		guard let root = realPath(container.path) else {
 			throw HeadlessProjectDefaults.Invalid(description: "launch stage: cannot resolve the app's data container \(container.path)")
@@ -314,10 +346,9 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 				}
 				break
 			}
-			if file.isDirectory {
-				// Again: the source may have changed since the launch block was read.
-				try refuseSymlinks(inside: file.source, refuse: refuse)
-			}
+			// Again, before anything at the destination is removed: the source may have changed since
+			// the launch block was read.
+			try recheckSource(file, refuse: refuse)
 			do {
 				// attributesOfItem does not follow a final symlink, so a dangling link is replaced too.
 				if let attributes = try? manager.attributesOfItem(atPath: target.path) {

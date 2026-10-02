@@ -90,7 +90,9 @@ public enum HeadlessTool {
 				if HeadlessToolCommand.projectOwnsLaunch(project.upOptions), values[HeadlessToolCommand.launchOptionName] != nil {
 					environment.writeError(HeadlessToolCommand.projectOwnsLaunchNote)
 				}
-				// The file's block first, then the project's options on top of it.
+				// The file's block first, then the project's options on top of it, each applied once:
+				// an option may need a field the file supplies. A value an option refuses is a usage
+				// error here, before any simulator operation.
 				let base = try launchFile.map { try HeadlessToolCommand.launchBlock(inFile: $0, installation: installation) } ?? [:]
 				let launch = try HeadlessToolCommand.launchBlock(base: base, values: values, upOptions: project.upOptions)
 				let simulator = try simulator(installation)

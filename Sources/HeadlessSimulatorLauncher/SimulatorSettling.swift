@@ -16,6 +16,14 @@ import Foundation
 /// Xcode 27.2 beta). There is no finer readiness signal to wait on, so the step itself is retried.
 enum SimulatorSettling {
 
+	/// Whether `error` is one a settling device gives: `simctl launch` fails with `NSPOSIXErrorDomain`
+	/// 3, `simctl install` with `IXErrorDomain` 2. Read from the failure's text, which is all
+	/// `simctl` gives; anything else has another cause.
+	static func isSettlingError(_ error: any Error) -> Bool {
+		let text = "\(error)"
+		return text.contains("NSPOSIXErrorDomain") || text.contains("IXErrorDomain")
+	}
+
 	/// Runs `step` up to `attempts` times, `delay` apart, reporting each failure before a retry; the
 	/// last attempt's error is thrown.
 	static func retrying<T>(

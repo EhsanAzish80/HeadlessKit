@@ -50,10 +50,12 @@ public protocol HeadlessProject: Sendable {
 /// What one launch passes to the app — arguments and environment — and what it puts in the app's
 /// container first.
 public struct HeadlessLaunchPreparation: Sendable {
-	/// The app's launch arguments, after the ones that request headless mode.
+	/// The app's launch arguments, after the ones that request headless mode. None may contain a
+	/// NUL character.
 	public var arguments: [String]
 	/// The app's environment variables, added to the ones it would have anyway, on every launch,
-	/// relaunches included. A name is non-empty and has no "=". Default: none.
+	/// relaunches included. A name is non-empty and has no "="; neither a name nor a value contains
+	/// a NUL character. Default: none.
 	public var environment: [String: String] = [:]
 	/// Runs before every launch, relaunches included, with the app's data container (the directory
 	/// `simctl get_app_container … data` reports; it exists once the app is installed). Nil: nothing
@@ -184,6 +186,7 @@ enum HeadlessProjectDefaults {
 				}
 				return text
 			}
+			try checkArguments(preparation.arguments)
 		}
 		if let environment = members["environment"] {
 			guard let variables = environment.objectValue else {
@@ -195,15 +198,29 @@ enum HeadlessProjectDefaults {
 				}
 				return text
 			}
-			try checkEnvironmentNames(preparation.environment)
+			try checkEnvironment(preparation.environment)
 		}
 		return preparation
 	}
 
-	/// Refuses a variable name the app could not receive: empty, or with "=", which ends a name.
-	static func checkEnvironmentNames(_ environment: [String: String]) throws {
-		for name in environment.keys.sorted() where name.isEmpty || name.contains("=") {
-			throw Invalid(description: "environment: the name \(JSONValue.string(name).jsonString) must be non-empty and must not contain \"=\"")
+	/// Refuses an argument with a NUL character: a process's argument ends at the first one, so the
+	/// app would receive something other than what was written.
+	static func checkArguments(_ arguments: [String]) throws {
+		for argument in arguments where argument.contains("\0") {
+			throw Invalid(description: "arguments: \(JSONValue.string(argument).jsonString) must not contain a NUL character")
+		}
+	}
+
+	/// Refuses a variable the app could not receive as written: a name that is empty or has "=",
+	/// which ends a name, and a name or a value with a NUL character, which ends either.
+	static func checkEnvironment(_ environment: [String: String]) throws {
+		for name in environment.keys.sorted() {
+			guard name.isEmpty == false, name.contains("=") == false, name.contains("\0") == false else {
+				throw Invalid(description: "environment: the name \(JSONValue.string(name).jsonString) must be non-empty and must not contain \"=\" or a NUL character")
+			}
+			guard environment[name]?.contains("\0") != true else {
+				throw Invalid(description: "environment: the value of \(name) must not contain a NUL character")
+			}
 		}
 	}
 }

@@ -150,9 +150,10 @@ final class DocsReferenceTests: XCTestCase {
 	}
 
 	/// Every `X.Y.Z` in `text` that is not part of a longer dotted number (`127.0.0.1` is none), with
-	/// its line and whether a pre-release suffix (`-rc`, `-beta`, `-alpha`) follows it.
+	/// its line and whether a pre-release suffix follows it: `-` and an identifier, whichever it is
+	/// (`-rc.1`, `-beta`, `-preview.5`).
 	private static func versions(in text: String) throws -> [(line: Int, numbers: [Int], isPreRelease: Bool)] {
-		let regex = try NSRegularExpression(pattern: #"(?<![0-9.])(\d+)\.(\d+)\.(\d+)(?!\d|\.\d)(-(?:rc|beta|alpha))?"#)
+		let regex = try NSRegularExpression(pattern: #"(?<![0-9.])(\d+)\.(\d+)\.(\d+)(?!\d|\.\d)(-[0-9A-Za-z][0-9A-Za-z.-]*)?"#)
 		var found: [(line: Int, numbers: [Int], isPreRelease: Bool)] = []
 		for (index, line) in text.components(separatedBy: "\n").enumerated() {
 			for match in regex.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
@@ -163,7 +164,15 @@ final class DocsReferenceTests: XCTestCase {
 		return found
 	}
 
-	/// The docs pin no release candidate and name no version the changelog has not reached:
+	/// Any identifier after `X.Y.Z-` makes a pre-release, not only `rc`, `beta` and `alpha`.
+	func testAnyIdentifierAfterAVersionIsAPreRelease() throws {
+		let text = "1.0.1-preview.5, 1.0.1-rc.1, 2.0.0-beta and 1.2.3-x-y. Not: 1.0.1, 1.0.1., 1.0.1- and 127.0.0.1-rc."
+		let found = try Self.versions(in: text)
+		XCTAssertEqual(found.map(\.numbers), [[1, 0, 1], [1, 0, 1], [2, 0, 0], [1, 2, 3], [1, 0, 1], [1, 0, 1], [1, 0, 1]])
+		XCTAssertEqual(found.map(\.isPreRelease), [true, true, true, true, false, false, false])
+	}
+
+	/// The docs pin no pre-release and name no version the changelog has not reached:
 	/// what scripts/check-version.sh checks against a tag before a release.
 	func testDocsNameNoPreReleaseAndNoVersionNewerThanTheChangelog() throws {
 		let heading = try XCTUnwrap(

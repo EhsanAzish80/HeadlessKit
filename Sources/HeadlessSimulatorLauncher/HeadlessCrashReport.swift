@@ -24,23 +24,52 @@ enum HeadlessCrashReport {
 		return name
 	}
 
-	/// The last `count` non-empty lines of the text file at `file`; none when it cannot be read.
+	/// How much of a file's end `lastLines(of:count:)` reads: an app can write a great deal to its
+	/// standard error, and only its last lines are shown.
+	static let tailBytes: UInt64 = 16 * 1024
+
+	/// The last `count` non-empty lines of the text file at `file`, read from its last `tailBytes`
+	/// bytes alone; none when it cannot be read. A line cut by that bound is left out.
 	static func lastLines(of file: URL, count: Int) -> [String] {
-		guard let data = try? Data(contentsOf: file) else { return [] }
-		let lines = String(decoding: data, as: UTF8.self)
-			.split(whereSeparator: \.isNewline)
+		guard let handle = try? FileHandle(forReadingFrom: file) else { return [] }
+		defer { try? handle.close() } // Read-only: nothing is lost if closing fails.
+		guard let size = try? handle.seekToEnd() else { return [] }
+		let start = size > tailBytes ? size - tailBytes : 0
+		guard (try? handle.seek(toOffset: start)) != nil,
+			  let data = try? handle.read(upToCount: Int(tailBytes)) else {
+			return []
+		}
+		var lines = String(decoding: data, as: UTF8.self).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+		if start > 0 { lines.removeFirst() } // The read began inside this line.
+		return Array(lines
 			.map { $0.trimmingCharacters(in: .whitespaces) }
 			.filter { $0.isEmpty == false }
-		return Array(lines.suffix(count))
+			.suffix(count))
 	}
 
-	/// The newest `<executable>-….ips` in `directory` modified at or after `since`, to the second: a
-	/// file system may keep no finer time than that.
-	static func newest(in directory: URL, executable: String, since: Date) -> URL? {
+	/// Whether `name` is exactly `<executable>-YYYY-MM-DD-HHMMSS.ips`, a crash report's file name:
+	/// `Counter-Helper-2026-10-02-101010.ips` is not a report of `Counter`.
+	static func isReportName(_ name: String, executable: String) -> Bool {
+		let prefix = executable + "-"
+		let suffix = ".ips"
+		guard name.hasPrefix(prefix), name.hasSuffix(suffix), name.count > prefix.count + suffix.count else { return false }
+		let stamp = name.dropFirst(prefix.count).dropLast(suffix.count)
+		let shape = "dddd-dd-dd-dddddd"
+		return stamp.count == shape.count && zip(stamp, shape).allSatisfy { character, expected in
+			expected == "d" ? ("0"..."9").contains(character) : character == expected
+		}
+	}
+
+	/// The newest report of `executable` in `directory` (`isReportName`) modified at or after `since`,
+	/// to the second: a file system may keep no finer time than that.
+	///
+	/// When `pid`, the launched process, is known, a report that names another process is not this
+	/// launch's and is passed over; one that names no process is taken by its time alone.
+	static func newest(in directory: URL, executable: String, since: Date, pid: Int32? = nil) -> URL? {
 		let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
 		let earliest = since.timeIntervalSince1970.rounded(.down)
 		return files
-			.filter { $0.pathExtension == "ips" && $0.lastPathComponent.hasPrefix(executable + "-") }
+			.filter { isReportName($0.lastPathComponent, executable: executable) }
 			.compactMap { file -> (URL, Date)? in
 				guard let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
 					  modified.timeIntervalSince1970 >= earliest else {
@@ -48,22 +77,36 @@ enum HeadlessCrashReport {
 				}
 				return (file, modified)
 			}
-			.max { $0.1 < $1.1 }
+			.sorted { $0.1 > $1.1 }
+			.first { candidate in
+				guard let pid, let reported = processIdentifier(in: candidate.0) else { return true }
+				return reported == pid
+			}
 			// Under `directory` as it was given: a listing may spell the same path differently.
 			.map { directory.appendingPathComponent($0.0.lastPathComponent) }
+	}
+
+	/// The JSON body of an `.ips` report: the file is a one-line JSON header, then the body. Nil for
+	/// a file that cannot be read or is not in this format.
+	private static func body(of report: URL) -> [String: JSONValue]? {
+		guard let data = try? Data(contentsOf: report),
+			  let newline = data.firstIndex(of: UInt8(ascii: "\n")) else {
+			return nil
+		}
+		return try? HeadlessCoding.makeDecoder().decode(JSONValue.self, from: data[data.index(after: newline)...]).objectValue
+	}
+
+	/// The process a report is about (its body's `pid`), when it says.
+	static func processIdentifier(in report: URL) -> Int32? {
+		body(of: report)?["pid"]?.intValue.flatMap(Int32.init(exactly:))
 	}
 
 	/// The lines of an `.ips` report that say why the process ended: its exception, its termination
 	/// and the application-specific information (a `fatalError`'s text, dyld's missing library).
 	///
-	/// An `.ips` file is a one-line JSON header, then a JSON body. Anything absent or unreadable
-	/// is left out; a report that is not in this format gives no lines.
+	/// Anything absent or unreadable is left out; a report that is not in this format gives no lines.
 	static func summary(of report: URL) -> [String] {
-		guard let data = try? Data(contentsOf: report),
-			  let newline = data.firstIndex(of: UInt8(ascii: "\n")),
-			  let body = try? HeadlessCoding.makeDecoder().decode(JSONValue.self, from: data[data.index(after: newline)...]).objectValue else {
-			return []
-		}
+		guard let body = body(of: report) else { return [] }
 		func text(_ value: JSONValue?) -> String? {
 			guard let value else { return nil }
 			if let string = value.stringValue { return string.isEmpty ? nil : string }

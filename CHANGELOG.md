@@ -17,8 +17,10 @@ write it compiles against both (`SourceCompatibility100Tests`). Wire protocol ve
   `HeadlessUIKit.serve(when:appMoves:endpointFile:onStatus:application:)` starts the process's one
   server, keeps it, reports `HeadlessStatus` and honors `HeadlessRefusal`, as `.headless` does
   for SwiftUI; the app keeps its views and is driven live. `HeadlessUIKit.settle(in:timeout:)`
-  waits until the main queue has drained and no view controller is in transition; `serve`
-  installs it as the session's settle. A UIKit app links `HeadlessKit` and `HeadlessKitUIKit`.
+  waits until the blocks already on the main queue have run and no view controller is in
+  transition, on two samples a main-queue turn apart; its `timeout` bounds the waiting between
+  samples and cannot pre-empt work that blocks the main queue. `serve` installs it as the
+  session's settle. A UIKit app links `HeadlessKit` and `HeadlessKitUIKit`.
 - **A settle after each handler.** `HeadlessSession(application:defaultWaitTimeout:pollInterval:appMoves:settle:)`
   awaits `settle` after an action's handler returns and before it reads the landing and the
   screen. The 1.0.0 initializer is unchanged and reads at once.
@@ -34,13 +36,15 @@ write it compiles against both (`SourceCompatibility100Tests`). Wire protocol ve
   symlink anywhere inside it is refused.
 - **Why a launch exited.** When the app exits before it listens, the tool prints the end of the
   app's standard error and the newest crash report for its executable, with its exception and
-  termination lines.
+  termination lines. The standard error of a headless launch is kept in
+  `tmp/headless-launch/stderr.log` in the device's data directory, replaced on each launch.
 - `Examples/UIKitCounterApp`: a navigation stack, an alert, a bar button and a stepper, driven
   live with animations on. `scripts/check-example.sh` and `scripts/check-example-footprint.sh`
   take the example's name; CI checks the Release footprint of both examples.
 - `scripts/check-version.sh <tag>`, run before tagging and by CI on a pushed tag: the README and
-  `docs/` name no pre-release version and none newer than the tag, and this file's first heading
-  is the tag's version. `DocsReferenceTests` holds the docs to the same rules.
+  `docs/` name no pre-release version (any `X.Y.Z-identifier`) and none newer than the tag's
+  `X.Y.Z`, and this file's first heading is the tag's `X.Y.Z`; a release candidate's tag is
+  checked by its `X.Y.Z` too. `DocsReferenceTests` holds the docs to the same rules.
 - **Docs.** `docs/UIKIT.md`, "Adopt in a UIKit app". README: the deployment-target floor, adding
   the package by editing `project.pbxproj`, apps whose screens live in a local package, placement
   at the composition root, loads on appear and at launch, timers, the network. `docs/API.md`:
@@ -57,8 +61,9 @@ write it compiles against both (`SourceCompatibility100Tests`). Wire protocol ve
 **Behavior changes**
 
 - **`open` in the `map` result is narrower.** A transition is `open` only when `goto` would take
-  it now: its action has that single target, no required parameter, and is the only such action on
-  the screen. 1.0.0 also marked one `goto` would refuse; it is now `available`.
+  it now: its target is another route, its action has that single target, no required parameter,
+  and is the only such action on the screen. 1.0.0 also marked one `goto` would refuse, and one
+  to the current route itself, where `goto` runs nothing; both are now `available`.
 - **`undeclaredTransition` on the action's own route says the move did not happen**: `the app is
   still on 'commits'. Either the handler's navigation had no effect, or the handler returned
   before it finished (await it, or settle). If staying is a real outcome, add .stays …`. 1.0.0

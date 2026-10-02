@@ -232,8 +232,10 @@ screen narrows it to the record screen.
 
 The `map` result marks a route's projected transition `open` when `goto` would take it now (rule
 5: the offered action's effective set is exactly that singleton, it has no required parameter, and
-it is the only such action), and `available` when the offered action can land there but `goto`
-would not take it. In 1.0.0, `open` did not look at parameters or at a second candidate.
+it is the only such action; and the target is not the current route, where `goto` runs nothing),
+and `available` when the offered action can land there but `goto` would not take it. In 1.0.0,
+`open` did not look at parameters, at a second candidate, or at whether the target was the
+current route.
 
 ## Parameters
 

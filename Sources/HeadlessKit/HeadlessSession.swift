@@ -31,6 +31,11 @@ public final class HeadlessSession {
 	///
 	/// Not awaited when the handler throws, nor for a command that performs nothing. A
 	/// `HeadlessError` it throws is the command's error; any other becomes `actionFailed`.
+	///
+	/// It runs inside the session's serialized queue, as part of the command that is waiting for it.
+	/// So it reads the application directly and never sends this session a command, through
+	/// ``handle(_:)`` or an `InProcessDriver`: that request would queue behind the command waiting
+	/// for the hook, and neither would finish.
 	public let settle: (@MainActor () async throws -> Void)?
 
 	/// The last command accepted, which the next one waits for.
@@ -417,8 +422,9 @@ public final class HeadlessSession {
 	/// The declared routes and transitions, marked against the current screen.
 	///
 	/// A declared transition is possible under its condition; only `open` (`goto` would take it now:
-	/// see ``gotoWouldTake(_:to:among:)``) and `available` (offered now and can land there, but
-	/// `goto` would not take it) describe the present. Both assume valid declarations: `goto` refuses
+	/// see ``gotoWouldTake(_:to:from:among:)``) and `available` (offered now and can land there, but
+	/// `goto` would not take it) describe the present. A transition to the current route itself is
+	/// never `open`: `goto` to the route the app is on runs nothing. Both assume valid declarations: `goto` refuses
 	/// everything while `problems` is not empty. `undeclared` lists the current screen's outcomes to routes the map does not declare —
 	/// drift in the declaration; an app that declares no map has none to drift from. `problems` lists
 	/// the map's own, then each live action here that fails to resolve.
@@ -448,7 +454,7 @@ public final class HeadlessSession {
 					   let offered = live.first(where: { $0.action.name == action }),
 					   case .success(let spec) = offered.resolution {
 						let targets = Self.targets(of: spec, from: origin)
-						if Self.gotoWouldTake(spec, to: transition.to, among: choices) {
+						if Self.gotoWouldTake(spec, to: transition.to, from: origin, among: choices) {
 							entry["open"] = true
 						} else if targets.contains(transition.to) {
 							entry["available"] = true
@@ -525,13 +531,17 @@ public final class HeadlessSession {
 		spec.parameters.allSatisfy { $0.isRequired == false }
 	}
 
-	/// ``goto(_:)``'s rule, for the map to mark `open` by: `spec` has the single target `route`,
-	/// needs no arguments, and is the only such action among `choices`, the screen's resolved actions.
+	/// ``goto(_:)``'s rule, for the map to mark `open` by: `route` is not `origin`, the route the
+	/// app is on (`goto` there returns without running anything), `spec` has the single target
+	/// `route`, needs no arguments, and is the only such action among `choices`, the screen's
+	/// resolved actions.
 	private static func gotoWouldTake(
 		_ spec: ActionSpec,
 		to route: Route,
+		from origin: Route,
 		among choices: [(spec: ActionSpec, targets: [Route])]
 	) -> Bool {
+		guard route != origin else { return false }
 		let candidates = choices.filter { $0.targets == [route] && needsNoArguments($0.spec) }
 		return candidates.count == 1 && candidates.first?.spec.name == spec.name
 	}

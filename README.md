@@ -464,12 +464,18 @@ mode. Give the work one home: a model method that both the view modifier and the
 handler call.
 
 ```swift
+// The dependency the model loads from: the app's own persistence or network.
+protocol BookStore: Sendable { func books() async -> [Book] }
+
 // The model owns the load and its result.
 @MainActor @Observable
 final class Library {
 	private(set) var books: [Book] = []
 	private(set) var isLoaded = false
 	var openBook: Book?
+	private let store: BookStore
+
+	init(store: BookStore) { self.store = store }
 
 	func load() async {
 		books = await store.books()
@@ -497,9 +503,11 @@ HeadlessAction("back") { [library] _ in
   ```swift
   .headless {
   	Task { await library.load() }   // what the root view's .task does
-  	return library
+  	return LibraryHeadless(library: library)
   }
   ```
+
+  `LibraryHeadless` is the adapter, the `HeadlessApplication` that holds `library`.
 
 - **On disappear**, the handler of each action that leaves the screen calls the teardown method,
   after the navigation change, as the view would.
@@ -578,9 +586,11 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
   `reset` first for a fresh install.
 - **A launch that exits.** When the app exits before it listens, `up` and `test` say why: the last
   20 lines of the app's standard error (a dyld error and a `fatalError`'s text land there), then
-  the path of the newest crash report for the app's executable with its exception, termination
-  and application-specific lines. Neither is printed when there is nothing to read; the hint to
-  check the launch arguments and the device log always is.
+  the path of the newest crash report for the app's executable (the launched process's, when the
+  report names its process) with its exception, termination and application-specific lines.
+  Neither is printed when there is nothing to read; the hint to check the launch arguments and
+  the device log always is. The standard error of a headless launch goes to
+  `tmp/headless-launch/stderr.log` in the device's data directory and is replaced on each launch.
 - `--format json|dot|declaration` (`exec`): `json`, the default, prints the response; `dot`
   renders a `map` result as a Graphviz graph; `declaration` prints the map the app declares,
   without the live fields, as a map file. `dot` and `declaration` render only `map`. Options go
@@ -755,10 +765,12 @@ version 2 server may still serve a version 1 client at version 1. See [CHANGELOG
 The install instructions name no patch version: depend on `from: "1.0.0"` and take the newest
 1.x.
 
-To release: add the version's section at the top of `CHANGELOG.md`, then run
+To release: add the version's section at the top of `CHANGELOG.md`, headed `X.Y.Z`, then run
 `scripts/check-version.sh <tag>` before creating the tag. It fails when this README or a file in
-`docs/` names a pre-release version or a version newer than the tag, or when the changelog's
-first heading is not the tag's version. CI runs it again on the pushed tag.
+`docs/` names a pre-release version (any `X.Y.Z-identifier`) or a version newer than the tag's
+`X.Y.Z`, or when the changelog's first heading is not the tag's `X.Y.Z`. A release candidate's
+tag (`vX.Y.Z-rc.1`) is checked by its `X.Y.Z`, like the final tag: the docs name no patch
+version, so they hold at both. CI runs it again on the pushed tag.
 
 ## Test
 

@@ -10,7 +10,9 @@
 # a release build without the HeadlessHost trait.
 #
 #   scripts/check-example-footprint.sh [example] [derived data directory]
-# [example] is CounterApp (the default) or UIKitCounterApp.
+# [example] is CounterApp (the default) or UIKitCounterApp. A first argument with a "/" in it is
+# the derived data directory, for CounterApp; any other name that is not an example is a usage
+# error (exit 2), never taken for a directory.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,7 +20,12 @@ example=CounterApp
 case "${1:-}" in
 	CounterApp) shift; wiring=HeadlessKitUI ;;
 	UIKitCounterApp) example="$1"; shift; wiring=HeadlessKitUIKit ;;
-	*) wiring=HeadlessKitUI ;;
+	"" | */*) wiring=HeadlessKitUI ;;
+	*)
+		examples="$(cd "$root/Examples" && for project in */*.xcodeproj; do printf ' %s' "${project%%/*}"; done)"
+		echo "error: '$1' is not an example; the examples are:$examples (a derived data directory needs a \"/\" in it)" >&2
+		exit 2
+		;;
 esac
 derived="${1:-$(mktemp -d)/DerivedData}"
 mkdir -p "$derived"

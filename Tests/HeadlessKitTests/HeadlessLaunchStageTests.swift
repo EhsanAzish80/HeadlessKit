@@ -164,6 +164,78 @@ final class HeadlessLaunchStageTests: XCTestCase {
 		assertRefused(["stage": ["Documents/seed": "Seed"]], containing: "contains a symlink")
 	}
 
+	// MARK: The source, checked again before the copy
+
+	/// A source directory that became a link out of the project after the block was read.
+	func testRefusesADirectorySourceReplacedByASymlinkOutsideAfterItWasPrepared() throws {
+		try makeFixtureDirectory()
+		let outside = root.appendingPathComponent("elsewhere", isDirectory: true)
+		try manager.createDirectory(at: outside, withIntermediateDirectories: true)
+		try write("secret", to: outside.appendingPathComponent("secret.json"))
+		let stage = try XCTUnwrap(try prepare(["stage": ["Documents/seed": "Seed"]]).stage)
+		try write("kept", to: container.appendingPathComponent("existing.json"))
+		try manager.removeItem(at: project.appendingPathComponent("Seed"))
+		try manager.createSymbolicLink(at: project.appendingPathComponent("Seed"), withDestinationURL: outside)
+		XCTAssertThrowsError(try stage(container)) { error in
+			XCTAssertTrue("\(error)".contains("has become a symlink"), "\(error)")
+		}
+		XCTAssertEqual(try manager.contentsOfDirectory(atPath: container.path), ["existing.json"], "nothing was copied")
+	}
+
+	/// The same for a file; what was at the destination is left as it was.
+	func testRefusesAFileSourceReplacedByASymlinkAfterItWasPrepared() throws {
+		let stage = try XCTUnwrap(try prepare(["stage": ["a.json": "Fixtures/corrupt.json"]]).stage)
+		try write("before", to: container.appendingPathComponent("a.json"))
+		let source = project.appendingPathComponent("Fixtures/corrupt.json")
+		try manager.removeItem(at: source)
+		try manager.createSymbolicLink(at: source, withDestinationURL: root.appendingPathComponent("outside.json"))
+		XCTAssertThrowsError(try stage(container)) { error in
+			XCTAssertTrue("\(error)".contains("has become a symlink"), "\(error)")
+		}
+		XCTAssertEqual(try contents("a.json"), "before", "nothing was copied, and nothing removed")
+	}
+
+	/// The source's own path is unchanged, but a directory above it now leads out of the project.
+	func testRefusesASourceWhoseAncestorWasReplacedByASymlinkOutsideAfterItWasPrepared() throws {
+		let outside = root.appendingPathComponent("elsewhere", isDirectory: true)
+		try manager.createDirectory(at: outside, withIntermediateDirectories: true)
+		try write("secret", to: outside.appendingPathComponent("corrupt.json"))
+		try manager.createDirectory(at: outside.appendingPathComponent("Seed"), withIntermediateDirectories: true)
+		try manager.createDirectory(at: project.appendingPathComponent("Fixtures/Seed"), withIntermediateDirectories: true)
+		let file = try XCTUnwrap(try prepare(["stage": ["a.json": "Fixtures/corrupt.json"]]).stage)
+		let directory = try XCTUnwrap(try prepare(["stage": ["seed": "Fixtures/Seed"]]).stage)
+		try manager.removeItem(at: project.appendingPathComponent("Fixtures"))
+		try manager.createSymbolicLink(at: project.appendingPathComponent("Fixtures"), withDestinationURL: outside)
+		for stage in [file, directory] {
+			XCTAssertThrowsError(try stage(container)) { error in
+				XCTAssertTrue("\(error)".contains("now resolves to"), "\(error)")
+				XCTAssertTrue("\(error)".contains("elsewhere"), "\(error)")
+			}
+		}
+		XCTAssertEqual(try manager.contentsOfDirectory(atPath: container.path), [], "nothing was copied")
+	}
+
+	/// A file where a directory was prepared, a directory where a file was, and a source that is gone.
+	func testRefusesASourceThatChangedKindOrWentAwayAfterItWasPrepared() throws {
+		try makeFixtureDirectory()
+		let directory = try XCTUnwrap(try prepare(["stage": ["seed": "Seed"]]).stage)
+		let file = try XCTUnwrap(try prepare(["stage": ["a.json": "Fixtures/corrupt.json"]]).stage)
+		try manager.removeItem(at: project.appendingPathComponent("Seed"))
+		try write("now a file", to: project.appendingPathComponent("Seed"))
+		XCTAssertThrowsError(try directory(container)) { error in
+			XCTAssertTrue("\(error)".contains("is no longer a directory"), "\(error)")
+		}
+		try manager.removeItem(at: project.appendingPathComponent("Fixtures/corrupt.json"))
+		XCTAssertThrowsError(try file(container)) { error in
+			XCTAssertTrue("\(error)".contains("no longer exists"), "\(error)")
+		}
+		try manager.createDirectory(at: project.appendingPathComponent("Fixtures/corrupt.json"), withIntermediateDirectories: true)
+		XCTAssertThrowsError(try file(container)) { error in
+			XCTAssertTrue("\(error)".contains("is no longer a file"), "\(error)")
+		}
+		XCTAssertEqual(try manager.contentsOfDirectory(atPath: container.path), [], "nothing was copied")
+	}
+
 	func testRefusesADirectoryOutsideTheDirectory() throws {
 		let outside = root.appendingPathComponent("elsewhere", isDirectory: true)
 		try manager.createDirectory(at: outside, withIntermediateDirectories: true)

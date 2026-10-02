@@ -158,12 +158,17 @@ final class SettleTests: XCTestCase {
 		XCTAssertEqual(marks["open"], ["available": true], "it needs an argument, so goto would not take it")
 		XCTAssertEqual(marks["left"], ["available": true], "one of two that lead there")
 		XCTAssertEqual(marks["right"], ["available": true])
+		XCTAssertEqual(marks["refresh"], ["available": true], "its target is the current route, and goto there runs nothing")
 
 		let needs = await session.handle(Request(id: "2", command: .goto("c")))
 		XCTAssertEqual(needs.error, HeadlessError(.unreachable, "Cannot go to 'c': 'open' needs arguments; use perform"))
 		let several = await session.handle(Request(id: "3", command: .goto("d")))
 		XCTAssertEqual(several.error?.code, .unreachable)
 		XCTAssertEqual(app.ran, [], "goto took none of them")
+		let here = await session.handle(Request(id: "4", command: .goto("a")))
+		XCTAssertTrue(here.ok, String(describing: here.error))
+		XCTAssertNil(here.execution, "goto to the current route runs no action")
+		XCTAssertEqual(app.ran, [], "so 'refresh' was not called")
 	}
 
 	// MARK: - actionFailed
@@ -204,7 +209,8 @@ private final class DeferringApp: HeadlessApplication {
 			ActionSpec("fail-plainly", summary: ""),
 			ActionSpec("open", summary: "", parameters: [ParameterSpec("id", .string)], outcomes: [.route("c")]),
 			ActionSpec("left", summary: "", outcomes: [.route("d")]),
-			ActionSpec("right", summary: "", outcomes: [.route("d")])
+			ActionSpec("right", summary: "", outcomes: [.route("d")]),
+			ActionSpec("refresh", summary: "", outcomes: [.route("a")])
 		]),
 		RouteDeclaration(route: "b", summary: "", actions: []),
 		RouteDeclaration(route: "c", summary: "", actions: []),
@@ -234,7 +240,8 @@ private final class DeferringApp: HeadlessApplication {
 			HeadlessAction("fail-plainly") { _ in throw Plain(code: 7) },
 			HeadlessAction("open", handler: landing(on: "c", as: "open")),
 			HeadlessAction("left", handler: landing(on: "d", as: "left")),
-			HeadlessAction("right", handler: landing(on: "d", as: "right"))
+			HeadlessAction("right", handler: landing(on: "d", as: "right")),
+			HeadlessAction("refresh", handler: landing(on: "a", as: "refresh"))
 		]
 	}
 

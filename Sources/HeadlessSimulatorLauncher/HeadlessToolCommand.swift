@@ -19,7 +19,8 @@ enum HeadlessToolCommand: Equatable {
 	case build
 	/// `launchFile` is the file `--launch` names, relative to the working directory, unread: its
 	/// launch block is the base. `values` are the project's `up` options as given, by option name,
-	/// each already accepted on an empty block; `launchBlock(base:values:upOptions:)` applies them.
+	/// not yet applied: the runner applies each once, with `launchBlock(base:values:upOptions:)`,
+	/// on the base block and before any simulator operation.
 	case up(installation: String, appMoves: AppMoves, launchFile: String?, values: [String: [String]])
 	/// `command` is already read and checked against `format`.
 	case exec(installation: String, format: HeadlessExecFormat, command: Command)
@@ -45,8 +46,6 @@ enum HeadlessToolCommand: Equatable {
 			let scanned = try scan(rest, options: builtIn + upOptions.map(OptionSpec.init), positionals: .none)
 			if scanned.isHelp { return .help }
 			let values = scanned.values.filter { name, _ in upOptions.contains { $0.name == name } }
-			// A value an option refuses is a usage error now, before any file is read.
-			_ = try launchBlock(base: [:], values: values, upOptions: upOptions)
 			return .up(
 				installation: scanned.state,
 				appMoves: try scanned.appMoves(),
@@ -107,7 +106,7 @@ enum HeadlessToolCommand: Equatable {
 	static let projectOwnsLaunchNote = "note: this project's own --launch replaces the tool's --launch <file>"
 
 	/// `base` with the project's `up` options applied on top: in the project's order, each option's
-	/// values in the order given.
+	/// values in the order given, `apply` once per value.
 	static func launchBlock(base: [String: JSONValue], values: [String: [String]], upOptions: [HeadlessUpOption]) throws -> [String: JSONValue] {
 		var launch = base
 		for option in upOptions {
