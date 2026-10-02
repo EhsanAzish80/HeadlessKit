@@ -17,8 +17,11 @@
 		{ "on": "a", "perform": { "action": "done" },
 			"expect": [ { "equals": { "pointer": "/state/views/settingsShown", "value": 2 } },
 				{ "equals": { "pointer": "/state/views/settingsHidden", "value": 2 } } ] },
-		{ "name": "a deep link raises the real sheet", "on": "a", "openURL": "counter://settings?step=4" },
-		{ "on": "a", "wait": { "condition": "route", "arguments": { "route": "settings" } },
-			"expect": [ { "equals": { "pointer": "/state/step", "value": 4 } } ] }
+		{ "on": "a", "openURL": "counter://settings?step=4" },
+		{ "name": "a deep link raises the real sheet: its .task ran a third time", "on": "a",
+			"wait": { "condition": "settings-shown", "arguments": { "times": 3 }, "timeout": 10 },
+			"expect": [ { "route": "settings" }, { "equals": { "pointer": "/state/step", "value": 4 } },
+				{ "equals": { "pointer": "/state/views/settingsShown", "value": 3 } },
+				{ "equals": { "pointer": "/state/views/settingsHidden", "value": 2 } } ] }
 	]
 }

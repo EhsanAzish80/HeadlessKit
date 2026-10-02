@@ -19,6 +19,17 @@ extension Counter: HeadlessApplication {
 		isShowingSettings ? SettingsScreen(counter: self) : CounterScreen(counter: self)
 	}
 
+	/// For a sheet nothing performed: a deep link raises it, and a scenario waits here until the
+	/// sheet's own `.task` has counted it. It holds only with live views.
+	func waitConditions() -> [WaitCondition] {
+		[
+			WaitCondition("settings-shown", summary: "The settings sheet's .task has run this many times.",
+						  parameters: [ParameterSpec("times", .integer, minimum: 1)]) { [self] arguments in
+				settingsShown >= (try arguments.integer("times"))
+			}
+		]
+	}
+
 	var navigationMap: NavigationMap {
 		NavigationMap(routes: [
 			RouteDeclaration(route: CounterRoute.counter, summary: "The count and its buttons.", actions: CounterScreen.catalog),
