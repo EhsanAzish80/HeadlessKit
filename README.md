@@ -807,29 +807,29 @@ final class CountriesModel {
   	// body: `Button("Clear") { searchText = "" }` is untouched.
   }
   ```
-- **A view model per destination**, made in the destination's `@State`, moves to the model that
-  owns the path: made for a pushed value, dropped when it is popped, and the one instance the
-  view and the adapter both ask for. Hoist logic the same way: a button's body becomes a model
-  method that the view and the handler call, never a copy in the handler.
+- **A view model per destination**, made in the destination's `@State`, moves into the path:
+  each stack entry carries its own identity and its own model, made by the push and released
+  with the pop, as the `@State` was. The same post pushed twice is two entries and two models.
+  The push is a model method that the row's button and the handler both call. Hoist logic the
+  same way: a button's body becomes a model method, never a copy in the handler.
 
   ```swift
-  @MainActor @Observable
-  final class Navigation {
-  	var path: [Post] = [] {
-  		didSet { models = models.filter { path.contains($0.key) } }   // a popped screen's model goes
-  	}
-  	@ObservationIgnored private var models: [Post: CommentsModel] = [:]
-
-  	func comments(for post: Post) -> CommentsModel {
-  		if let model = models[post] { return model }
-  		let model = CommentsModel(post: post)
-  		models[post] = model
-  		return model
-  	}
+  struct CommentsEntry: Hashable, Identifiable {
+  	let id = UUID()
+  	let model: CommentsModel
+  	static func == (a: CommentsEntry, b: CommentsEntry) -> Bool { a.id == b.id }
+  	func hash(into hasher: inout Hasher) { hasher.combine(id) }
   }
 
-  // The view:     .navigationDestination(for: Post.self) { CommentsView(model: navigation.comments(for: $0)) }
-  // The adapter:  navigation.path.last.map(navigation.comments(for:))
+  @MainActor @Observable
+  final class Navigation {
+  	var path: [CommentsEntry] = []      // a pop, by the view or by a handler, releases the model
+  	func push(_ post: Post) { path.append(CommentsEntry(model: CommentsModel(post: post))) }
+  }
+
+  // The view:     Button(post.id) { navigation.push(post) }
+  //               .navigationDestination(for: CommentsEntry.self) { CommentsView(model: $0.model) }
+  // The adapter:  navigation.path.last?.model
   ```
 - **Nothing extracts it for you, in either views mode.** The kit does not read or drive a view's
   `@State`, `@Query`, `@FocusState` or a path a view owns: that would take view introspection.
