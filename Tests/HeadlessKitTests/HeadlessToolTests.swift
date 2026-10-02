@@ -63,6 +63,7 @@ struct ToolTestProject: HeadlessProject {
 	var upOptions: [HeadlessUpOption] = []
 	var scenariosDirectory = URL(fileURLWithPath: "/nonexistent/HeadlessScenarios")
 	var navigationMap: URL?
+	var stepTimeout = HeadlessProjectDefaults.stepTimeout
 	var refusal: (any Error & Sendable)?
 	var workingDirectoryError: (any Error & Sendable)?
 	var buildBody: @Sendable (_ destination: () async throws -> String) async throws -> Void = { _ in }
@@ -91,6 +92,39 @@ struct ToolTestProject: HeadlessProject {
 }
 
 private struct Refused: Error, Equatable {}
+
+/// An app with one action and one wait condition that never answer: `hang`'s handler waits until
+/// the test lets it go, as a handler does behind a blocked main thread, and the connection stays
+/// open meanwhile.
+@MainActor
+private final class HungApp: HeadlessApplication {
+
+	private var waiting: [CheckedContinuation<Void, Never>] = []
+
+	func currentScreen() -> any HeadlessScreen { Screen(app: self) }
+
+	func waitConditions() -> [WaitCondition] {
+		[WaitCondition("never", summary: "Does not hold.") { _ in false }]
+	}
+
+	/// Lets every `hang` return: a test's teardown, so no handler outlives it.
+	func release() {
+		waiting.forEach { $0.resume() }
+		waiting = []
+	}
+
+	struct Screen: HeadlessScreen {
+		let app: HungApp
+		var route: Route { "home" }
+
+		func actions() -> [HeadlessAction] {
+			[HeadlessAction("hang", summary: "Never answers.") { [app] _ in
+				await withCheckedContinuation { app.waiting.append($0) }
+				return nil
+			}]
+		}
+	}
+}
 
 private func deviceList(_ devices: [(name: String, udid: String)]) -> Data {
 	let entries = devices.map { #"{"name":"\#($0.name)","udid":"\#($0.udid)","state":"Shutdown","isAvailable":true}"# }
@@ -195,7 +229,72 @@ final class HeadlessToolCommandTests: XCTestCase {
 		)
 		assertUsageError(["up", "--launch", "a.json", "--launch", "b.json"], containing: "--launch given more than once")
 		assertUsageError(["up", "--launch"], containing: "--launch expects a value")
-		assertUsageError(["test", "--launch", "a.json"], containing: "unknown option '--launch'")
+	}
+
+	/// `test` carries its `--launch` file unread too, and both `test` and `exec` a step timeout in
+	/// seconds.
+	func testTestTakesALaunchFileAndTestAndExecAStepTimeout() throws {
+		XCTAssertEqual(
+			try parse(["test", "--launch", "live.json", "x.json", "--step-timeout", "20"]),
+			.test(noBuild: false, lint: false, coverage: false, appMoves: .oneHop, report: nil, files: ["x.json"], launchFile: "live.json", stepTimeout: .seconds(20))
+		)
+		XCTAssertEqual(
+			try parse(["test", "--step-timeout=0.25"]),
+			.test(noBuild: false, lint: false, coverage: false, appMoves: .oneHop, report: nil, files: [], launchFile: nil, stepTimeout: .milliseconds(250))
+		)
+		XCTAssertEqual(
+			try parse(["exec", "--step-timeout", "5", "perform", "save", "timeout=3"]),
+			.exec(installation: "a", format: .json, noActions: false, command: .perform(action: "save", arguments: ["timeout": "3"]), stepTimeout: .seconds(5)),
+			"after the command, everything is the app's"
+		)
+		XCTAssertEqual(try parse(["exec", "state"]), .exec(installation: "a", format: .json, noActions: false, command: .state, stepTimeout: nil))
+		// A project's own `up` option named `launch` is `up`'s alone: `test` keeps the tool's.
+		let own = HeadlessUpOption("launch", help: "The project's own.") { _, _ in }
+		XCTAssertEqual(
+			try parse(["test", "--launch", "live.json"], upOptions: [own]),
+			.test(noBuild: false, lint: false, coverage: false, appMoves: .oneHop, report: nil, files: [], launchFile: "live.json", stepTimeout: nil)
+		)
+		assertUsageError(["test", "--launch", "a.json", "--launch", "b.json"], containing: "--launch given more than once")
+		assertUsageError(["test", "--launch"], containing: "--launch expects a value")
+		assertUsageError(["test", "--lint", "--launch", "a.json"], containing: "--launch says how a run launches, and --lint runs nothing")
+		assertUsageError(["test", "--lint", "--step-timeout", "5"], containing: "--step-timeout bounds a run's steps, and --lint runs nothing")
+		for value in ["0", "-1", "soon", "nan", "inf", "86401", ""] {
+			assertUsageError(["test", "--step-timeout=\(value)"], containing: "--step-timeout expects seconds, a number above 0 and at most 86400, got '\(value)'")
+			assertUsageError(["exec", "--step-timeout=\(value)", "state"], containing: "--step-timeout expects seconds")
+		}
+		assertUsageError(["up", "--step-timeout", "5"], containing: "unknown option '--step-timeout'")
+		let usage = HeadlessToolCommand.usage(invocation: "tool", upOptions: [])
+		XCTAssertTrue(usage.contains("--step-timeout <s>    How long to wait for the app to answer one command, in seconds"), usage)
+		XCTAssertTrue(usage.contains(#"(headless.json "stepTimeout"; default 660 s)"#), usage)
+		XCTAssertTrue(usage.contains("--launch <file>       Run with the launch block in <file>"), usage)
+	}
+
+	/// `test --launch` takes the block itself: a scenario names one block per installation, and a
+	/// run launches every installation of every scenario.
+	func testATestLaunchFileIsTheBlockItselfAndAScenarioIsRefused() throws {
+		let directory = try temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) } // Best-effort cleanup of a temp directory.
+		func file(_ json: String) throws -> String {
+			let file = directory.appendingPathComponent("\(UUID().uuidString).json")
+			try Data(json.utf8).write(to: file)
+			return file.path
+		}
+		func assertRefused(_ path: String, containing text: String, line: UInt = #line) {
+			XCTAssertThrowsError(try HeadlessToolCommand.launchBlock(forTestInFile: path), line: line) { error in
+				XCTAssertEqual(HeadlessTool.exitCode(for: error), 64, line: line)
+				XCTAssertTrue("\(error)".contains(text), "\(error)", line: line)
+			}
+		}
+		XCTAssertEqual(
+			try HeadlessToolCommand.launchBlock(forTestInFile: try file(#"{ "arguments": ["-x"], "anything": 1 }"#)),
+			["arguments": ["-x"], "anything": 1],
+			"whatever its keys: the project judges them"
+		)
+		XCTAssertEqual(try HeadlessToolCommand.launchBlock(forTestInFile: try file("{}")), [:])
+		assertRefused(try file(#"{ "schemaVersion": 1, "name": "s", "steps": [], "installations": { "a": {} } }"#), containing: "is a scenario; test --launch takes a JSON file that is the launch block itself")
+		assertRefused(try file("[1]"), containing: "must hold a JSON object: a launch block")
+		assertRefused(try file("{ nope"), containing: "cannot read")
+		assertRefused(directory.appendingPathComponent("missing.json").path, containing: "cannot read")
 	}
 
 	/// Not a reserved name: a project that has its own `--launch` keeps it, and the tool's is hidden.
@@ -508,6 +607,24 @@ final class HeadlessProjectFileTests: XCTestCase {
 		assertUsageError(containing: "\"build\" must name a program")
 		try write(#"{ "app": 3 }"#)
 		assertUsageError(containing: "is not a usable headless.json")
+	}
+
+	/// "stepTimeout" is seconds; absent, a `wait` at the session's ceiling still answers in the app.
+	func testTheStepTimeoutIsSecondsAndDefaultsToTheLongestWaitAndAMinute() throws {
+		try write(#"{ "app": "App.app" }"#)
+		XCTAssertEqual(try HeadlessProjectFile.load(from: directory).stepTimeout, .seconds(660))
+		XCTAssertEqual(HeadlessProjectDefaults.stepTimeout, HeadlessSession.maximumWaitTimeout + .seconds(60))
+		XCTAssertEqual(ToolTestDefaultProject(app: directory).stepTimeout, .seconds(660), "the protocol's default")
+		try write(#"{ "app": "App.app", "stepTimeout": 45 }"#)
+		XCTAssertEqual(try HeadlessProjectFile.load(from: directory).stepTimeout, .seconds(45))
+		try write(#"{ "app": "App.app", "stepTimeout": 0.5 }"#)
+		XCTAssertEqual(try HeadlessProjectFile.load(from: directory).stepTimeout, .milliseconds(500))
+		for value in ["0", "-3", #""30""#, "true", "86401", "[30]"] {
+			try write(#"{ "app": "App.app", "stepTimeout": \#(value) }"#)
+			assertUsageError(containing: #""stepTimeout" must be a number of seconds above 0 and at most 86400"#)
+		}
+		XCTAssertEqual(HeadlessProjectDefaults.seconds(.seconds(660)), "660 s")
+		XCTAssertEqual(HeadlessProjectDefaults.seconds(.milliseconds(300)), "0.3 s")
 	}
 
 	// MARK: Project-wide launch block
@@ -877,6 +994,9 @@ final class HeadlessSimulatorTests: XCTestCase {
 	}
 
 	override func tearDown() async throws {
+		// A handler still waiting must not outlive its test.
+		hung?.release()
+		hung = nil
 		server?.stop()
 		server = nil
 		try? FileManager.default.removeItem(at: directory) // Best-effort cleanup of a temp directory.
@@ -958,7 +1078,7 @@ final class HeadlessSimulatorTests: XCTestCase {
 
 	/// A fake `simctl` for installation `a`, whose `launch` publishes a live in-process server's
 	/// endpoint in the fake data container, as the app would.
-	private func launchingProcesses(_ application: CounterApp = CounterApp()) async throws -> (FakeProcesses, URL) {
+	private func launchingProcesses(_ application: any HeadlessApplication = CounterApp()) async throws -> (FakeProcesses, URL) {
 		let server = HeadlessServer(session: HeadlessSession(application: application, pollInterval: .milliseconds(5)))
 		self.server = server
 		let endpoint = try await server.start()
@@ -1075,7 +1195,7 @@ final class HeadlessSimulatorTests: XCTestCase {
 		}
 
 		func terminate(installation: String) async throws {
-			await (drivers.removeValue(forKey: installation) as? HeadlessClient)?.close()
+			await (drivers.removeValue(forKey: installation) as? SimulatorAppDriver)?.client.close()
 			try await base.terminate(installation: installation)
 		}
 
@@ -1116,6 +1236,179 @@ final class HeadlessSimulatorTests: XCTestCase {
 		try await HeadlessTool.run(["test", "--no-build", optOut], project: project, environment: environment)
 		XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path), "an empty stage copies nothing")
 		XCTAssertEqual(try launchArguments(processes), ["-backend", "fixture"], "the fields it leaves out are still the project's")
+	}
+
+	// MARK: test --launch
+
+	/// One launch shows the three layers: the file's `arguments` replace the project's, the
+	/// installation's own `environment` replaces the file's, and `stage`, which neither has, is the
+	/// project's. The field the file could not reach is named.
+	func testTestLaunchLaysItsBlockOverTheProjectsAndUnderTheScenarios() async throws {
+		let (project, processes, container) = try await sharedLaunchProject(Self.sharedLaunch)
+		let file = try writeLaunchFile(#"{ "arguments": ["-headlessViews", "live"], "environment": { "MODE": "file" } }"#)
+		let scenario = directory.appendingPathComponent("layers.json")
+		try Data(#"""
+			{ "schemaVersion": 1, "name": "layers", "installations": { "a": { "launch": { "environment": { "MODE": "own" } } } },
+			  "steps": [ { "expect": [ { "route": "home" } ] } ] }
+			"""#.utf8).write(to: scenario)
+		let output = OutputLines()
+		try await HeadlessTool.run(["test", "--no-build", "--launch", file, scenario.path], project: project, environment: environment(processes, output))
+		XCTAssertEqual(output.lines.last, "All 1 scenario(s) passed.")
+		XCTAssertEqual(try launchArguments(processes), ["-headlessViews", "live"], "the file's, in place of the project's whole")
+		XCTAssertEqual(
+			processes.environments[try XCTUnwrap(processes.calls.lastIndex { $0.dropFirst(2).first == "launch" })],
+			["SIMCTL_CHILD_MODE": "own"],
+			"the installation's own, in place of the file's whole"
+		)
+		XCTAssertEqual(try String(contentsOf: container.appendingPathComponent("Documents/items.json"), encoding: .utf8), "fixture", "the project's, which neither replaced")
+		XCTAssertTrue(output.lines.contains("   note: installation 'a' states its own environment; --launch's is not used there"), "\(output.lines)")
+	}
+
+	/// The layering itself, without a launch: an installation with no block of its own runs on the
+	/// file's, `[]` and `{}` replace as any value does, and a note names each shadowed field.
+	func testAnInstallationsOwnFieldReplacesTheLaunchFilesWhole() throws {
+		var launcher = SimulatorLauncher(project: ToolTestProject(app: directory), environment: environment(FakeProcesses()), appMoves: .oneHop)
+		XCTAssertEqual(launcher.launchOptions(["arguments": ["-own"]]), ["arguments": ["-own"]], "without --launch, the block as it is")
+		launcher.launchOverride = ["arguments": ["-file"], "environment": ["MODE": "file"]]
+		XCTAssertEqual(launcher.launchOptions([:]), ["arguments": ["-file"], "environment": ["MODE": "file"]])
+		XCTAssertEqual(launcher.launchOptions(["arguments": []]), ["arguments": [], "environment": ["MODE": "file"]])
+		XCTAssertEqual(launcher.launchOptions(["stage": [:]]), ["arguments": ["-file"], "environment": ["MODE": "file"], "stage": [:]])
+		XCTAssertEqual(launcher.launchOptions("not a block"), "not a block", "left for the project to refuse")
+
+		let scenario = try JSONDecoder().decode(Scenario.self, from: Data(#"""
+			{ "schemaVersion": 1, "name": "s", "steps": [ { "on": "a" } ],
+			  "installations": { "a": {}, "b": { "launch": { "environment": {}, "arguments": [], "stage": {} } }, "c": { "launch": { "stage": {} } } } }
+			"""#.utf8))
+		XCTAssertEqual(
+			HeadlessTool.shadowedLaunchFields(of: scenario, under: launcher.launchOverride),
+			["installation 'b' states its own arguments, environment; --launch's are not used there"]
+		)
+		XCTAssertEqual(HeadlessTool.shadowedLaunchFields(of: scenario, under: [:]), [])
+	}
+
+	/// A file that cannot be used is a usage error naming it, before the build and before any device.
+	func testATestLaunchFileThatCannotBeUsedIsRefusedBeforeTheBuild() async throws {
+		let (project, processes, _) = try await sharedLaunchProject(Self.sharedLaunch)
+		let scenario = directory.appendingPathComponent("plain.json")
+		try Data(#"{ "schemaVersion": 1, "name": "plain", "installations": { "a": {} }, "steps": [] }"#.utf8).write(to: scenario)
+		for (block, expected) in [
+			(#"{ "argumets": ["-x"] }"#, #"unknown launch option(s): argumets"#),
+			(#"{ "arguments": ["-interface", "ui"] }"#, "launch arguments must not include -interface"),
+			(#"{ "stage": { "Documents/x.json": "Fixtures/missing.json" } }"#, "does not exist"),
+			(#"{ "schemaVersion": 1, "name": "s", "steps": [], "installations": { "a": {} } }"#, "is a scenario")
+		] {
+			let file = try writeLaunchFile(block)
+			do {
+				// No `--no-build`: this project has no build, and saying so would come first if the file were read late.
+				try await HeadlessTool.run(["test", "--launch", file, scenario.path], project: project, environment: environment(processes))
+				XCTFail("\(block) ran")
+			} catch {
+				XCTAssertEqual(HeadlessTool.exitCode(for: error), 64, "\(error)")
+				XCTAssertTrue("\(error)".hasPrefix("--launch: \(file)"), "\(error)")
+				XCTAssertTrue("\(error)".contains(expected), "\(error)")
+			}
+		}
+		XCTAssertEqual(processes.calls, [], "nothing was built, and no device was touched")
+	}
+
+	// MARK: An app that does not answer
+
+	private var hung: HungApp?
+
+	/// `headless.json` with `stepTimeout`, an app that is installed (its executable named), and the
+	/// fake `simctl` whose launch publishes a server on a `HungApp`.
+	private func hungProject(_ keys: String) async throws -> (project: HeadlessProjectFile, processes: FakeProcesses) {
+		let application = HungApp()
+		hung = application
+		let (processes, app) = try await launchingProcesses(application)
+		try makeApp(app)
+		try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "Demo"], format: .xml, options: 0)
+			.write(to: app.appendingPathComponent("Info.plist"))
+		try Data(#"{ "app": "App.app", "bundleIdentifier": "\#(ToolTestProject.bundle)"\#(keys) }"#.utf8)
+			.write(to: directory.appendingPathComponent(HeadlessProjectFile.fileName))
+		return (try HeadlessProjectFile.load(from: directory), processes)
+	}
+
+	private func writeScenario(_ name: String, steps: String) throws -> String {
+		let file = directory.appendingPathComponent("\(name).json")
+		try Data(#"{ "schemaVersion": 1, "name": "\#(name)", "installations": { "a": {} }, "steps": \#(steps) }"#.utf8).write(to: file)
+		return file.path
+	}
+
+	/// A step the app never answers fails once the project's step timeout has passed, not after the
+	/// client's 660 s, and says what an open, silent connection means and how to look.
+	func testAStepTheAppDoesNotAnswerFailsAfterTheStepTimeoutAndSaysHowToLook() async throws {
+		let (project, processes) = try await hungProject(#", "stepTimeout": 0.3"#)
+		let scenario = try writeScenario("hang", steps: #"[ { "expect": [ { "route": "home" } ] }, { "perform": { "action": "hang" } } ]"#)
+		let output = OutputLines()
+		let clock = ContinuousClock()
+		let started = clock.now
+		do {
+			try await HeadlessTool.run(["test", "--no-build", scenario], project: project, environment: environment(processes, output))
+			XCTFail("a step that was never answered passed")
+		} catch {
+			XCTAssertNil(HeadlessTool.message(for: error), "\(error)")
+		}
+		XCTAssertLessThan(clock.now - started, .seconds(60), "the step timeout, not the client's default")
+		let lines = output.lines
+		XCTAssertTrue(lines.contains("  ✓ steps[0] state → home"), "an answered step is as before: \(lines)")
+		let failure = try XCTUnwrap(lines.firstIndex { $0.hasPrefix("   steps[1]: the app on headless-a did not answer") }, "\(lines)")
+		XCTAssertEqual(Array(lines[failure..<(failure + 3)]), [
+			"   steps[1]: the app on headless-a did not answer `perform hang` within 0.3 s, and the connection stayed open: the app is still running, and its main thread is probably blocked (a deadlock, a synchronous wait, a loop that does not end), since the app answers every command on it",
+			"     to see where, sample the process while it is still running: sample 4242 3",
+			"     the main thread is `com.apple.main-thread`, the first in its call graph. `headless test` terminates the app when the scenario ends: to keep it, run `headless up`, send the command with `headless exec`, then sample"
+		])
+		XCTAssertFalse(lines.contains { $0.contains("a `wait` that lasts longer") }, "not a wait: \(lines)")
+		XCTAssertEqual(lines.last, "1 of 1 scenario(s) failed: hang")
+		hung?.release()
+	}
+
+	/// `--step-timeout` replaces the project's for the run, and a `wait` that may simply be longer
+	/// than it is told so.
+	func testTheStepTimeoutOptionReplacesTheProjectsAndAWaitIsToldItMayBeTooShort() async throws {
+		let (project, processes) = try await hungProject(#", "stepTimeout": 600"#)
+		let scenario = try writeScenario("wait", steps: #"[ { "wait": { "condition": "never" } } ]"#)
+		let output = OutputLines()
+		do {
+			try await HeadlessTool.run(["test", "--no-build", "--step-timeout", "0.3", scenario], project: project, environment: environment(processes, output))
+			XCTFail("a wait that was never answered passed")
+		} catch {
+			XCTAssertNil(HeadlessTool.message(for: error), "\(error)")
+		}
+		let lines = output.lines
+		XCTAssertTrue(lines.contains { $0.contains("did not answer `wait never` within 0.3 s, and the connection stayed open") }, "\(lines)")
+		XCTAssertTrue(lines.contains(#"     a `wait` that lasts longer than the step timeout ends this way too: raise --step-timeout, or "stepTimeout" in headless.json, above its timeout"#), "\(lines)")
+	}
+
+	/// `exec` did not launch the app, so it names the process by the device and the executable.
+	func testExecAgainstAnAppThatDoesNotAnswerFailsAfterItsStepTimeout() async throws {
+		let (project, processes) = try await hungProject("")
+		_ = try processes.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
+		let output = OutputLines()
+		do {
+			try await HeadlessTool.run(["exec", "--step-timeout", "0.3", "perform", "hang"], project: project, environment: environment(processes, output))
+			XCTFail("a command that was never answered succeeded")
+		} catch {
+			let message = try XCTUnwrap(HeadlessTool.message(for: error))
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 1)
+			XCTAssertTrue(message.hasPrefix("the app on headless-a did not answer `perform hang` within 0.3 s, and the connection stayed open"), message)
+			XCTAssertTrue(message.contains(#"sample $(pgrep -f '\#(Self.udid)/.*\.app/Demo( |$)') 3"#), message)
+		}
+		XCTAssertEqual(UnansweredCommand.pattern(for: "My App+ (it's new).v2"), #"My App\+ \(it.s new\)\.v2"#)
+		XCTAssertEqual(output.lines, [], "nothing was answered, so nothing is printed")
+		hung?.release()
+	}
+
+	/// A project of its own may return any duration: one that could never be met is refused.
+	func testAProjectsStepTimeoutMustBeAboveZero() throws {
+		var project = ToolTestProject(app: directory)
+		project.stepTimeout = .zero
+		XCTAssertThrowsError(try HeadlessSimulator(installation: "a", project: project, environment: environment(FakeProcesses()))) {
+			XCTAssertTrue($0 is HeadlessUsageError, "\($0)")
+		}
+		XCTAssertEqual(try HeadlessSimulator(installation: "a", project: project, environment: environment(FakeProcesses()), stepTimeout: .seconds(2)).stepTimeout, .seconds(2), "the run's own replaces it")
+		project.stepTimeout = .seconds(90)
+		XCTAssertEqual(try HeadlessSimulator(installation: "a", project: project, environment: environment(FakeProcesses())).stepTimeout, .seconds(90))
 	}
 
 	// MARK: Privacy grants
@@ -1216,8 +1509,8 @@ final class HeadlessSimulatorTests: XCTestCase {
 		let options: JSONValue = ["environment": ["API_URL": "http://localhost:1", "MODE": ""]]
 		for relaunch in [false, true] {
 			let before = processes.calls.count
-			let client = try await launcher.launch(installation: "a", options: options, relaunch: relaunch)
-			await (client as? HeadlessClient)?.close()
+			let driver = try await launcher.launch(installation: "a", options: options, relaunch: relaunch)
+			await (driver as? SimulatorAppDriver)?.client.close()
 			let calls = Array(zip(processes.calls, processes.environments).dropFirst(before))
 			XCTAssertGreaterThan(calls.count, 2, "relaunch \(relaunch): \(calls)")
 			for (call, environment) in calls {

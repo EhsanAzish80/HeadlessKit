@@ -82,13 +82,22 @@ struct HeadlessSimulator: Sendable {
 	let project: any HeadlessProject
 	let environment: HeadlessToolEnvironment
 	let deviceName: String
+	/// How long the app has to answer one command: the run's `--step-timeout`, else the project's.
+	let stepTimeout: Duration
 	private let prefix: String
 
-	init(installation: String, project: any HeadlessProject, environment: HeadlessToolEnvironment) throws {
+	init(installation: String, project: any HeadlessProject, environment: HeadlessToolEnvironment, stepTimeout: Duration? = nil) throws {
 		self.project = project
 		self.environment = environment
 		prefix = try Self.checkedPrefix(project.devicePrefix)
 		deviceName = try Self.deviceName(for: installation, prefix: prefix)
+		// The command line's and `headless.json`'s are checked where they are read; this is a
+		// project's own.
+		let timeout = stepTimeout ?? project.stepTimeout
+		guard timeout > .zero else {
+			throw HeadlessUsageError("the project's step timeout must be above 0, got \(timeout)")
+		}
+		self.stepTimeout = timeout
 	}
 
 	/// A prefix that sets the tool's devices apart: non-empty, ending in "-".
@@ -127,14 +136,15 @@ struct HeadlessSimulator: Sendable {
 	}
 
 	/// Launches the app in headless mode — erasing the device first when `fresh`, installing the
-	/// current build when `install` — and returns a connected client for the new endpoint.
-	func launch(options: JSONValue, fresh: Bool, install: Bool, appMoves: AppMoves) async throws -> HeadlessClient {
-		try await launchKeepingLog(options: options, fresh: fresh, install: install, appMoves: appMoves).client
+	/// current build when `install` — and returns a driver whose client is connected to the new
+	/// endpoint.
+	func launch(options: JSONValue, fresh: Bool, install: Bool, appMoves: AppMoves) async throws -> SimulatorAppDriver {
+		try await launchKeepingLog(options: options, fresh: fresh, install: install, appMoves: appMoves).driver
 	}
 
 	/// ``launch(options:fresh:install:appMoves:)``, and where on the host the launch's standard error
 	/// is written: `nil` when it is not kept (`launchApp`).
-	func launchKeepingLog(options: JSONValue, fresh: Bool, install: Bool, appMoves: AppMoves) async throws -> (client: HeadlessClient, stderrLog: URL?) {
+	func launchKeepingLog(options: JSONValue, fresh: Bool, install: Bool, appMoves: AppMoves) async throws -> (driver: SimulatorAppDriver, stderrLog: URL?) {
 		guard FileManager.default.fileExists(atPath: project.app.path) else {
 			throw HeadlessUsageError("no build at \(project.app.path); run `\(project.invocation) build` first")
 		}
@@ -199,7 +209,20 @@ struct HeadlessSimulator: Sendable {
 			try? terminate() // Best effort: the refusal is what the user must see.
 			throw error
 		}
-		return (client, launched.logs?.appendingPathComponent(Self.stderrLog))
+		return (driver(client, udid: udid, pid: launched.pid), launched.logs?.appendingPathComponent(Self.stderrLog))
+	}
+
+	/// `client` as the tool drives it: with the step timeout, and with what an unanswered command's
+	/// failure names.
+	private func driver(_ client: HeadlessClient, udid: String, pid: Int32?) -> SimulatorAppDriver {
+		SimulatorAppDriver(client: client, unanswered: UnansweredCommand(
+			deviceName: deviceName,
+			udid: udid,
+			pid: pid,
+			executable: HeadlessCrashReport.executableName(of: project.app),
+			stepTimeout: stepTimeout,
+			invocation: project.invocation
+		))
 	}
 
 	/// `simctl launch`, retried while a freshly erased device is still settling: its first launch
@@ -363,6 +386,18 @@ struct HeadlessSimulator: Sendable {
 	}
 
 	func readEndpoint() throws -> HeadlessEndpoint {
+		try runningEndpoint().endpoint
+	}
+
+	/// A driver for the app an earlier `up` left running, not yet connected: the first command
+	/// connects.
+	func runningApp() throws -> SimulatorAppDriver {
+		let (endpoint, udid) = try runningEndpoint()
+		return driver(HeadlessClient(endpoint: endpoint), udid: udid, pid: nil)
+	}
+
+	/// The endpoint the running app published, and the device it runs on.
+	private func runningEndpoint() throws -> (endpoint: HeadlessEndpoint, udid: String) {
 		guard let udid = try existingDevice() else {
 			throw HeadlessUsageError("\(deviceName) does not exist; run `\(project.invocation) up` first")
 		}
@@ -380,7 +415,7 @@ struct HeadlessSimulator: Sendable {
 		guard FileManager.default.fileExists(atPath: file.path) else {
 			throw notRunning
 		}
-		return try HeadlessEndpoint.read(from: file)
+		return (try HeadlessEndpoint.read(from: file), udid)
 	}
 
 	/// Hands `url` to the device, which opens it in the app that claims its scheme: `simctl openurl`.
@@ -617,27 +652,40 @@ struct SimulatorLauncher: InstallationLauncher {
 	let environment: HeadlessToolEnvironment
 	/// Every launch of the run carries it, relaunches included.
 	let appMoves: AppMoves
+	/// The run's `--launch` block, laid under every installation's own and over the project's: a
+	/// field the installation's block has replaces this one's whole, as this one's replaces the
+	/// project's. Empty without the option.
+	var launchOverride: [String: JSONValue] = [:]
+	/// The run's `--step-timeout`; nil is the project's.
+	var stepTimeout: Duration?
 
 	func launch(installation: String, options: JSONValue, relaunch: Bool) async throws -> any HeadlessDriving {
-		let simulator = try HeadlessSimulator(installation: installation, project: project, environment: environment)
+		let simulator = try HeadlessSimulator(installation: installation, project: project, environment: environment, stepTimeout: stepTimeout)
 		// A relaunch is a user reopening the app: no reinstall. Reinstalling moves the app's data
 		// container, and preference writes the system had not flushed yet are lost with the move.
-		let client = try await simulator.launch(
-			options: options,
+		let driver = try await simulator.launch(
+			options: launchOptions(options),
 			fresh: relaunch == false,
 			install: relaunch == false,
 			appMoves: appMoves
 		)
-		try await client.connect()
-		return client
+		try await driver.client.connect()
+		return driver
+	}
+
+	/// An installation's block over the run's `--launch` block. Anything but an object is passed on
+	/// as it is, for the project to refuse.
+	func launchOptions(_ options: JSONValue) -> JSONValue {
+		guard let own = options.objectValue else { return options }
+		return .object(launchOverride.merging(own) { _, own in own })
 	}
 
 	func terminate(installation: String) async throws {
-		try HeadlessSimulator(installation: installation, project: project, environment: environment).terminate()
+		try HeadlessSimulator(installation: installation, project: project, environment: environment, stepTimeout: stepTimeout).terminate()
 	}
 
 	func openURL(_ url: URL, installation: String) async throws {
-		try HeadlessSimulator(installation: installation, project: project, environment: environment).openURL(url)
+		try HeadlessSimulator(installation: installation, project: project, environment: environment, stepTimeout: stepTimeout).openURL(url)
 	}
 }
 

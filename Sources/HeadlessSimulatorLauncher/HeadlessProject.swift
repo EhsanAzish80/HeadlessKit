@@ -46,6 +46,12 @@ public protocol HeadlessProject: Sendable {
 	/// Checks the app's handshake. Throw to refuse: the tool then closes the connection, terminates
 	/// the app, and rethrows. Default: nothing.
 	func accept(_ hello: ServerHello, appMoves: AppMoves) throws
+	/// The longest the tool waits for the app to answer one command: a scenario step, an `exec`, the
+	/// reads around an opened link. `test --step-timeout` and `exec --step-timeout` replace it for
+	/// one run. Default 660 s: the longest `wait` a session accepts (600 s) and a minute more, so a
+	/// `wait` at the ceiling still ends in the app, with its own `timeout` response. Keep it above
+	/// the longest `wait` and the slowest action the scenarios use.
+	var stepTimeout: Duration { get }
 }
 
 /// What one launch passes to the app — arguments and environment — and what it puts in the app's
@@ -149,6 +155,8 @@ extension HeadlessProject {
 	}
 
 	public func accept(_ hello: ServerHello, appMoves: AppMoves) throws {}
+
+	public var stepTimeout: Duration { HeadlessProjectDefaults.stepTimeout }
 }
 
 /// The protocol's defaults, also used by `HeadlessProjectFile` when a key is absent.
@@ -156,6 +164,31 @@ enum HeadlessProjectDefaults {
 
 	struct Invalid: Error, CustomStringConvertible {
 		let description: String
+	}
+
+	/// What `HeadlessClient` waits by default: a `wait` may run for the session's maximum and must
+	/// still answer in the app, with a response.
+	static let stepTimeout: Duration = HeadlessSession.maximumWaitTimeout + .seconds(60)
+
+	/// The longest step timeout accepted, in seconds: a day. A number far beyond it is a typo, and
+	/// one too large for a `Duration` would trap.
+	static let longestStepTimeout: Double = 86_400
+
+	/// A step timeout given in seconds, as `headless.json` and `--step-timeout` write it; nil for
+	/// anything but a number above 0 and at most `longestStepTimeout`.
+	static func stepTimeout(seconds: Double) -> Duration? {
+		guard seconds.isFinite, seconds > 0, seconds <= longestStepTimeout else { return nil }
+		return .milliseconds(Int64((seconds * 1000).rounded(.up)))
+	}
+
+	/// `duration` in seconds as a message shows it: `5 s`, `0.3 s`, `660 s`.
+	static func seconds(_ duration: Duration) -> String {
+		let seconds = secondsValue(duration)
+		return seconds == seconds.rounded() ? "\(Int(seconds)) s" : "\(seconds) s"
+	}
+
+	static func secondsValue(_ duration: Duration) -> Double {
+		Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
 	}
 
 	static func bundleIdentifier(of app: URL) throws -> String {

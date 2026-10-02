@@ -20,11 +20,14 @@ import HeadlessKit
 ///
 /// Keys: "app" (required, relative to the working directory), "build" (argv array, no shell; the
 /// literal "{destination}" in any element is replaced by the UDID), "bundleIdentifier",
-/// "devicePrefix", "scenarios", "map", "launch". Unknown keys are an error.
+/// "devicePrefix", "scenarios", "map", "launch", "stepTimeout". Unknown keys are an error.
 ///
 /// "launch" is the project-wide launch block, the same shape as a scenario's: what `up` and every
 /// scenario launch start from. A launch block may also "stage" fixture files into the app's
 /// container; see `prepareLaunch(_:)`.
+///
+/// "stepTimeout" is how long the tool waits for the app to answer one command, in seconds: a number
+/// above 0. Absent, it is the protocol's default, 660.
 public struct HeadlessProjectFile: HeadlessProject, Decodable {
 
 	public static let fileName = "headless.json"
@@ -33,6 +36,7 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 	public let devicePrefix: String
 	public let scenariosDirectory: URL
 	public let navigationMap: URL?
+	public let stepTimeout: Duration
 	private let buildCommand: [String]?
 	private let bundleIdentifierOverride: String?
 	/// The project-wide launch block ("launch"), by field; empty when the file has none.
@@ -71,7 +75,7 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		init?(intValue: Int) { nil }
 	}
 
-	private static let keys: Set<String> = ["app", "build", "bundleIdentifier", "devicePrefix", "scenarios", "map", "launch"]
+	private static let keys: Set<String> = ["app", "build", "bundleIdentifier", "devicePrefix", "scenarios", "map", "launch", "stepTimeout"]
 
 	/// Relative paths resolve against the directory `load` read the file from, else the working directory.
 	public init(from decoder: any Decoder) throws {
@@ -100,6 +104,15 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		self.devicePrefix = try container.decodeIfPresent(String.self, forKey: Key(stringValue: "devicePrefix")) ?? "headless-"
 		self.scenariosDirectory = try path("scenarios") ?? directory.appendingPathComponent("HeadlessScenarios", isDirectory: true)
 		self.navigationMap = try path("map")
+		// Decoded as any JSON value first: a string or a boolean is then named as what it is.
+		if let given = try container.decodeIfPresent(JSONValue.self, forKey: Key(stringValue: "stepTimeout")) {
+			guard case .number(let seconds) = given, let timeout = HeadlessProjectDefaults.stepTimeout(seconds: seconds) else {
+				throw HeadlessUsageError("\"stepTimeout\" must be a number of seconds above 0 and at most \(Int(HeadlessProjectDefaults.longestStepTimeout)): how long the tool waits for the app to answer one command (default \(HeadlessProjectDefaults.seconds(HeadlessProjectDefaults.stepTimeout)))")
+			}
+			self.stepTimeout = timeout
+		} else {
+			self.stepTimeout = HeadlessProjectDefaults.stepTimeout
+		}
 		let launch = try container.decodeIfPresent(JSONValue.self, forKey: Key(stringValue: "launch")) ?? .object([:])
 		guard let launchDefaults = launch.objectValue else {
 			throw HeadlessUsageError("\"launch\" must be an object: the launch block every launch starts from, got \(HeadlessProjectDefaults.kind(of: launch))")

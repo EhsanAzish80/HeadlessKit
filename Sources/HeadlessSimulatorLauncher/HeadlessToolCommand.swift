@@ -24,15 +24,21 @@ enum HeadlessToolCommand: Equatable {
 	/// on the base block and before any simulator operation.
 	case up(installation: String, appMoves: AppMoves, launchFile: String?, values: [String: [String]])
 	/// `command` is already read and checked against `format`. `noActions` leaves the response's
-	/// `actions` member out of the JSON printed.
-	case exec(installation: String, format: HeadlessExecFormat, noActions: Bool, command: Command)
+	/// `actions` member out of the JSON printed. `stepTimeout` is `--step-timeout`, already read; nil
+	/// is the project's.
+	case exec(installation: String, format: HeadlessExecFormat, noActions: Bool, command: Command, stepTimeout: Duration? = nil)
 	case down(installation: String)
 	case reset(installation: String)
 	/// `url` is already read: a URL with a scheme.
 	case open(installation: String, url: URL)
 	/// `report` is the file `--report` names, relative to the working directory. `coverage` prints
-	/// the adapter action coverage after the run.
-	case test(noBuild: Bool, lint: Bool, coverage: Bool, appMoves: AppMoves, report: String?, files: [String])
+	/// the adapter action coverage after the run. `launchFile` is the file `--launch` names, unread:
+	/// the runner reads its block with `launchBlock(forTestInFile:)`. `stepTimeout` is
+	/// `--step-timeout`, already read; nil is the project's.
+	case test(
+		noBuild: Bool, lint: Bool, coverage: Bool, appMoves: AppMoves, report: String?, files: [String],
+		launchFile: String? = nil, stepTimeout: Duration? = nil
+	)
 
 	static func parse(_ arguments: [String], upOptions: [HeadlessUpOption]) throws -> HeadlessToolCommand {
 		try checkNames(of: upOptions)
@@ -57,7 +63,7 @@ enum HeadlessToolCommand: Equatable {
 				values: values
 			)
 		case "exec":
-			let scanned = try scan(rest, options: [.state, .format, .noActions], positionals: .rest)
+			let scanned = try scan(rest, options: [.state, .format, .noActions, .stepTimeout], positionals: .rest)
 			if scanned.isHelp { return .help }
 			let format = try scanned.single(OptionSpec.format.name).map { value in
 				guard let format = HeadlessExecFormat(rawValue: value) else {
@@ -72,7 +78,7 @@ enum HeadlessToolCommand: Equatable {
 			if noActions, format != .json {
 				throw HeadlessUsageError("--no-actions leaves a member out of the JSON response; --format \(format.rawValue) prints none")
 			}
-			return .exec(installation: scanned.state, format: format, noActions: noActions, command: command)
+			return .exec(installation: scanned.state, format: format, noActions: noActions, command: command, stepTimeout: try scanned.stepTimeout())
 		case "down", "reset":
 			let scanned = try scan(rest, options: [.state], positionals: .none)
 			if scanned.isHelp { return .help }
@@ -88,7 +94,9 @@ enum HeadlessToolCommand: Equatable {
 			}
 			return .open(installation: scanned.state, url: url)
 		case "test":
-			let scanned = try scan(rest, options: [.noBuild, .lint, .coverage, .appMoves, .report], positionals: .interleaved)
+			// The tool's own `--launch` always: a project's `up` options, one named `launch` included,
+			// are `up`'s alone.
+			let scanned = try scan(rest, options: [.noBuild, .lint, .coverage, .appMoves, .report, .launch, .stepTimeout], positionals: .interleaved)
 			if scanned.isHelp { return .help }
 			let lint = scanned.flags.contains(OptionSpec.lint.name)
 			let coverage = scanned.flags.contains(OptionSpec.coverage.name)
@@ -99,13 +107,23 @@ enum HeadlessToolCommand: Equatable {
 			if lint, coverage {
 				throw HeadlessUsageError("--coverage reports what a run executed, and --lint runs nothing; use one or the other")
 			}
+			let launchFile = scanned.single(OptionSpec.launch.name)
+			if lint, launchFile != nil {
+				throw HeadlessUsageError("--launch says how a run launches, and --lint runs nothing; use one or the other")
+			}
+			let stepTimeout = try scanned.stepTimeout()
+			if lint, stepTimeout != nil {
+				throw HeadlessUsageError("--step-timeout bounds a run's steps, and --lint runs nothing; use one or the other")
+			}
 			return .test(
 				noBuild: scanned.flags.contains(OptionSpec.noBuild.name),
 				lint: lint,
 				coverage: coverage,
 				appMoves: try scanned.appMoves(),
 				report: report,
-				files: scanned.positionals
+				files: scanned.positionals,
+				launchFile: launchFile,
+				stepTimeout: stepTimeout
 			)
 		default:
 			throw HeadlessUsageError("unknown command '\(verb)'; use build, up, exec, open, down, reset, test or help")
@@ -140,15 +158,7 @@ enum HeadlessToolCommand: Equatable {
 	/// Any other JSON object is the block itself. Paths inside it (`stage` sources) are not touched:
 	/// the project resolves them as it does a scenario's, against the `headless.json` directory.
 	static func launchBlock(inFile path: String, installation: String) throws -> [String: JSONValue] {
-		let document: JSONValue
-		do {
-			document = try HeadlessCoding.makeDecoder().decode(JSONValue.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
-		} catch {
-			throw HeadlessUsageError("--launch: cannot read \(path) as JSON: \(error.localizedDescription)")
-		}
-		guard let members = document.objectValue else {
-			throw HeadlessUsageError("--launch: \(path) must hold a JSON object: a scenario, or a launch block")
-		}
+		let members = try launchDocument(inFile: path, holding: "a scenario, or a launch block")
 		guard let installations = members["installations"] else { return members }
 		guard let named = installations.objectValue else {
 			throw HeadlessUsageError("--launch: \(path): \"installations\" must be an object")
@@ -160,6 +170,31 @@ enum HeadlessToolCommand: Equatable {
 			throw HeadlessUsageError("--launch: \(path): installation '\(installation)' must be an object whose \"launch\" is an object")
 		}
 		return block
+	}
+
+	/// The launch block `test --launch <file>` names: a JSON object that is the block itself. A
+	/// scenario is refused: `up` launches one installation and takes that installation's block, but
+	/// a run launches every installation of every scenario, and each already has its own.
+	static func launchBlock(forTestInFile path: String) throws -> [String: JSONValue] {
+		let members = try launchDocument(inFile: path, holding: "a launch block")
+		guard members["installations"] == nil else {
+			throw HeadlessUsageError("--launch: \(path) is a scenario; test --launch takes a JSON file that is the launch block itself (arguments, environment, privacy, stage), which every scenario's installations then start from")
+		}
+		return members
+	}
+
+	/// The JSON object in the file `--launch` names; `expected` says what it may be, for the refusal.
+	private static func launchDocument(inFile path: String, holding expected: String) throws -> [String: JSONValue] {
+		let document: JSONValue
+		do {
+			document = try HeadlessCoding.makeDecoder().decode(JSONValue.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+		} catch {
+			throw HeadlessUsageError("--launch: cannot read \(path) as JSON: \(error.localizedDescription)")
+		}
+		guard let members = document.objectValue else {
+			throw HeadlessUsageError("--launch: \(path) must hold a JSON object: \(expected)")
+		}
+		return members
 	}
 
 	/// The text `help` prints.
@@ -189,6 +224,9 @@ enum HeadlessToolCommand: Equatable {
 			"                          declaration (the map as a map file, live fields dropped; map only):",
 			"                          exec --format declaration map > HeadlessMap.json",
 			"    --no-actions          Leave the actions member out of the JSON response (json format only).",
+			"  exec, test:",
+			"    --step-timeout <s>    How long to wait for the app to answer one command, in seconds, in place of the",
+			"                          project's (headless.json \"stepTimeout\"; default \(HeadlessProjectDefaults.seconds(HeadlessProjectDefaults.stepTimeout))). Keep it above the longest wait.",
 			"  test:",
 			"    --no-build            Use the app already built instead of building first.",
 			"    --lint                Only check the scenarios: schema, JSON pointers, ${…} captures, routes against the",
@@ -197,6 +235,9 @@ enum HeadlessToolCommand: Equatable {
 			"    --report <file>       Also write every scenario's report to <file> as a JSON array, failures included.",
 			"    --coverage            After the run, print which (route, action) pairs of the map's catalog the scenarios",
 			"                          executed, and which were rejected, skipped or never reached. Needs a map with a catalog.",
+			"    --launch <file>       Run with the launch block in <file> (relative to the working directory) laid over the",
+			"                          project's: a field it has replaces the project's whole. A scenario's own block is",
+			"                          laid over both. The file is the block itself, not a scenario.",
 			"    <file> …              Scenario files."
 		]
 		if projectOwnsLaunch(upOptions) {
@@ -261,6 +302,7 @@ enum HeadlessToolCommand: Equatable {
 		static let lint = OptionSpec(name: "lint", takesValue: false, isRepeatable: false)
 		static let coverage = OptionSpec(name: "coverage", takesValue: false, isRepeatable: false)
 		static let report = OptionSpec(name: "report", takesValue: true, isRepeatable: false)
+		static let stepTimeout = OptionSpec(name: "step-timeout", takesValue: true, isRepeatable: false)
 
 		init(name: String, takesValue: Bool, isRepeatable: Bool) {
 			self.name = name
@@ -302,6 +344,15 @@ enum HeadlessToolCommand: Equatable {
 				throw HeadlessUsageError("--app-moves expects \(AppMoves.allCases.map(\.rawValue).joined(separator: " or ")), got '\(value)'")
 			}
 			return appMoves
+		}
+
+		/// `--step-timeout`, in seconds; nil when it is not given.
+		func stepTimeout() throws -> Duration? {
+			guard let value = values[OptionSpec.stepTimeout.name]?.first else { return nil }
+			guard let seconds = Double(value), let timeout = HeadlessProjectDefaults.stepTimeout(seconds: seconds) else {
+				throw HeadlessUsageError("--step-timeout expects seconds, a number above 0 and at most \(Int(HeadlessProjectDefaults.longestStepTimeout)), got '\(value)'")
+			}
+			return timeout
 		}
 	}
 
