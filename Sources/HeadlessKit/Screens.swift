@@ -53,6 +53,10 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 	/// The fewest characters a `string` parameter accepts: Swift `Character`s, counted as given,
 	/// with nothing trimmed, so `" "` has one.
 	public let minLength: Int?
+	/// The most characters a `string` parameter accepts, counted as ``minLength`` counts them. A
+	/// declared cap replaces the one a view applies (a text field's limit), which a handler never
+	/// passes through.
+	public let maxLength: Int?
 	/// The smallest value an `integer` or `number` parameter accepts, inclusive.
 	public let minimum: Double?
 	/// The largest value an `integer` or `number` parameter accepts, inclusive.
@@ -67,7 +71,7 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 		minimum: Double? = nil,
 		maximum: Double? = nil
 	) {
-		self.init(name: name, kind: kind, isRequired: isRequired, summary: summary, allowed: allowed, minLength: nil, minimum: minimum, maximum: maximum)
+		self.init(name: name, kind: kind, isRequired: isRequired, summary: summary, allowed: allowed, minLength: nil, maxLength: nil, minimum: minimum, maximum: maximum)
 	}
 
 	/// A `string` parameter that must be at least `minLength` characters long; see ``minLength``.
@@ -79,12 +83,26 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 		allowed: [String]? = nil,
 		minLength: Int
 	) {
-		self.init(name: name, kind: kind, isRequired: isRequired, summary: summary, allowed: allowed, minLength: minLength, minimum: nil, maximum: nil)
+		self.init(name: name, kind: kind, isRequired: isRequired, summary: summary, allowed: allowed, minLength: minLength, maxLength: nil, minimum: nil, maximum: nil)
+	}
+
+	/// A `string` parameter that must be at most `maxLength` characters long, and at least
+	/// `minLength` when that is given; see ``maxLength``.
+	public init(
+		_ name: String,
+		_ kind: Kind,
+		required isRequired: Bool = true,
+		summary: String = "",
+		allowed: [String]? = nil,
+		minLength: Int? = nil,
+		maxLength: Int
+	) {
+		self.init(name: name, kind: kind, isRequired: isRequired, summary: summary, allowed: allowed, minLength: minLength, maxLength: maxLength, minimum: nil, maximum: nil)
 	}
 
 	private init(
 		name: String, kind: Kind, isRequired: Bool, summary: String,
-		allowed: [String]?, minLength: Int?, minimum: Double?, maximum: Double?
+		allowed: [String]?, minLength: Int?, maxLength: Int?, minimum: Double?, maximum: Double?
 	) {
 		self.name = name
 		self.kind = kind
@@ -92,6 +110,7 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 		self.summary = summary
 		self.allowed = allowed
 		self.minLength = minLength
+		self.maxLength = maxLength
 		self.minimum = minimum
 		self.maximum = maximum
 	}
@@ -101,7 +120,7 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 	package var optional: ParameterSpec {
 		ParameterSpec(
 			name: name, kind: kind, isRequired: false, summary: summary,
-			allowed: allowed, minLength: minLength, minimum: minimum, maximum: maximum
+			allowed: allowed, minLength: minLength, maxLength: maxLength, minimum: minimum, maximum: maximum
 		)
 	}
 
@@ -110,7 +129,7 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 		case kind = "type"
 		case isRequired = "required"
 		case summary
-		case allowed, minLength, minimum, maximum
+		case allowed, minLength, maxLength, minimum, maximum
 	}
 
 	public init(from decoder: Decoder) throws {
@@ -123,6 +142,7 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 		// build cannot read is dropped, so the parameter is still offered, only unconstrained.
 		allowed = (try? container.decodeIfPresent([String].self, forKey: .allowed)) ?? nil
 		minLength = (try? container.decodeIfPresent(Int.self, forKey: .minLength)) ?? nil
+		maxLength = (try? container.decodeIfPresent(Int.self, forKey: .maxLength)) ?? nil
 		minimum = (try? container.decodeIfPresent(Double.self, forKey: .minimum)) ?? nil
 		maximum = (try? container.decodeIfPresent(Double.self, forKey: .maximum)) ?? nil
 	}
@@ -135,6 +155,7 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 		try container.encode(summary, forKey: .summary)
 		try container.encodeIfPresent(allowed, forKey: .allowed)
 		try container.encodeIfPresent(minLength, forKey: .minLength)
+		try container.encodeIfPresent(maxLength, forKey: .maxLength)
 		// JSON cannot carry a non-finite number, and encoding one would fail the whole response. Such
 		// a bound is a declaration problem (``problems``), reported on the action that has it.
 		try container.encodeIfPresent(minimum.flatMap { $0.isFinite ? $0 : nil }, forKey: .minimum)
@@ -142,8 +163,8 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 	}
 
 	/// What is wrong with this declaration itself, never with a value: a constraint on a kind it
-	/// does not apply to, an empty `allowed`, a negative `minLength`, or bounds that no value, or
-	/// no integer, can meet.
+	/// does not apply to, an empty `allowed`, a negative `minLength` or `maxLength`, a `minLength`
+	/// above the `maxLength`, or bounds that no value, or no integer, can meet.
 	package var problems: [String] {
 		var problems: [String] = []
 		if let allowed {
@@ -158,6 +179,15 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 				problems.append("minLength applies only to a string parameter, not \(kind.rawValue)")
 			} else if minLength < 0 {
 				problems.append("minLength \(minLength) is negative")
+			}
+		}
+		if let maxLength {
+			if kind != .string {
+				problems.append("maxLength applies only to a string parameter, not \(kind.rawValue)")
+			} else if maxLength < 0 {
+				problems.append("maxLength \(maxLength) is negative")
+			} else if let minLength, minLength > maxLength {
+				problems.append("minLength \(minLength) is greater than maxLength \(maxLength)")
 			}
 		}
 		let bounds = [("minimum", minimum), ("maximum", maximum)].compactMap { name, bound in bound.map { (name, $0) } }
@@ -234,6 +264,11 @@ public struct ActionOutcome: Hashable, Codable, Sendable, CustomStringConvertibl
 	/// The app lands on a route of the adopter's own route type, such as a `String`-backed enum.
 	public static func route(_ route: some RawRepresentable<String>, when condition: String = "") -> ActionOutcome {
 		ActionOutcome(route: Route(route), condition: condition)
+	}
+
+	/// This outcome with `condition` in place of its own.
+	package func when(_ condition: String) -> ActionOutcome {
+		ActionOutcome(route: route, condition: condition)
 	}
 
 	/// Where this outcome lands for an action that runs on `origin`.
@@ -445,6 +480,7 @@ public struct HeadlessAction: Sendable {
 	///
 	/// `narrowedTo` is a live refinement: a non-empty subset of the entry's outcomes that holds
 	/// right now, such as the one screen an authorized start leads to. It never widens the entry.
+	/// An outcome given without a `when:` keeps the entry's words for the same target.
 	public init(_ name: String, narrowedTo: [ActionOutcome]? = nil, handler: @escaping Handler) {
 		self.name = name
 		self.declaration = .reference(narrowedTo: narrowedTo)

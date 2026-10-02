@@ -92,31 +92,68 @@ public struct Arguments: Sendable, Equatable {
 	}
 
 	/// The per-value half of the one validator: why `value` is not acceptable for `parameter`, or
-	/// `nil` when it is. The type first, then `allowed`, then `minLength`, then the bounds — each
+	/// `nil` when it is. The type first, then `allowed`, then `minLength`, then `maxLength`, then the bounds — each
 	/// only on the kind it applies to; a constraint on another kind is a declaration problem, not the value's.
 	package static func problem(with value: JSONValue, for parameter: ParameterSpec) -> String? {
+		finding(with: value, for: parameter)?.message
+	}
+
+	/// One of the session's checks on an argument set, by the name a report gives it.
+	package enum Check: String, Sendable {
+		case unknownName = "an undeclared name"
+		case missing = "a missing required value"
+		case type = "the type"
+		case allowed
+		case minLength
+		case maxLength
+		case bounds = "minimum/maximum"
+	}
+
+	/// The check that makes ``validated(_:against:subject:)`` refuse `raw`, in its order, or `nil`
+	/// when it accepts it: for a host that holds the arguments and the parameters and reports which
+	/// declared rule a refusal exercised, without the app's message, which may quote a value.
+	package static func refusingCheck(_ raw: [String: JSONValue], against parameters: [ParameterSpec]) -> Check? {
+		let declared = Set(parameters.map(\.name))
+		guard raw.keys.allSatisfy(declared.contains) else { return .unknownName }
+		for parameter in parameters {
+			guard let value = raw[parameter.name], value != .null else {
+				if parameter.isRequired { return .missing }
+				continue
+			}
+			if let finding = finding(with: value, for: parameter) { return finding.check }
+		}
+		return nil
+	}
+
+	/// ``problem(with:for:)``, with the check that found it.
+	private static func finding(with value: JSONValue, for parameter: ParameterSpec) -> (check: Check, message: String)? {
 		let name = parameter.name
 		guard convert(value, to: parameter.kind) != nil else {
-			return "'\(name)' must be \(parameter.kind.rawValue), got \(value.jsonString)"
+			return (.type, "'\(name)' must be \(parameter.kind.rawValue), got \(value.jsonString)")
 		}
 		if parameter.kind == .string, let allowed = parameter.allowed, let text = value.stringValue,
 		   allowed.contains(text) == false {
-			return "'\(name)' must be one of: \(allowed.joined(separator: ", ")); got '\(text)'"
+			return (.allowed, "'\(name)' must be one of: \(allowed.joined(separator: ", ")); got '\(text)'")
 		}
 		// Characters as a reader counts them, and nothing trimmed: what counts as blank is the app's rule.
 		if parameter.kind == .string, let minLength = parameter.minLength, let text = value.stringValue,
 		   text.count < minLength {
-			return "'\(name)' must be at least \(minLength) character\(minLength == 1 ? "" : "s") long, got \(text.count): '\(text)'"
+			return (.minLength, "'\(name)' must be at least \(minLength) character\(minLength == 1 ? "" : "s") long, got \(text.count): '\(text)'")
+		}
+		// The count alone: the value is by definition long, and would bury the message.
+		if parameter.kind == .string, let maxLength = parameter.maxLength, let text = value.stringValue,
+		   text.count > maxLength {
+			return (.maxLength, "'\(name)' must be at most \(maxLength) character\(maxLength == 1 ? "" : "s") long, got \(text.count)")
 		}
 		guard parameter.kind == .integer || parameter.kind == .number, let number = value.numberValue else { return nil }
 		let got = ParameterSpec.format(number)
 		switch (parameter.minimum, parameter.maximum) {
 		case let (minimum?, maximum?) where number < minimum || number > maximum:
-			return "'\(name)' must be \(ParameterSpec.format(minimum)) to \(ParameterSpec.format(maximum)), got \(got)"
+			return (.bounds, "'\(name)' must be \(ParameterSpec.format(minimum)) to \(ParameterSpec.format(maximum)), got \(got)")
 		case let (minimum?, nil) where number < minimum:
-			return "'\(name)' must be at least \(ParameterSpec.format(minimum)), got \(got)"
+			return (.bounds, "'\(name)' must be at least \(ParameterSpec.format(minimum)), got \(got)")
 		case let (nil, maximum?) where number > maximum:
-			return "'\(name)' must be at most \(ParameterSpec.format(maximum)), got \(got)"
+			return (.bounds, "'\(name)' must be at most \(ParameterSpec.format(maximum)), got \(got)")
 		default:
 			return nil
 		}
