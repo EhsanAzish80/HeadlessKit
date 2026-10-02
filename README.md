@@ -94,6 +94,11 @@ struct CounterScreen: HeadlessScreen {
 }
 ```
 
+   **Before the first build, exclude `.build` from every tool of the app that scans or rewrites
+   the repository.** A lint run-script phase sees the package checkouts under `.build/headless`,
+   and one that fixes (`swiftlint --fix`) rewrote about 80 files there in one adoption, the
+   kit's among them.
+
 4. Write a scenario in `HeadlessScenarios/`, say `counter.json`:
 
 ```json
@@ -105,7 +110,9 @@ struct CounterScreen: HeadlessScreen {
 
 5. Run it from the app's directory. Clone the kit into the app's own build directory, which git
    ignores (add `.build/` to the app's `.gitignore` if it is not there); the repository is
-   private. `swift run` keeps your working directory, so the tool finds your files.
+   private. `swift run` keeps your working directory, so the tool finds your files. A clone
+   you already have works too: `--package-path <clone>`, with `--scratch-path <dir>` when you
+   must not write into it ([Drive it from the command line](#drive-it-from-the-command-line)).
 
 ```sh
 gh repo clone aiarcheology-com/HeadlessKit .build/HeadlessKit
@@ -117,7 +124,11 @@ swift run --package-path .build/HeadlessKit headless test
 
 `test` builds the app, then runs each scenario in the iOS Simulator, on devices named
 `<devicePrefix><installation>` (here `headlesskit-counter-a`). The tool creates and erases those
-devices and touches no other.
+devices and touches no other. A device it creates is an iPhone, never an iPad: on the newest
+installed iOS runtime the active Xcode's SDK can drive, the iPhone model that needs the newest
+runtime. `headless.json` has no key for it, but the tool uses a device of that name when one
+exists, and erases it without replacing it. For an iPad layout, create it first:
+`xcrun simctl create headlesskit-counter-a <an iPad device type>`.
 
 ## Install
 
@@ -197,6 +208,25 @@ file does not have yet; the sections sit inside `objects = { … }`.
 ```
 
 - The five ids are any 24 hexadecimal characters that no other object in the file uses.
+- A list the file lacks is written whole, as a key of the object its comment names, each entry
+  ending with a comma: `packageReferences = ( … );` in the `PBXProject` object,
+  `packageProductDependencies = ( … );` in the app's `PBXNativeTarget`.
+- **A new source file**, the adapter. A target with `fileSystemSynchronizedGroups` compiles
+  every file in those folders: add nothing. An older project lists each file, in four places:
+
+  ```
+  /* Begin PBXBuildFile section */
+  		AD0000000000000000000021 /* AppHeadless.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0000000000000000000020 /* AppHeadless.swift */; };
+
+  /* Begin PBXFileReference section */
+  		AD0000000000000000000020 /* AppHeadless.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppHeadless.swift; sourceTree = "<group>"; };
+
+  /* The PBXGroup of the folder that holds the file: in children = ( … ) */
+  				AD0000000000000000000020 /* AppHeadless.swift */,
+
+  /* The app target's PBXSourcesBuildPhase: in files = ( … ) */
+  				AD0000000000000000000021 /* AppHeadless.swift in Sources */,
+  ```
 - A project file from before Swift packages may need a newer format: if Xcode rejects the entries,
   set `objectVersion = 52;` or higher at the top of the file.
 - To pin one release exactly, the requirement is `kind = exactVersion; version = "<version>";`
@@ -265,8 +295,11 @@ alternative when a package has little to expose.
 
 - Every place that names the kit (the Xcode project and each `Package.swift`) must state the same
   requirement, or the packages do not resolve.
-- A view model held in a view's `@State` has no instance in headless mode: the adapter or the
-  facade owns one, or the app hoists it.
+- A view model held in a view's `@State` has no instance the adapter can reach. Hoist it into a
+  model the view and the adapter share
+  ([When the state is in the views](#when-the-state-is-in-the-views)). An adapter or a facade
+  that owns a second instance is the last resort: it re-enacts what the view does with its own,
+  and it forecloses live views, where the view's instance is the one on screen.
 - A package that links the kit carries it into every Debug target that links the package, a
   widget or an extension included. Release stays empty; to keep such a target clean in Debug too,
   put the adapter in a target the extension does not link.
@@ -400,6 +433,20 @@ never both; see [docs/API.md](docs/API.md#moves).
 - `currentScreen()` derives the screen from app state on every call, here from the sheet's flag.
   Each screen gives its `route`, its `state()` and the `actions()` legal now; each action calls
   the same model methods the view calls, and returns once their effect has completed.
+- **Checklist: an action is offered only while its control is visible and enabled.** Before the
+  first scenario, read each view again for its `if`, `.disabled` and empty states, and repeat
+  them in `actions()`. A client that performs an absent action gets `unknownAction`.
+
+  ```swift
+  func actions() -> [HeadlessAction] {
+  	var actions = [HeadlessAction("add") { … }]
+  	if model.items.isEmpty == false {              // an empty list shows no row to tap
+  		actions.append(HeadlessAction("open") { … })
+  		if model.swipeToDelete { actions.append(HeadlessAction("delete") { … }) }   // off: no swipe
+  	}
+  	return actions
+  }
+  ```
 - **Where to put `.headless`: at the composition root**, wherever the app builds its
   dependencies and its root view. In CounterApp that is the `App`. In an app with a dependency
   container or an app delegate, it is the function that makes the root view; `HeadlessLaunch.isRequested`
@@ -498,6 +545,12 @@ adapter reaches it. This section is about SwiftUI: a UIKit app keeps its views
   }
   ```
 
+- **The clock is the dependency adopters skip.** An app that reads `Date()` gives a scenario
+  nothing exact to expect: "tomorrow at 3 pm" becomes a regular expression, and the run differs
+  at midnight and at a month's end. Give the app one clock that a headless launch pins.
+- **A launch argument substitutes a dependency, never a state.** One that puts the app where no
+  user path leads makes scenarios that test the override. Reach the state as a user does, or
+  leave it out.
 - **Persistence and `relaunch`.** A scenario's `relaunch` terminates the app with
   `simctl terminate` and launches it again with its data. Do not count on a graceful shutdown:
   before a `relaunch`, wait with a wait condition until the app's writes have landed.
@@ -557,6 +610,9 @@ adapter reaches it. This section is about SwiftUI: a UIKit app keeps its views
   delegate, Scene-level modifiers such as `.onChange(of: scenePhase)`, SDK start-up, WebSocket
   tasks and sessions with their own configuration all run in a headless launch. Read them once
   and gate what must not contact a third party; the kit cannot show that nothing left the device.
+  **The stub sees `URLSession` only.** The iCloud key-value store (`NSUbiquitousKeyValueStore`)
+  and CloudKit are not `URLSession`: they are neither substituted nor among the stub's recorded
+  misses. Substitute the type of yours that wraps them.
 - **Foreground.** iOS may suspend a backgrounded app, so keep the app in the foreground in the
   Simulator while it is driven.
 
@@ -617,6 +673,21 @@ HeadlessAction("back") { [library] _ in
 - **An `.onAppear` that navigates** (a signed-out tab that raises a sheet whenever it appears) is
   the same case with more callers: one model method, called by the view, by the `application`
   closure when that screen is the first, and by every handler that lands there.
+- **An arrival the app makes on its own** (a deep link, a push after sign-in) has no handler to
+  call the destination's load, and `currentScreen()` must not: it only reads
+  ([docs/API.md](docs/API.md#headlessapplication)). Call the load where the app makes the move,
+  with replaced views only, and give the scenario a wait condition for its end:
+
+  ```swift
+  .onOpenURL { url in
+  	router.open(url)
+  	#if DEBUG
+  	if HeadlessLaunch.isRequested, HeadlessLaunch.current.views == .replaced {
+  		Task { await router.loadTop() }   // the destination's .task, which no view runs
+  	}
+  	#endif
+  }
+  ```
 - **What stays unobservable.** A handler returns once the load has finished, so a response never
   shows the loading state in between. Keep the load's status in the model anyway (`isLoaded`, an
   error), so `state()` can report how it ended.
@@ -650,7 +721,25 @@ What holds in this mode, and what it costs:
 - **An adapter is written for one mode.** With live views, a handler changes the model and stops:
   it must not call a lifecycle body, and the `application` closure must not start the root view's
   load, or that work runs twice. With replaced views they must, as above. An adapter that serves
-  both branches on `HeadlessLaunch.current.views`.
+  both branches on `HeadlessLaunch.current.views`. One that serves a single mode refuses the
+  other, so a launch in the wrong mode stops with the reason
+  ([An app that will not serve](#drive-it-from-the-command-line)):
+
+  ```swift
+  .headless {
+  	guard HeadlessLaunch.current.views == .live else {
+  		throw HeadlessRefusal("this adapter reads the live views: launch with -headlessViews live")
+  	}
+  	return AppHeadless(navigation: navigation)
+  }
+  ```
+- **A SwiftUI `@main` whose screens are UIKit controllers** (in `UIViewControllerRepresentable`s)
+  needs this mode: replaced, the controllers are never made. Serve with `.headless`, launch
+  live, and write the screens by [docs/UIKIT.md](docs/UIKIT.md)'s patterns: casts for the route,
+  what a control sends for an action, and dismiss, settle, then the shared method for an alert
+  button. `import HeadlessKitUIKit` is sanctioned there, for `HeadlessUIKit.settle()`: add that
+  product to the target too. (It resolves without, since `HeadlessKitUI` depends on it; link
+  what you import.) Do not call `HeadlessUIKit.serve` as well.
 - **On iOS, the session waits for the transition.** `.onAppear` and `.task` of a destination run
   within milliseconds of the model change, but `.onDisappear` of a popped or dismissed view runs
   when the transition ends, about half a second later. So without a `settle:` of your own, a
@@ -676,11 +765,12 @@ What holds in this mode, and what it costs:
 - **Work a `.task` starts and does not finish** before the transition ends (a network load) is
   not waited for. Give it a wait condition, or have the handler use `HeadlessWait.untilChanged`.
 - **The app must be frontmost.** Transitions do not run in a backgrounded scene.
-- **Not tested.** `@Query` and SwiftData, `@FocusState` and the keyboard, alerts and confirmation
-  dialogs, `fullScreenCover`, `TabView`, `NavigationSplitView`, more than one window, a runtime
-  other than iOS 27 in the Simulator (a device, macOS), and a transition longer than the
-  iOS settle's 10 s timeout. It was run on a `NavigationStack` with a path in a model,
-  `.sheet(item:)` and `.sheet(isPresented:)`.
+- **Not tested.** `@Query` and SwiftData, `@FocusState` and the keyboard, confirmation dialogs,
+  `fullScreenCover`, `TabView`, more than one window, a runtime other than iOS 27 in the
+  Simulator (a device, macOS), and a transition longer than the iOS settle's 10 s timeout. It
+  was run on a `NavigationStack` with a path in a model, `.sheet(item:)` and
+  `.sheet(isPresented:)`. `NavigationSplitView`, alerts and UIKit pushes inside a sheet worked
+  in one adoption on iOS 27.0; no test of the kit holds them.
 
 
 ### When the state is in the views
@@ -699,6 +789,48 @@ final class CountriesModel {
 ```
 
 - Move the `@State` into the model and bind the views to it; the adapter reads the same object.
+  The moved state ships in Release; what you add only for the adapter must not
+  ([What you add for headless must be gated](#what-you-add-for-headless-must-be-gated)).
+- **A computed property keeps the view's body as it was.** Where the `@State` stood, a shim of
+  the same name forwards to the model, so every read and assignment in the body still compiles.
+  Only a `$searchText` binding changes, to `$model.searchText`:
+
+  ```swift
+  struct LogView: View {
+  	@Bindable var model: LogModel
+
+  	// Was `@State private var searchText = ""`.
+  	private var searchText: String {
+  		get { model.searchText }
+  		nonmutating set { model.searchText = newValue }
+  	}
+  	// body: `Button("Clear") { searchText = "" }` is untouched.
+  }
+  ```
+- **A view model per destination**, made in the destination's `@State`, moves into the path:
+  each stack entry carries its own identity and its own model, made by the push and released
+  with the pop, as the `@State` was. The same post pushed twice is two entries and two models.
+  The push is a model method that the row's button and the handler both call. Hoist logic the
+  same way: a button's body becomes a model method, never a copy in the handler.
+
+  ```swift
+  struct CommentsEntry: Hashable, Identifiable {
+  	let id = UUID()
+  	let model: CommentsModel
+  	static func == (a: CommentsEntry, b: CommentsEntry) -> Bool { a.id == b.id }
+  	func hash(into hasher: inout Hasher) { hasher.combine(id) }
+  }
+
+  @MainActor @Observable
+  final class Navigation {
+  	var path: [CommentsEntry] = []      // a pop, by the view or by a handler, releases the model
+  	func push(_ post: Post) { path.append(CommentsEntry(model: CommentsModel(post: post))) }
+  }
+
+  // The view:     Button(post.id) { navigation.push(post) }
+  //               .navigationDestination(for: CommentsEntry.self) { CommentsView(model: $0.model) }
+  // The adapter:  navigation.path.last?.model
+  ```
 - **Nothing extracts it for you, in either views mode.** The kit does not read or drive a view's
   `@State`, `@Query`, `@FocusState` or a path a view owns: that would take view introspection.
   With replaced views the state has no instance at all; with
@@ -719,7 +851,10 @@ final class CountriesModel {
   ```
 
   The container's `mainContext` is reachable from the composition root; `.headless` does not
-  have to move inside a view for it.
+  have to move inside a view for it. Core Data's **`@FetchRequest`** is the same case: one
+  factory, `static func recent() -> NSFetchRequest<Entry>`, for the view's
+  `@FetchRequest(fetchRequest: Entry.recent())` and the adapter's
+  `try container.viewContext.fetch(Entry.recent())`, never a predicate restated in the adapter.
 - **Focus is intent.** `@FocusState` cannot leave the view. Keep the field the app wants focused
   in the model, and let the view mirror it both ways; the adapter reads and sets the model's:
 
@@ -787,6 +922,9 @@ the sheet over it. `currentScreen()` derives it from the model as before.
 - **A split view is one container screen.** Both panes are on screen at once, so the route names
   the container (`mail`), `state()` reports both panes, and the actions say which pane they act
   in: `sidebar-select`, `detail-archive`.
+- **A screen that hosts another screen's model** (a browser with a comments sheet over it) is
+  still two routes. The sheet's screen reads its model through the host (`browser.comments`),
+  the instance the view shows; the adapter makes no second one.
 - **Assert more than the route.** Two `profile` screens deep, `back` lands on `profile` again:
   route equality cannot prove a pop. Assert the depth or the identity as well, from `state()` or
   `/context/navigation/stacks/<tab>`.
@@ -814,7 +952,10 @@ HeadlessAction("tick") { [meeting] arguments in
 ```
 
 When the model itself starts the loop, give it a flag that a headless launch sets to leave the
-loop off. An app that already has a clock type substitutes the clock instead.
+loop off ([gated](#what-you-add-for-headless-must-be-gated)). A timer inside a library's view
+(a toast that hides itself) is the same case: replaced, it never fires, and the toast stays in
+state for good. Give its expiry a model method that the view's timer and an action both call,
+and assert nothing on a toast still being shown. An app that already has a clock type substitutes the clock instead.
 
 ## Drive it from the command line
 
@@ -1078,10 +1219,19 @@ one run made, on the iOS 27.0 Simulator, a bare `"en"` left the device's first l
 was.) A scenario that states its own `arguments` replaces
 the project's whole, so it restates the two.
 
-Two things a `build` argv may need. A build with a build-tool plugin (the SwiftLint plugin, say)
-fails at "Validate plug-in" in a non-interactive build without `-skipPackagePluginValidation`. And
-a tool that scans the repository, such as a lint run-script phase, sees the package checkouts
-under an in-repository `-derivedDataPath`: exclude `.build` in that tool's configuration.
+A build with a build-tool plugin (the SwiftLint plugin, say) fails at "Validate plug-in" in a
+non-interactive build without `-skipPackagePluginValidation` in the `build` argv. A tool that
+scans the repository sees the package checkouts under an in-repository `-derivedDataPath`:
+exclude `.build` in its configuration ([Quick start](#quick-start), step 3).
+
+### An unsigned build: entitlements and app groups
+
+A `build` argv with `CODE_SIGNING_ALLOWED=NO` makes an app without its entitlements: no app
+group, no iCloud container. The app's lookups for them then fail, and many apps fall back in
+silence, to another container or an in-memory store; one adoption ended on an in-memory store,
+and its CloudKit code raised an exception. Leave signing on when the Simulator build works
+with it. Otherwise make the fallback explicit under `#if DEBUG`, report in `state()` which store is
+in use, and prove persistence with a `relaunch`, which an in-memory store fails.
 
 ### More than a file: conform to `HeadlessProject`
 
@@ -1138,11 +1288,49 @@ type metadata, so gating the app's own calls alone would not remove the kit.
 - **Tests** build in Debug. A release test build needs the trait:
   `swift test -c release --traits HeadlessHost`.
 
+### What you add for headless must be gated
+
+The kit removes itself from Release; what you add to the app for it does not. State moved from a
+view into a model is the app's code now: it ships, and must behave as the `@State` did. What
+exists only so that the adapter can wait, read or substitute (a counter, a flag, a seam, an
+accessor) compiles under `#if DEBUG`, and Release stays as it was:
+
+```swift
+@MainActor @Observable
+final class Editor {
+	#if DEBUG
+	private(set) var saveAttempts = 0   // a counter only the adapter's wait reads
+	#endif
+
+	func saveTapped() {
+		#if DEBUG
+		saveAttempts += 1
+		#endif
+		Task { await save() }
+	}
+}
+
+@MainActor
+enum Sync {
+	#if DEBUG
+	static var isEnabled = HeadlessLaunch.isRequested == false   // a flag or a seam: a variable in Debug,
+	#else
+	static let isEnabled = true                                  // the constant it was in Release
+	#endif
+}
+```
+
+An accessor to a private control is a `#if DEBUG` extension
+([docs/UIKIT.md](docs/UIKIT.md#reaching-private-controls)). Never switch a service off with an
+ungated constant: `localOnly = true` takes sync and purchases out of Release too.
+
 ### Check it
 
 `scripts/check-footprint.sh <Release product> --control <Debug product>` reads every Mach-O file
 in a product (an `.app`, an `.xcarchive`, a directory or one file) and prints one line per file,
-then the totals. This is its output for `Examples/CounterApp`:
+then the totals. **It counts the kit's symbols and strings only**: a `PASS` says nothing about
+your own counters, flags and seams, whose gating is yours to review. This is its output for
+`Examples/CounterApp`:
 
 ```
 release: …/Release-iphonesimulator/CounterApp.app (1 Mach-O files)

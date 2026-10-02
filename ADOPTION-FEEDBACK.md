@@ -930,7 +930,7 @@ S2-9. [UIKit] [nit] Alerts: telling them apart, and text fields
   `textFields` and the presenter for the others; set `alert.textFields?.first?.text`, dismiss,
   settle, then call the extracted method.
 - Suggested fix: two sentences in "Presented controllers".
-Status: open.
+Status: partly fixed in 1.2.0 (docs/UIKIT.md "Several alerts of one class on one controller": a shared constant, or an `accessibilityIdentifier` set where the alert is presented); an alert's text field is open.
 
 S2-10. [CLI] [nit] An `exec` argument of the wrong type answers in plain text, not JSON
 - Needed: a uniform response when exploring. `exec perform delete index=abc` prints
@@ -947,7 +947,7 @@ S2-11. [README] [nit] Which device the tool creates is not stated
 - Docs said: devices are named `<devicePrefix><installation>`, created and erased. Not covered.
 - What it took: nothing; I read it off `simctl list` after the runs.
 - Suggested fix: one sentence on the device type and runtime chosen, and whether it can be set.
-Status: open.
+Status: fixed in 1.2.0 (README "Quick start": the runtime and iPhone model the tool chooses, and that a device created beforehand under that name, an iPad say, is used as it is).
 
 S2-12. [README] [nit] Resolving "on its own" goes to the default DerivedData, not the build's
 - Needed: to resolve before the first build, into the derived data the `headless.json` build uses
