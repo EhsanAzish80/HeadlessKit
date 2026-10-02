@@ -252,7 +252,8 @@ not set, fails the step.
 
 `headless test --lint` checks the scenarios without building or launching anything. It reports
 every finding of a file in one pass, each with its step, under the scenario's name; a mistake the
-schema rules reject no longer hides the file's other findings. Only a file that does not decode
+schema rules reject no longer hides the file's other findings; that includes a teardown-only
+key on a step (`steps[6]: bestEffort is only allowed in teardown`). Only a file that does not decode
 (not JSON, an unknown key, a wrong type) is reported alone, with where and why. It checks:
 
 - the schema: strict keys, the schema version, at least one installation, at most one command per
@@ -350,7 +351,8 @@ Each step is one line: `<mark> <phase>[<index>] ["<name>"] <command>`, then
 `: <origin> → <route>` when a handler ran (from the response's `execution` and `route`),
 `→ <route>` when none did, or nothing when the app did not answer. The command is as the scenario
 writes it (`perform set-step`, `goto settings`, `wait route`, `relaunch`, `state`), with `${…}`
-unresolved; a `goto` adds `via <action>` when the action's name is not the route's. Marks: `✓`
+unresolved; a `goto` adds `via <action>` when the action's name is not the route's. A step that
+expected an error and got it ends with the code: `… → country (actionFailed, as expected)`. Marks: `✓`
 passed, `–` skipped because `unless` held, `⚠︎` a best-effort failure, `✗` a failure. A failed
 scenario prints `❌ <name>` and each failure indented beneath it. The last line counts the
 scenarios that passed or failed.

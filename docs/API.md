@@ -224,6 +224,14 @@ Usually that is `invalidArgument`: the input is refused and nothing happened. An
 handler throws becomes `actionFailed`. Throw neither a transport code nor `undeclaredTransition`:
 the client would read it as something the kit detected.
 
+**An operation the app refuses, or a load that ends on an error screen.** Do both: the handler
+throws `HeadlessError(.actionFailed, <the text the app shows>)` (or rethrows the stored error),
+and `state()` reports the same text, since the screen shows it. A scenario then expects the error
+and can still read `/state/error`. A load nobody performs, the one at launch, has no response to
+fail: it reports through state and a wait condition only. Know what a throw skips: the session
+does not await `settle` and does not check the landing after a handler that throws, and a catalog
+has no way to declare "this action can fail", so say it in the action's summary.
+
 ## context() and metadata
 
 `context()` is app-wide state that belongs to no single screen, such as the signed-in account or a
@@ -310,6 +318,14 @@ on a background queue or behind a timer is not waited for at all.
 
 To drain after every handler without writing it in each, give the session a `settle`
 ([HeadlessServer](#headlessserver)). `HeadlessUIKit.serve` does that for a UIKit app.
+
+**Work started in a `Task`.** Neither `mainQueueDrained()` nor a session's `settle` waits for
+Swift concurrency: a handler that triggers `Task { await model.save() }` returns before the save.
+Await the model's async method directly when the handler can call it; otherwise wait with
+`until` for a condition this attempt changes. A condition that already held before the trigger
+("not loading, and an error is shown", true since the last attempt) returns at once with the old
+result: read a count or a value before the trigger and wait until it differs.
+[UIKIT.md](UIKIT.md#settling) has the pattern for a control.
 
 ## Responses and execution
 
@@ -415,6 +431,13 @@ declared in `HeadlessKitTransport`; `HeadlessKitUI.HeadlessStatus` and
 | `.refused(String)` | `application` threw a `HeadlessRefusal`. Final. |
 | `.failed(String)` | `application` threw another error, the server did not start, or it stopped after listening. Final. |
 
+**What the host sees of a refusal.** When the status becomes `.refused` or `.failed`, the view
+(and `HeadlessUIKit.serve`) writes `status.json` beside the endpoint file: `{"status": "refused"`
+or `"failed", "reason": "…"}`, readable only by its owner, never the token. It is removed when
+the next launch starts and by `HeadlessServer.stop()`. The `headless` tool reads it while it waits
+for the app and stops at once with the reason. An app that runs `HeadlessServer` itself publishes
+no such file.
+
 ## Serving it: HeadlessKitUIKit
 
 A UIKit app keeps its views and calls one function once its window exists:
@@ -480,7 +503,7 @@ hook, and neither would finish.
 
 ## HeadlessLaunch
 
-How the process was launched, read from its arguments:
+How the process was launched, read from its arguments. It is declared in `HeadlessKit`:
 
 - `-interface headless` asks for headless mode; `-interface ui`, or none, is the UI. The last one
   wins.

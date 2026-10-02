@@ -819,6 +819,361 @@ A7-13. [scenario] [nit] Positive: catalog, lint and coverage paid for themselves
 
 ---
 
+## Round 2 on 1.0.1-rc.1 (Shell, Ice Cubes, Countries), 2026-10-02
+
+Three more outside adoptions, each pinned to `v1.0.1-rc.1` and working from the docs at that tag:
+Shell (UIKit, coordinators, sign-in), Ice Cubes (large SwiftUI app over 13 local packages) and
+clean-architecture-swiftui (Countries) a second time. All three reached green scenarios in 17 to
+19 minutes with a Release footprint of 0, and found one kit bug (C2-5). The clones were deleted;
+these findings are the record.
+
+### Shell (UIKit), S2
+
+
+**Kit bugs: none found.** Everything the docs describe behaved as described.
+
+S2-1. [UIKit] [major] `settle` does not cover a control whose target starts a Swift `Task`, and the docs give no pattern for it
+- Needed: a handler that returns when a sign-in, a save, a delete or a sign-out has finished. In this
+  app every one is `button → Task { await viewModel.x() } → use case → actor → delegate → another Task →
+  push or present`. 7 of 22 handlers needed their own wait.
+- Docs said: UIKIT.md lists what `settle` does not wait for (a background queue, a timer, a non-VC
+  animation) and points to `HeadlessWait.until`. Swift concurrency is not named, and it is the common
+  case in a current app. The docs did try to cover it, generically.
+- What it took: `HeadlessWait.until` on a UI fact. The trap: right after the tap nothing has started,
+  so "not loading and an error is shown" is already true from the previous attempt, and the handler
+  returns the stale result. I wrote an 11-line helper that counts `@Published` emissions to know the
+  attempt has started. Worked first time, but it is the hardest part of the adapter and the likeliest
+  place for an adopter to ship a flaky handler.
+- Suggested fix: a UIKIT.md section "A control that starts a Task", naming the stale-condition trap,
+  with the pattern; ideally a kit helper, such as a `HeadlessWait` that takes a publisher or an
+  "after the next change of" form.
+Status: partly fixed in 1.0.1 (docs/UIKIT.md "A control that starts a Task" and docs/API.md name the stale-condition trap and the `HeadlessWait.until` pattern). Open, design: a kit wait for Swift `Task`s or "the next change".
+
+S2-2. [UIKit] [minor] The root view controller does not exist yet when `serve` runs in a coordinator app with a scene delegate
+- Needed: where to call `serve` and what the adapter may assume. Here the window exists in
+  `willConnectTo`, but the root is assigned later, in a `Task` after the keychain restore.
+- Docs said: the scene-delegate example is `try AppHeadless(window: window)` with a root already
+  there; the look-it-up-on-every-call pattern and `LaunchingScreen` appear only under "Without a
+  scene delegate". Partly covered, under the wrong heading.
+- What it took: applying that section's pattern anyway: a `launching` route with app moves to
+  `login` and `dogs`, and `wait route` as every scenario's first step. No trouble once found.
+- Suggested fix: move the pattern out of "Without a scene delegate" into "Start serving" as "when
+  the root arrives later (async boot, coordinators)".
+Status: fixed in 1.0.1 (docs/UIKIT.md "When the root arrives later").
+
+S2-3. [UIKit] [minor] Reaching `private` controls is not mentioned
+- Needed: `login.loginButton`, the text fields, each view model.
+- Docs said: examples read `controller.saveButton` as if it were visible; nothing about access. Not
+  covered.
+- What it took: 21 modifiers widened in 6 files, the bulk of the app diff. I chose `private(set)`.
+- Suggested fix: one paragraph: expect to widen access, prefer `private(set)` or a `#if DEBUG`
+  extension in the controller's own file, and say which the kit recommends.
+Status: fixed in 1.0.1 (docs/UIKIT.md "Reaching private controls").
+
+S2-4. [API] [minor] No guidance on whether an operation the app rejects is `ok: false` or state
+- Needed: to express "sign-in was rejected" and assert it as an expected error.
+- Docs said: API.md's `actionFailed` row says the message is "the text the app would show", which
+  hints at throwing; UIKIT.md throws `HeadlessError(.actionFailed, …)` only for a missing button.
+  Nothing says which to choose. Not covered.
+- What it took: the handler throws `HeadlessError(.actionFailed, <banner text>)` when the app shows
+  its error, and state carries the same text. It reads well in scenarios (`error` + `/state/error`).
+  The cost: a thrown handler skips `settle` and the landing check, and the catalog cannot say "this
+  action can fail", so `.stays` is not declared and nothing documents the failure but the summary.
+- Suggested fix: a short "Modeling a refused operation" section with the recommended choice.
+Status: fixed in 1.0.1 (docs/API.md "Errors": throw `actionFailed` with the user-facing text and show it in state; what a throw skips).
+
+S2-5. [UIKit] [minor] The network stub is named but not shown, and its one trap is not mentioned
+- Needed: a fixture-backed `URLProtocol` that can tell a right password from a wrong one.
+- Docs said: UIKIT.md and the README name `URLProtocol.registerClass` and `stage`. Covered as a
+  technique; no code.
+- What it took: 80 lines. The trap: inside a `URLProtocol`, `request.httpBody` is nil for a
+  `URLSession` request; the body is in `httpBodyStream`. I knew it; an adopter who does not gets a
+  stub that never matches a login body.
+- Suggested fix: ship a 40-line sample `FixtureProtocol` in the docs or an example, with the stream
+  read and a "no fixture fails closed" default.
+Status: partly fixed in 1.0.1 (docs/UIKIT.md names the `httpBodyStream` trap and fail-closed misses; no sample protocol shipped).
+
+S2-6. [sample-limit] [minor] Wall-clock rules in a view model cannot be driven
+- Needed: failed attempts closer than 1 s, and the 30 s lockout.
+- Docs said: substitute a clock, or give the model a flag (README "Dependencies", "Timers"). Covered.
+- What it took: nothing added; I ordered scenarios around it and left the lockout unmodeled. The
+  first hand-driven `exec` pair hit it at once.
+- Suggested fix: none needed in the kit; a scenario `sleep` would be the wrong tool. Worth one line
+  in UIKIT.md that `Date()` comparisons need a seam like any clock.
+Status: open (sample limit; the README's clock and timer advice applies).
+
+S2-7. [scenario] [minor] No way to deliver a deep link, and the UIKit doc does not mention them
+- Needed: open `shell://reset-password?token=…`, the only way into the reset screen.
+- Docs said: the README mentions a deep link only as a SwiftUI one-shot trigger. Not covered for
+  UIKit; no scenario step or `exec` command opens a URL.
+- What it took: an action `open-reset-link(token)` that calls `SceneDelegate.handleDeepLink` (made
+  internal), then waits for the presented controller.
+- Suggested fix: a recipe in UIKIT.md (call the scene delegate's handler from an action), or a host
+  step that runs `simctl openurl` on the installation's device.
+Status: open, design (delivering a deep link in a scenario).
+
+S2-8. [API] [minor] `Route` collides with an app type of the same name
+- Needed: `var route: Route` in a screen.
+- Docs said: nothing about name clashes. Not covered.
+- What it took: the app has its own `enum Route`; inside the app module it shadows the kit's. I saw
+  it coming and wrote `typealias ScreenRoute = HeadlessKit.Route` before the first build, so I did
+  not see the compiler's message.
+- Suggested fix: a note in API.md, or a non-colliding alias in the kit.
+Status: open (a `Route` name clash is resolved with `HeadlessKit.Route`; not documented).
+
+S2-9. [UIKit] [nit] Alerts: telling them apart, and text fields
+- Needed: three different alerts are all `UIAlertController`, so the documented `as?` cast does not
+  distinguish them; one has a text field.
+- Docs said: cast to the class; extract a `UIAlertAction` handler. Nothing on which alert it is, or
+  on alert text fields. Partly covered.
+- What it took: `alert.view.accessibilityIdentifier` for the one whose OK has a handler,
+  `textFields` and the presenter for the others; set `alert.textFields?.first?.text`, dismiss,
+  settle, then call the extracted method.
+- Suggested fix: two sentences in "Presented controllers".
+Status: open.
+
+S2-10. [CLI] [nit] An `exec` argument of the wrong type answers in plain text, not JSON
+- Needed: a uniform response when exploring. `exec perform delete index=abc` prints
+  `Error: 'delete': 'index' must be an integer within ±9007199254740991, got 'abc'` on stderr, exit 1.
+- Docs said: "an `exec` command the command line rejects" exits 1; the examples are `exec frob` and
+  a bad `--format`. Loosely covered.
+- What it took: nothing.
+- Suggested fix: say that a value the command line cannot convert is rejected by the tool, in text.
+Status: partly fixed in 1.0.1 (README says a value the command line cannot convert is rejected by the tool, in text; the output is unchanged).
+
+S2-11. [README] [nit] Which device the tool creates is not stated
+- Needed: to know what the scenarios run on. It made an iPhone SE (3rd generation) on iOS 27.0, the
+  newest runtime, with two runtimes installed.
+- Docs said: devices are named `<devicePrefix><installation>`, created and erased. Not covered.
+- What it took: nothing; I read it off `simctl list` after the runs.
+- Suggested fix: one sentence on the device type and runtime chosen, and whether it can be set.
+Status: open.
+
+S2-12. [README] [nit] Resolving "on its own" goes to the default DerivedData, not the build's
+- Needed: to resolve before the first build, into the derived data the `headless.json` build uses
+  (`.build/headless`). I added `-derivedDataPath` to the documented command and it failed: `The flag
+  -scheme, -testProductsPath, or -xctestrun is required when specifying -derivedDataPath`. With
+  `-scheme Shell` it resolved in 3 s. I did not run the documented form as written; without
+  `-derivedDataPath` it would resolve into Xcode's default location, which the build does not use.
+- Docs said: `xcodebuild -resolvePackageDependencies -project <App>.xcodeproj`. Covered, incompletely.
+- What it took: adding `-scheme Shell`.
+- Suggested fix: show the form with `-scheme <App> -derivedDataPath .build/headless`.
+Status: fixed in 1.0.1 (README "Without the Xcode GUI": the resolve command with `-scheme` and `-derivedDataPath`).
+
+What worked without friction, for balance: the pbxproj recipe (exact entries, pasted, resolved by URL
+with Xcode's own git, no `-scmProvider` needed); `HeadlessUIKit.serve` and automatic settling for
+every push, pop, present and dismiss; the bar-button, table-row and swipe-delete recipes; the
+`isBeingDismissed` warning; directory staging; `up --launch`; the lint's static reachability check;
+`--coverage`; the error messages, each of which said what to do next.
+
+### Ice Cubes (SwiftUI, local packages), I2
+
+
+I2-1. [README] [major] An app split over many local packages has no documented way to place the adapter
+- Needed: the timeline's model is `internal` in the Timeline package, the status detail's in StatusKit, and
+  navigation and settings are in the app target; all are view-owned `@State`.
+- Docs said: "Screens in a local Swift package" covers one package that holds the screens and the call site:
+  "Put the adapter in the module that owns the model". Nothing for an adapter whose models live in several modules.
+- What it took: the kit in two places (pbxproj and one `Package.swift`), a 104-line public facade in the Timeline
+  package that owns its own view model and returns `JSONValue`, two `public` keywords in StatusKit instead of a
+  third site, and a resolution probe to learn the pins must match exactly.
+- Suggested fix: a section for multi-package apps: a facade per package versus widening access, that each site
+  needs the same requirement, and that a view-owned `@State` model has no instance in headless mode (own one in
+  the adapter, or hoist it).
+- Docs at this tag: partly (single-package case only).
+Status: fixed in 1.0.1 (README "Screens in a local Swift package": several packages, the facade, matching requirements, view-owned models).
+
+I2-2. [CLI] [major] A `HeadlessRefusal` is invisible to the host: `up` waits 120 s, then suggests a rebuild
+- Needed: to learn why `headless up` (no `--launch`) did not come up. My adapter had refused: no fixtures staged.
+- Docs said: API.md: throw `HeadlessRefusal` to refuse serving; the status is `.refused`, shown in the view and
+  given to `onStatus`. The README's "A launch that exits" covers only an app that exits.
+- What it took: 120 s, then `did not accept a connection within 120 s (no endpoint published); is it a Debug
+  build that serves headless mode? Rebuild with headless build`. I knew the cause only because I wrote the refusal.
+- Suggested fix: publish `.refused` and `.failed` where the tool looks (beside the endpoint file, or a stderr
+  line by default as `HeadlessUIKit.serve` prints), have `up` and `test` stop at once with the reason, and on any
+  timeout print the stderr tail as they do for an exit.
+- Docs at this tag: no.
+Status: fixed in 1.0.1 (`status.json` beside the endpoint file; `up` and `test` stop at once with the app's reason; a timeout prints the standard error so far).
+
+I2-3. [API] [major] A flat route fits a per-tab stack of typed destinations only by enumeration
+- Needed: routes for (tab, `[RouterDestination]` of any depth, a sheet over it), with 29 destinations and 25 sheets.
+- Docs said: outcome sets and `narrowedTo:` (API.md, moves.md), with tab-keeps-its-path as a known case. Nothing
+  on stacks, depth, or a destination that carries a value.
+- What it took: every action that uncovers something (`back`, `close`, `show-settings`, `leave`) declares every
+  route the stack can show and narrows by peeking under the top; a catch-all `unmodeled` route so an unmodeled
+  destination is not an undeclared landing; identity (which status) in state, not in the route. The same
+  destination on another tab would need a prefixed copy, so routes grow as tabs times destinations.
+- Suggested fix: a recipe for NavigationStack path plus sheet plus tabs; consider an outcome that means "whatever
+  is underneath" and a way to share one route declaration across tabs.
+- Docs at this tag: the mechanism yes, the pattern no.
+Status: open, design (a flat route against per-tab typed stacks).
+
+I2-4. [README] [minor] An `.onAppear` that navigates has to be copied into the launch closure and into each action
+- Needed: the signed-out timeline tab raises the add-account sheet every time it appears.
+- Docs said: "Loads on appear": one model method both call; "What the kit cannot check": the copy is yours, no
+  per-screen lifecycle hook in 1.x.
+- What it took: `AppNavigation.timelineTabDidAppear`, called by the view, by the `application` closure and by the
+  `show-timeline` handler; unverified against the UI.
+- Suggested fix: none beyond what the docs admit; an example with a tab's appearance would have saved a design step.
+- Docs at this tag: yes.
+Status: fixed in 1.0.1 (README "Loads on appear": an `.onAppear` that navigates).
+
+I2-5. [README] [minor] The SwiftUI path names only `protocolClasses` for the network; `registerClass` is in UIKIT.md
+- Needed: stub a client that hardcodes `URLSession.shared`, whose configuration cannot be changed.
+- Docs said: README: a `URLProtocol` "set in the URLSessionConfiguration's protocolClasses". UIKIT.md:
+  `URLProtocol.registerClass` answers `URLSession.shared`.
+- What it took: finding it in the UIKit page; writing the 51-line protocol; one failed build because a
+  `URLProtocol` subclass in a target with default MainActor isolation must be `nonisolated`.
+- Suggested fix: name `registerClass` in the README's network bullet; show a short deny-by-default fixture
+  protocol (with the `nonisolated` note) that records misses, since every networked adopter writes one.
+- Docs at this tag: yes, in the other page.
+Status: fixed in 1.0.1 (README "The network" names `URLProtocol.registerClass`, the `nonisolated` note and fail-closed misses; no sample protocol shipped).
+
+I2-6. [README] [minor] What still runs in headless mode outside the replaced view is not listed
+- Needed: to be sure nothing contacts a third party: `App.init`, the app delegate, Scene-level
+  `.onChange(of: scenePhase)`, SDK start-up, sessions other than `URLSession.shared`, WebSocket tasks.
+- Docs said: "Nothing in those views runs"; substitute dependencies in `App.init`.
+- What it took: reading the app delegate and the scene-phase handler by hand and gating two SDKs; no way from the
+  kit to show that nothing left the device.
+- Suggested fix: a short checklist of what `.headless` does not remove, and that `registerClass` does not cover
+  sessions with their own configuration.
+- Docs at this tag: partly.
+Status: fixed in 1.0.1 (README "What still runs").
+
+I2-7. [CLI] [minor] The launch stderr log is hard to find and gone after `down` or a finished `test`
+- Needed: to read my stub's miss lines after a test run.
+- Docs said: "`tmp/headless-launch/stderr.log` in the device's data directory and is replaced on each launch".
+- What it took: two wrong guesses (the app's data container, then a shut-down device where the file no longer
+  exists), then `up` again and `find` while booted: `~/Library/Developer/CoreSimulator/Devices/<udid>/data/tmp/…`.
+- Suggested fix: give the full host path and its lifetime; or have `down` and `test` copy it out, or a
+  `headless log` command.
+- Docs at this tag: the location yes, the lifetime no.
+Status: fixed in 1.0.1 (`up` prints the log's host path; `down` and a failed `test` scenario copy it out; README says how long it lives).
+
+I2-8. [scenario] [minor] No project-wide launch block: an app that cannot serve without fixtures repeats it everywhere
+- Needed: the same `stage` for every scenario and for `up`.
+- Docs said: deliberately "headless.json has no launch key"; `up --launch <file>`; or write a `HeadlessProject`.
+- What it took: the block in both scenarios plus `HeadlessLaunch.json`; a bare `up` hits I2-2.
+- Suggested fix: an optional default launch in `headless.json` that a scenario's block extends or replaces.
+- Docs at this tag: yes (as a decision).
+Status: open, design (a project-wide launch block; same as A4-7).
+
+I2-9. [README] [minor] The kit linked through a shared package lands in every Debug target that links the package
+- Needed: nothing; seen in the footprint control (widget extension: 3110 symbols, 24 module strings).
+- Docs said: "Do not add them to a widget, extension or test target", about Xcode targets only.
+- What it took: reading the control output. Release is clean.
+- Suggested fix: one sentence in "Screens in a local Swift package".
+- Docs at this tag: no.
+Status: fixed in 1.0.1 (README "Screens in a local Swift package").
+
+I2-10. [README] [nit] The pbxproj recipe shows only `upToNextMajorVersion`
+- Needed: an exact pin in a hand-edited project file.
+- Docs said: "write `exact:` … or Exact Version in Xcode"; the pbxproj block has no exact form.
+- What it took: knowing `kind = exactVersion; version = "…";` from elsewhere.
+- Suggested fix: add the two lines as an alternative. Docs at this tag: no.
+Status: fixed in 1.0.1 (README: the `exactVersion` form).
+
+I2-11. [README] [nit] `xcodebuild -resolvePackageDependencies -project <App>.xcodeproj` needs `-scheme` with `-derivedDataPath`
+- Needed: to resolve into the derived data the `headless.json` build uses.
+- Docs said: the command without either flag.
+- What it took: one error (`The flag -scheme … is required when specifying -derivedDataPath`).
+- Suggested fix: mention it beside the command. Docs at this tag: no.
+Status: fixed in 1.0.1 (README: `-scheme` with `-derivedDataPath`).
+
+I2-12. [API] [nit] No guidance for "the write reached disk" when the store is UserDefaults
+- Needed: a wait before `relaunch` for `@AppStorage`-backed settings.
+- Docs said: wait with a condition "that holds once its data is on disk"; a condition is a synchronous predicate.
+- What it took: a condition whose predicate calls `CFPreferencesAppSynchronize` (a side effect in a predicate).
+- Suggested fix: one line on UserDefaults. Docs at this tag: the rule yes, this case no.
+Status: open, design.
+
+What worked without friction: URL resolution of the private repository by Xcode's own SCM; the pbxproj recipe in
+a project with file-system-synchronized groups; an app product with a space in its name; `goto` through
+`narrowedTo:`; `--report`, `--coverage`, `--lint`, `--no-build`, `--app-moves off`; exit codes; the footprint
+script on an app with four extensions.
+
+### Countries (SwiftUI, second adoption), C2
+
+
+**C2-1. [README] [minor] The pbxproj recipe shows only `upToNextMajorVersion`; an exact pin has to be guessed.**
+- Needed: pin `1.0.1-rc.1` exactly without the Xcode GUI.
+- Docs said: "To pin one release exactly … write `exact: "<version>"`, or Exact Version in Xcode"; the "Without the Xcode GUI" block has only `kind = upToNextMajorVersion; minimumVersion = 1.0.0;`.
+- What it took: guessed `kind = exactVersion; version = "1.0.1-rc.1";` (quoted for the hyphen). Worked first time.
+- Suggested fix: one line under the block with the exact form. Docs tried to cover pinning, not this file.
+Status: fixed in 1.0.1 (README: the `exactVersion` form).
+
+**C2-2. [README] [major] "Loads on appear" assumes the app has a model; an app whose loads, search text, path and `@Query` results are all view `@State` has to grow one first, and the docs do not say what that costs or how to treat `@Query`.**
+- Needed: `countriesState`, `details`, `searchText`, `navigationPath` and the queried `countries` all lived in `@State`; loads went through `Binding<Loadable>.load` on that state.
+- Docs said: "What `.headless` replaces" does state the rule (navigation `@State` and view-owned effects move to a model), and: "Give the work one home: a model method that both the view modifier and the adapter's handler call", with a `Library` model that already exists; for SwiftData only "apply `.headless` inside whatever provides it". Nothing on `@Query`, whose results exist only in a view.
+- What it took: a new 129-line `@Observable` model, +21/-66 in two views, a shared `FetchDescriptor` so the view's `Query` and the adapter's `mainContext.fetch` cannot drift, and the app's view tests no longer compile (42 lines use the removed API). This was most of the adoption. I did not need to put `.headless` inside the view: `modelContainer.mainContext` was reachable from the composition root, which the docs' SwiftData advice does not mention as an option.
+- Suggested fix: a short section "When the state is in the views" with this shape: move `@State` to an `@Observable` model, share the `FetchDescriptor` for `@Query`, read `modelContainer.mainContext` from the root; and say plainly that view tests built on the old initializers will need changing. Docs partly covered (where loads go: yes; this shape: no).
+Status: fixed in 1.0.1 (README "When the state is in the views", `@Query` included).
+
+**C2-3. [API] [minor] The docs do not say whether a load that ends on the app's error screen should throw from the handler or only show in `state()`.**
+- Needed: `open-country` whose details request fails. In the UI nothing "fails": the screen shows an error view with Retry.
+- Docs said: both. "Keep the load's status in the model anyway (`isLoaded`, an error), so `state()` can report how it ended", and `actionFailed` "is the error's `LocalizedError.errorDescription` …, the text the app would show".
+- What it took: a judgement call. I did both: the state says `status: failed, error: …` and the handler rethrows the stored error. The launch load can only use state, so one failure reads two ways in the same app (`04-backend-down` step 0 asserts on state, step 2 on `error`).
+- Suggested fix: one rule in "Loads on appear": for example "a handler whose load ended in an error the screen shows rethrows it; a launch load reports through state and a wait condition". Not covered.
+Status: fixed in 1.0.1 (docs/API.md "Errors": a handler rethrows, a launch load reports through state and a wait condition).
+
+**C2-4. [README] [minor] A flag in the model is not the route: view structure decides too, and the docs' navigation advice stops at "move the flag to a model".**
+- Needed: `detailsSheet` is already in `AppState`, but the sheet modifier is attached to the *loaded* details view, so `detailsSheet == true` with no country pushed, or over a failed load, shows no sheet.
+- Docs said: "A selected tab, a navigation path or a sheet's flag kept in a view's `@State` must move to a model. The adapter derives the route from model state." The one-shot-trigger paragraph (which uses this very app's `countryCode`) was exact and saved me from deriving the route from it.
+- What it took: reading where `.sheet` is attached and repeating that condition in `currentScreen()`. My first manual session showed the consequence (`sheetRequested: true` on `countries`).
+- Suggested fix: add to "What the kit cannot check": a presentation flag counts only where the view that presents it is on screen; repeat the view's condition in `currentScreen()`. Not covered.
+Status: fixed in 1.0.1 (README "A flag is not the route").
+
+**C2-5. [kit-bug] [minor] `test --lint`: a `bestEffort` on a `steps` step is reported alone and hides every other finding, against SCENARIOS.md.**
+- Needed: lint a file with nine mistakes.
+- Docs said: "It reports every finding of a file in one pass … Only a file that does not decode (not JSON, an unknown key, a wrong type) is reported alone", and lists "the teardown-only rules" among the schema checks.
+- What it took: with `"bestEffort": true` on `steps[6]` the output was the single line `steps: steps[6]: bestEffort is only allowed in teardown` under the file name (`lint-a.json`), not the scenario name, with the phase printed twice. Removing that key showed the other eight findings.
+- Suggested fix: report teardown-only violations with the rest, or list them in the docs among the decode failures; drop the doubled `steps:` prefix. Docs covered it, and the behavior contradicts them.
+Status: fixed in 1.0.1 (a teardown-only key on a step is linted with the file's other findings, without the doubled prefix).
+
+**C2-6. [scenario] [nit] A step that expects an error prints the same `✓` line as a success, and an unexpected error hides the step's other failed expectations.**
+- Needed: read a run and see which steps were refusals.
+- Docs said: the line format (`<mark> <phase>[<index>] ["<name>"] <command>: <origin> → <route>`); "Every expectation is checked and every failure is reported".
+- What it took: `✓ steps[1] "the details request fails" perform open-country: countries → country` passed with `actionFailed`; only the step's name tells. In `unexpected-error`, the same step with `equals /state/status loaded` reported the error alone, not the failed `equals`.
+- Suggested fix: append the code on such lines (`… → country (actionFailed, expected)`), and list the other failed expectations under an unexpected error. Not covered.
+Status: partly fixed in 1.0.1 (a step that expected its error prints `(<code>, as expected)`); open: an unexpected error still hides the step's other failed expectations.
+
+**C2-7. [CLI] [minor] `exec perform search text=` is refused, so the command line cannot send an empty string; and `exec` has no way to leave `actions` out.**
+- Needed: clear the search field in a manual session; read responses without 1 kB of actions.
+- Docs said: "`perform <action> [k=v…]`", and the conversion to the declared kind; for output, "To leave `actions` out: `… | jq 'del(.actions)'`".
+- What it took: `Error: expected name=value, got 'text='` (exit 1). A scenario's `"text": ""` works, so the manual session cannot do what the scenario does; I worked around it with `text=7`. For output I wrapped every call in `jq`, and my wrapper then swallowed that error message, which goes to stderr as plain text.
+- Suggested fix: accept `k=` as the empty string for a string parameter; add `exec --no-actions` (or `--brief`). Output order: covered and good; empty values: not covered.
+Status: fixed in 1.0.1 (`name=` sends the empty string; `exec --no-actions`).
+
+**C2-8. [CLI] [nit] The launch block is repeated in every scenario and must be remembered on every manual `up`.**
+- Needed: the same staged fixtures for most scenarios and for manual sessions.
+- Docs said: "`headless.json` has no `launch` key. A launch block belongs to a scenario's installation, or to the file `up --launch` names" — deliberate, and `up --launch <scenario>` is a good answer for one session.
+- What it took: four copies of `{"stage": {"Documents/fixtures": …}}`; a plain `up` gives an app with nothing staged, which looks like a broken backend unless the stub says otherwise (mine answers 503).
+- Suggested fix: keep it as is but say in the README's network paragraph what the stub should do when nothing is staged, and give the 20-line `URLProtocol` the paragraph describes (I wrote 46 lines from the description). Docs covered the mechanism, not the sample.
+Status: partly fixed in 1.0.1 (README: a request with no fixture should fail and be recorded); open, design: a project-wide launch block (I2-8).
+
+**C2-9. [scenario] [nit] Lint's impossible-expectation message names start routes the action is not offered on.**
+- Needed: understand `steps[4]: expect route 'country/flag' cannot hold: 'open-country' lands on country from countries, country, country/flag`.
+- Docs said: after a failing step "the app may be on any route".
+- What it took: `open-country` exists only on `countries`; the list is the candidate starts, not the routes that declare it.
+- Suggested fix: name only the candidate starts whose catalog has the action. Docs covered the candidate-starts rule, not the message.
+Status: open.
+
+**C2-10. [scenario] [nit] No numeric comparison.**
+- Needed: assert that the deep link over an open sheet really waited (`/execution/milliseconds` ≥ 1500) and that a count is above zero.
+- Docs said: `equals`, `exists`, `absent`, `matches` (strings only).
+- What it took: asserted the landing only. Suggested fix: `atLeast`/`atMost`. Not covered.
+Status: open.
+
+**C2-11. [API] [nit] The docs never say which module declares `HeadlessLaunch`.**
+- Needed: `HeadlessLaunch.isRequested` in the function that builds the `URLSession`, a file with no SwiftUI wiring.
+- Docs said: the product table gives `HeadlessKit` "Screen/action model, `HeadlessSession`, wire types"; the `HeadlessLaunch` section names no module.
+- What it took: `import HeadlessKit`, unguarded; it compiled in Debug and Release. Suggested fix: name the module in the section's first line. Not covered.
+Status: fixed in 1.0.1 (docs/API.md "HeadlessLaunch" names the module).
+
+Not kit findings: `headless build` passes through xcodebuild's `error: the following command failed
+with exit code 0 but produced no further output` on a build that succeeds (Xcode beta noise;
+`test` hides it, as documented).
+
 ## Known limits of 1.0.0-rc.3 (review of aiarcheology#1017)
 
 R-1. [scenario] [minor] A `problem` seen only by an `unless` read is not reported

@@ -51,6 +51,14 @@ write it compiles against both (`SourceCompatibility100Tests`). Wire protocol ve
   at the composition root, loads on appear and at launch, timers, the network. `docs/API.md`:
   `HeadlessWait` and both in-app entry points with their full declarations.
 
+- **Round 2** (three adoptions of 1.0.1-rc.1). A refusal or a failed start is published as
+  `status.json` beside the endpoint file, and `up` and `test` stop at once with the app's reason
+  instead of waiting 120 s; a timeout shows the app's standard error so far. `up` prints the
+  standard error log's host path, `down` copies it out, and `test` does for a failed scenario.
+  `exec --no-actions`; `exec perform a name=` sends the empty string. A step that expected its
+  error says so on its line. A `bestEffort` or `unless` on a `steps` step is linted with the
+  file's other findings.
+
 **Changed**
 
 - `HeadlessStatus` is declared in `HeadlessKitTransport`, shared by both in-app products;

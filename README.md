@@ -195,9 +195,13 @@ file does not have yet; the sections sit inside `objects = { … }`.
 - The five ids are any 24 hexadecimal characters that no other object in the file uses.
 - A project file from before Swift packages may need a newer format: if Xcode rejects the entries,
   set `objectVersion = 52;` or higher at the top of the file.
-- Resolving is optional: the next build resolves the package. To do it on its own, run
-  `xcodebuild -resolvePackageDependencies -project <App>.xcodeproj`. It uses the GitHub
-  credentials above.
+- To pin one release exactly, the requirement is `kind = exactVersion; version = "<version>";`
+  in place of the two `upToNextMajorVersion` lines (quoted, since a version may hold a hyphen).
+- Resolving is optional: the next build resolves the package. To do it on its own, into the
+  derived data the build uses, run
+  `xcodebuild -resolvePackageDependencies -project <App>.xcodeproj -scheme <App> -derivedDataPath <the build's path>`;
+  `-derivedDataPath` needs `-scheme`, and without both the packages go to Xcode's default
+  location. It uses the GitHub credentials above.
 - For a checkout on disk instead of the URL, the reference is an `XCLocalSwiftPackageReference`
   with `relativePath = <path to the kit>;` in place of `repositoryURL` and `requirement`, and the
   two product dependencies carry no `package =` line. The examples' project files are written
@@ -227,6 +231,22 @@ Put the adapter in the module that owns the model, so it reaches internal types.
 links nothing of the kit when the call site is in the package; a target links only the products
 whose modules it imports. The package's own `platforms` must be iOS 17 and macOS 14 or later. The Release footprint is unchanged: the check below passed on an app
 that links the kit only through a local package.
+
+**An app split over several packages.** The adapter needs models that are `internal` to
+different packages. Keep one adapter, in the app target or the package with the call site, and
+give each other package a small `public` facade it can call: a type that owns or reaches that
+package's model and offers the few reads and calls the adapter needs. A facade that only passes
+values needs nothing of the kit; one that returns `JSONValue` or builds actions links
+`HeadlessKit` in its own `Package.swift`. Widening a few declarations to `public` is the
+alternative when a package has little to expose.
+
+- Every place that names the kit (the Xcode project and each `Package.swift`) must state the same
+  requirement, or the packages do not resolve.
+- A view model held in a view's `@State` has no instance in headless mode: the adapter or the
+  facade owns one, or the app hoists it.
+- A package that links the kit carries it into every Debug target that links the package, a
+  widget or an extension included. Release stays empty; to keep such a target clean in Debug too,
+  put the adapter in a target the extension does not link.
 
 ## Adopt in a SwiftUI app
 
@@ -420,6 +440,9 @@ adapter reaches it. This section is about SwiftUI: a UIKit app keeps its views
 - **Navigation.** A selected tab, a navigation path or a sheet's flag kept in a view's `@State`
   must move to a model. The adapter derives the route from model state; CounterApp's
   `isShowingSettings` lives in `Counter`, and the sheet binds to it.
+- **A flag is not the route.** A presentation flag counts only where the view that presents it
+  is on screen. When `.sheet(isPresented:)` is attached to the loaded details view, the flag set
+  over a list or a failed load shows no sheet: repeat the view's condition in `currentScreen()`.
 - **A one-shot trigger is not the navigation fact.** Routing state that a view consumes and
   clears (a deep link's `countryCode` that the view pushes onto its own path, then sets back to
   `nil`) is a command. Derive the route from state that stays in step with the stack both ways:
@@ -456,10 +479,18 @@ adapter reaches it. This section is about SwiftUI: a UIKit app keeps its views
   `simctl terminate` and launches it again with its data. Do not count on a graceful shutdown:
   before a `relaunch`, wait with a wait condition until the app's writes have landed.
 - **The network.** Stub a networked app at the session, and stage its fixtures. A `URLProtocol`
-  subclass, set in the `URLSessionConfiguration`'s `protocolClasses` in a headless launch, answers
-  from files that the launch block's `stage` copies into the app's container
-  ([docs/SCENARIOS.md](docs/SCENARIOS.md#installations-and-launch)). The app's own request,
-  parsing and persistence code still runs, and a run does not depend on a live backend.
+  subclass answers from files that the launch block's `stage` copies into the app's container
+  ([docs/SCENARIOS.md](docs/SCENARIOS.md#installations-and-launch)). For `URLSession.shared`,
+  whose configuration cannot be changed, register it with `URLProtocol.registerClass` in a
+  headless launch; a session with its own `URLSessionConfiguration` is not covered by that and
+  takes the class in its `protocolClasses`. Make a request with no fixture fail and record it, so
+  a launch with nothing staged does not look like a broken backend. In a target whose default
+  isolation is the main actor, the subclass must be `nonisolated`. The app's own request, parsing
+  and persistence code still runs, and a run does not depend on a live backend.
+- **What still runs.** `.headless` removes one view subtree, nothing else. `App.init`, the app
+  delegate, Scene-level modifiers such as `.onChange(of: scenePhase)`, SDK start-up, WebSocket
+  tasks and sessions with their own configuration all run in a headless launch. Read them once
+  and gate what must not contact a third party; the kit cannot show that nothing left the device.
 - **Foreground.** iOS may suspend a backgrounded app, so keep the app in the foreground in the
   Simulator while it is driven.
 
@@ -517,6 +548,9 @@ HeadlessAction("back") { [library] _ in
 
 - **On disappear**, the handler of each action that leaves the screen calls the teardown method,
   after the navigation change, as the view would.
+- **An `.onAppear` that navigates** (a signed-out tab that raises a sheet whenever it appears) is
+  the same case with more callers: one model method, called by the view, by the `application`
+  closure when that screen is the first, and by every handler that lands there.
 - **What stays unobservable.** A handler returns once the load has finished, so a response never
   shows the loading state in between. Keep the load's status in the model anyway (`isLoaded`, an
   error), so `state()` can report how it ended.
@@ -524,6 +558,28 @@ HeadlessAction("back") { [library] _ in
   same order, as the views do: which pops run `.onAppear`, whether `.onDisappear` runs after a
   self-dismiss. The copy is yours to keep true; cover each such callback with one UI test. 1.x has
   no per-screen lifecycle hook, a headless `.task`, yet.
+
+### When the state is in the views
+
+An app whose loads, search text, navigation path and query results are all view `@State` has no
+model for the adapter to read. It has to grow one first, and that is most of such an adoption:
+
+```swift
+@MainActor @Observable
+final class CountriesModel {
+	var searchText = ""
+	var path: [Country.ID] = []
+	private(set) var countries: Loadable<[Country]> = .notRequested
+	func load() async { /* what the view's .task did */ }
+}
+```
+
+- Move the `@State` into the model and bind the views to it; the adapter reads the same object.
+- `@Query` results exist only in a view. Share one `FetchDescriptor` between the view's `Query`
+  and the adapter, which fetches with `modelContainer.mainContext.fetch(descriptor)`, so the two
+  cannot drift. The container's `mainContext` is reachable from the composition root; `.headless`
+  does not have to move inside a view for it.
+- View tests written against the old initializers will need changing.
 
 ### Timers
 
@@ -599,6 +655,16 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
   `tmp/headless-launch/stderr.log` in the device's data directory and is replaced on each launch.
   If a launch fails with that redirection, the tool launches once more without it and says so on
   stderr; that launch has no standard error to show.
+- **The app's standard error.** `up` prints the log's path on the host as `stderr` in its JSON.
+  The file is inside the device and goes when the device shuts down, so `down` first copies a
+  non-empty log to `$TMPDIR/headless-launch/<device>.stderr.log` and prints where; `test` does
+  the same for each installation of a scenario that failed, under its failure lines. A later
+  copy for the same device replaces the earlier one.
+- **An app that will not serve.** When the application closure throws a `HeadlessRefusal`, or the
+  server cannot start, the app says so in `status.json` beside its endpoint file. `up` and `test`
+  stop as soon as they see it: `the app on <device> refused to serve: <reason>`, or
+  `… failed to start headless mode: <reason>`. A launch that only times out prints the app's
+  standard error so far.
 - `--format json|dot|declaration` (`exec`): `json`, the default, prints the response; `dot`
   renders a `map` result as a Graphviz graph; `declaration` prints the map the app declares,
   without the live fields, as a map file. `dot` and `declaration` render only `map`. Options go
@@ -609,8 +675,11 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
   when the build fails, all of it. `headless build` passes the output through. (A `HeadlessProject`
   of your own prints whatever its `build` prints.)
 - `exec` prints the response with the members a reader looks for first: `ok`, `error`, `route`,
-  `state`, `result`, `execution`, `context`, then `id`, and the long `actions` array last. To
-  leave `actions` out: `… headless exec state | jq 'del(.actions)'`.
+  `state`, `result`, `execution`, `context`, then `id`, and the long `actions` array last.
+  `exec --no-actions <command>` leaves `actions` out (JSON only; the option goes before the
+  command).
+- `exec perform <action> name=` sends the empty string for a string parameter. A value the
+  command line cannot convert to the declared kind is rejected by the tool, in text on stderr.
 - `--lint` (`test`) only checks the scenarios, with no build and no Simulator: the schema, JSON
   pointer syntax, and that every `${name}` is captured by an earlier step, with or without a map;
   routes against the map only when `headless.json` names one; and, when the map has a catalog,

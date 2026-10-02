@@ -81,6 +81,24 @@ The default `when` reads `HeadlessLaunch.isRequested`, so the rules of
 [HeadlessLaunch](API.md#headlesslaunch) apply here too: a malformed `-interface`, or headless mode
 in an XCTest host, stops the process with the reason.
 
+### When the root arrives later
+
+In a coordinator app the window exists in `scene(_:willConnectTo:options:)`, but its root view
+controller is assigned later: after a keychain restore, an async boot, a coordinator's `start()`.
+Call `serve` where the window exists, and have the adapter look the root up on every call
+instead of requiring it in its initializer:
+
+```swift
+func currentScreen() -> any HeadlessScreen {
+	guard let navigation = window.rootViewController as? UINavigationController else { return LaunchingScreen() }
+	// … derive the screen from `navigation`, as below …
+}
+```
+
+`LaunchingScreen` is a screen of your own with a route such as `"launching"` and no actions.
+Declare the routes the app reaches on its own from it as its app moves in the map, and make
+`wait` for the expected route the first step of every scenario.
+
 ### Without a scene delegate
 
 An app that has only an app delegate calls `serve` from
@@ -106,8 +124,7 @@ final class AppHeadless: HeadlessApplication {
 #endif
 ```
 
-`LaunchingScreen` is a screen of your own with a route such as `"launching"` and no actions; a
-scenario's first step can `wait` for the route it expects.
+`LaunchingScreen` is as in [When the root arrives later](#when-the-root-arrives-later).
 
 ## Keep the window attached
 
@@ -217,6 +234,24 @@ HeadlessAction("confirm") { [alert, counter] _ in
 }
 ```
 
+### Reaching private controls
+
+The examples read `controller.saveButton` as if the adapter could see it. In most apps the
+outlets, controls and view models are `private`, and the adapter is another type. Expect to widen
+access, and keep it narrow: `private(set)` on the property, or a `#if DEBUG` extension in the
+controller's own file that exposes what the adapter needs:
+
+```swift
+#if DEBUG
+extension LoginViewController {
+	var headlessSignInButton: UIButton { signInButton }   // same file, so `private` is in reach
+}
+#endif
+```
+
+The extension changes nothing in Release and leaves the declarations as they are; `private(set)`
+is less to write. Either is fine; do not make a control `public` for this.
+
 ## Settling
 
 UIKit navigation is not finished when the call that starts it returns. A push sent straight after
@@ -263,6 +298,31 @@ with the code `timeout` that names the controller, and the command answers with 
 cannot pre-empt work that is blocking the main queue: a turn of the main queue returns only when
 that work has run.
 
+**A control that starts a `Task`.** `settle` does not wait for Swift concurrency. When a button's
+target is `Task { await viewModel.signIn() }`, `sendActions` returns at once, the main queue is
+empty, no controller is in transition, and `settle` reports idle before the task has done
+anything. The handler waits for the model's own condition with `HeadlessWait.until`
+([API.md](API.md#headlesswait)).
+
+The trap is a condition that is already true. Right after the tap nothing has started, so "not
+loading, and an error is shown" still holds from the previous attempt, and the handler returns
+the old result. Wait for something this attempt changes: read a counter or a value before the
+tap, and wait until it differs and the work is over.
+
+```swift
+HeadlessAction("sign-in") { [login] _ in
+	let before = login.viewModel.attempts          // a count the view model raises per attempt
+	login.signInButton.sendActions(for: .touchUpInside)
+	guard try await HeadlessWait.until(timeout: .seconds(10), {
+		login.viewModel.attempts > before && login.viewModel.isLoading == false
+	}) else { throw HeadlessError(.timeout, "sign-in did not finish") }
+	return nil
+}
+```
+
+When the model has no such count, add one, or await the model's own async method from the
+handler instead of pressing the button. The kit has no wait for "the next change" yet.
+
 **In the middle of a handler.** Call `try await HeadlessUIKit.settle()` yourself when a handler
 needs UIKit to finish one step before it takes the next, as `confirm` does above between the
 dismissal and the reset.
@@ -301,7 +361,9 @@ Release; the use of `HeadlessLaunch` does, as above.
 subclass of yours answers the requests of `URLSession.shared` from fixture files, and the app's
 own request and parsing code still runs. A session made with its own `URLSessionConfiguration`
 takes the class in `configuration.protocolClasses` instead. Stage the fixture files with the
-launch block's `stage` ([docs/SCENARIOS.md](SCENARIOS.md#installations-and-launch)).
+launch block's `stage` ([docs/SCENARIOS.md](SCENARIOS.md#installations-and-launch)). Inside a
+`URLProtocol`, a `URLSession` request's body is in `request.httpBodyStream`; `httpBody` is nil.
+Make a request with no fixture fail, so a miss is seen.
 
 Anything else needs a seam in the app: a `static let` that becomes a `static var`, or a closure
 the launch replaces.
