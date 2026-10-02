@@ -426,7 +426,7 @@ A4-1. [CLI] [major] `headless up` cannot take a launch block
 - Docs said: a scenario installation's `launch` takes `arguments` and `stage`; `up` has `--state` and `--app-moves` only; "`upOptions` adds `up` options that fill the launch block" for a project that writes its own `HeadlessProject` tool.
 - What it took: about 4 minutes. The first `up` ran against the live backend, which answers 301, so every load failed. I changed the app so every headless launch uses the stub unless told otherwise, then copied the fixtures in with `xcrun simctl get_app_container … data`.
 - Suggested fix: `up --launch <scenario file>[:installation]`, or a default `launch` block in `headless.json` that `up` uses and scenarios inherit.
-- Status: fixed in 1.1.0 (`headless up --launch <file>`: a scenario, whose installation `--state` names gives the block, or a bare launch block; README "Drive it from the command line"). A default `launch` block in `headless.json` was not added.
+- Status: fixed in 1.1.0 (`headless up --launch <file>`: a scenario, whose installation `--state` names gives the block, or a bare launch block; README "Drive it from the command line"). A default `launch` block in `headless.json`: fixed in 1.2.0.
 
 A4-2. [README] [major] On-appear and launch-time loads have no documented home
 - Needed: the list loads in the first `.onAppear`, a country's details in `CountryDetails`' `.onAppear`, and both keep their status in a view's `@State Loadable`. Headless, nothing starts them and nothing holds their status.
@@ -468,7 +468,7 @@ A4-7. [scenario] [minor] `stage` is one file per entry, repeated in every scenar
 - Docs said: `stage` maps a destination to a source, and the source "must be a file"; `launch` belongs to a scenario's installation.
 - What it took: six `stage` lines and the arguments, written twice. A third scenario copies them again.
 - Suggested fix: a directory as a source, and a launch block shared through `headless.json` (see A4-1).
-- Status: partly fixed in 1.1.0 (a `stage` source may be a directory, replaced whole on each launch; `up --launch` reuses a scenario's block); a launch block shared between scenarios through `headless.json` is open.
+- Status: partly fixed in 1.1.0 (a `stage` source may be a directory, replaced whole on each launch; `up --launch` reuses a scenario's block); a launch block shared between scenarios through `headless.json`: fixed in 1.2.0 (`"launch"` in `headless.json`; a field a scenario leaves out is the project's, one it has replaces it whole).
 
 A4-8. [API] [minor] `actionFailed` carries `String(describing:)`, not the text a user sees
 - Needed: assert the error the app shows when the backend has no details.
@@ -1056,7 +1056,7 @@ I2-8. [scenario] [minor] No project-wide launch block: an app that cannot serve 
 - What it took: the block in both scenarios plus `HeadlessLaunch.json`; a bare `up` hits I2-2.
 - Suggested fix: an optional default launch in `headless.json` that a scenario's block extends or replaces.
 - Docs at this tag: yes (as a decision).
-Status: open, design (a project-wide launch block; same as A4-7).
+Status: fixed in 1.2.0 (`"launch"` in `headless.json`, which a bare `up` launches with; same as A4-7).
 
 I2-9. [README] [minor] The kit linked through a shared package lands in every Debug target that links the package
 - Needed: nothing; seen in the footprint control (widget extension: 3110 symbols, 24 module strings).
@@ -1149,7 +1149,7 @@ Status: fixed in 1.1.0 (`name=` sends the empty string; `exec --no-actions`).
 - Docs said: "`headless.json` has no `launch` key. A launch block belongs to a scenario's installation, or to the file `up --launch` names" — deliberate, and `up --launch <scenario>` is a good answer for one session.
 - What it took: four copies of `{"stage": {"Documents/fixtures": …}}`; a plain `up` gives an app with nothing staged, which looks like a broken backend unless the stub says otherwise (mine answers 503).
 - Suggested fix: keep it as is but say in the README's network paragraph what the stub should do when nothing is staged, and give the 20-line `URLProtocol` the paragraph describes (I wrote 46 lines from the description). Docs covered the mechanism, not the sample.
-Status: partly fixed in 1.1.0 (README: a request with no fixture should fail and be recorded); open, design: a project-wide launch block (I2-8).
+Status: partly fixed in 1.1.0 (README: a request with no fixture should fail and be recorded); the project-wide launch block: fixed in 1.2.0 (`"launch"` in `headless.json`; a scenario opts out of the fixtures with `"stage": {}`).
 
 **C2-9. [scenario] [nit] Lint's impossible-expectation message names start routes the action is not offered on.**
 - Needed: understand `steps[4]: expect route 'country/flag' cannot hold: 'open-country' lands on country from countries, country, country/flag`.

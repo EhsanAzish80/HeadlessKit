@@ -497,6 +497,78 @@ final class HeadlessProjectFileTests: XCTestCase {
 		assertUsageError(containing: "is not a usable headless.json")
 	}
 
+	// MARK: Project-wide launch block
+
+	private func writeFixture() throws {
+		try FileManager.default.createDirectory(at: directory.appendingPathComponent("Fixtures"), withIntermediateDirectories: true)
+		try Data("fixture".utf8).write(to: directory.appendingPathComponent("Fixtures/items.json"))
+	}
+
+	/// A field the scenario leaves out is the project's; one it has replaces the project's whole.
+	func testALaunchFieldIsInheritedWhenAbsentAndReplacedWholeWhenPresent() throws {
+		try writeFixture()
+		try write(#"""
+		{ "app": "App.app",
+		  "launch": { "arguments": ["-backend", "fixture"], "environment": { "MODE": "fixture", "REGION": "eu" },
+		              "stage": { "Documents/items.json": "Fixtures/items.json" } } }
+		"""#)
+		let project = try HeadlessProjectFile.load(from: directory)
+
+		let inherited = try project.prepareLaunch([:])
+		XCTAssertEqual(inherited.arguments, ["-backend", "fixture"])
+		XCTAssertEqual(inherited.environment, ["MODE": "fixture", "REGION": "eu"])
+		XCTAssertNotNil(inherited.stage)
+
+		// Whole: the scenario's one variable is the environment, not an addition to the project's two.
+		let replaced = try project.prepareLaunch(["arguments": ["-verbose"], "environment": ["MODE": "live"]])
+		XCTAssertEqual(replaced.arguments, ["-verbose"])
+		XCTAssertEqual(replaced.environment, ["MODE": "live"])
+		XCTAssertNotNil(replaced.stage, "a field the scenario leaves out is still the project's")
+
+		// Empty is present: how a scenario opts out.
+		let cleared = try project.prepareLaunch(["arguments": [], "environment": [:], "stage": [:]])
+		XCTAssertEqual(cleared.arguments, [])
+		XCTAssertEqual(cleared.environment, [:])
+		XCTAssertNil(cleared.stage, "an empty stage stages nothing")
+
+		XCTAssertEqual(project.effectiveLaunch(["stage": [:]]), [
+			"arguments": ["-backend", "fixture"], "environment": ["MODE": "fixture", "REGION": "eu"], "stage": [:]
+		])
+	}
+
+	func testWithoutAProjectBlockAScenariosBlockIsTheWholeBlock() throws {
+		try write(#"{ "app": "App.app" }"#)
+		let project = try HeadlessProjectFile.load(from: directory)
+		XCTAssertEqual(project.effectiveLaunch(["arguments": ["-a"]]), ["arguments": ["-a"]])
+		XCTAssertNil(project.printedLaunch([:]), "nothing to print")
+	}
+
+	/// What `up` prints never holds a variable's value.
+	func testThePrintedBlockNamesTheEnvironmentWithoutItsValues() throws {
+		try write(#"{ "app": "App.app", "launch": { "arguments": ["-a"], "environment": { "TOKEN": "s3cret", "API_URL": "http://localhost:1" } } }"#)
+		let project = try HeadlessProjectFile.load(from: directory)
+		let printed = try XCTUnwrap(project.printedLaunch([:]))
+		XCTAssertEqual(printed, ["arguments": ["-a"], "environment": ["API_URL", "TOKEN"]])
+		XCTAssertFalse(printed.jsonString.contains("s3cret"), printed.jsonString)
+		XCTAssertEqual(project.printedLaunch(["environment": ["OTHER": "x"]]), ["arguments": ["-a"], "environment": ["OTHER"]])
+	}
+
+	/// The defaults are checked when the file is read: before a build, not at the first launch.
+	func testAProjectBlockThatCannotBeUsedIsAUsageErrorAtLoad() throws {
+		try write(#"{ "app": "App.app", "launch": ["-a"] }"#)
+		assertUsageError(containing: #""launch" must be an object"#)
+		try write(#"{ "app": "App.app", "launch": { "flags": {} } }"#)
+		assertUsageError(containing: #""launch": unknown launch option(s): flags"#)
+		try write(#"{ "app": "App.app", "launch": { "arguments": "-a" } }"#)
+		assertUsageError(containing: #""launch": arguments must be an array of strings"#)
+		try write(#"{ "app": "App.app", "launch": { "environment": { "A=B": "x" } } }"#)
+		assertUsageError(containing: #""launch": environment: the name "A=B""#)
+		try write(#"{ "app": "App.app", "launch": { "stage": { "Documents/items.json": "Fixtures/missing.json" } } }"#)
+		assertUsageError(containing: #""launch": launch stage: "Documents/items.json": the source"#)
+		try write(#"{ "app": "App.app", "launch": { "arguments": ["-interface", "gui"] } }"#)
+		assertUsageError(containing: "launch arguments must not include -interface")
+	}
+
 	func testTheDestinationPlaceholderIsReplacedInEveryElement() {
 		XCTAssertEqual(
 			HeadlessProjectFile.substitute(["xcodebuild", "-destination", "id={destination}", "{destination}{destination}"], destination: "U-1"),
@@ -846,6 +918,106 @@ final class HeadlessSimulatorTests: XCTestCase {
 		XCTAssertTrue(processes.simctl.contains(["install", Self.udid, app.path]))
 		XCTAssertFalse(processes.simctl.contains { $0.first == "erase" }, "up keeps the installation's data")
 		XCTAssertFalse(processes.calls.contains { $0.contains("OTHER") }, "another device is never touched")
+	}
+
+	// MARK: Project-wide launch block
+
+	/// `headless.json` in the test's directory with `launch` as its project-wide block, a fixture to
+	/// stage beside it, and an app that answers; the container the fake `simctl` reports.
+	private func sharedLaunchProject(_ launch: String) async throws -> (project: HeadlessProjectFile, processes: FakeProcesses, container: URL) {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		try FileManager.default.createDirectory(at: directory.appendingPathComponent("Fixtures"), withIntermediateDirectories: true)
+		try Data("fixture".utf8).write(to: directory.appendingPathComponent("Fixtures/items.json"))
+		try Data(#"{ "app": "App.app", "bundleIdentifier": "\#(ToolTestProject.bundle)", "launch": \#(launch) }"#.utf8)
+			.write(to: directory.appendingPathComponent(HeadlessProjectFile.fileName))
+		return (try HeadlessProjectFile.load(from: directory), processes, directory.appendingPathComponent("container"))
+	}
+
+	private static let sharedLaunch = #"""
+		{ "arguments": ["-backend", "fixture"], "environment": { "API_TOKEN": "s3cret" },
+		  "stage": { "Documents/items.json": "Fixtures/items.json" } }
+		"""#
+
+	/// A bare `up` launches with the project's block, and prints it with the environment's names only.
+	func testUpLaunchesWithTheProjectsBlockAndPrintsItWithoutEnvironmentValues() async throws {
+		let (project, processes, container) = try await sharedLaunchProject(Self.sharedLaunch)
+		let output = OutputLines()
+		try await HeadlessTool.run(["up"], project: project, environment: environment(processes, output))
+		XCTAssertEqual(try launchArguments(processes), ["-backend", "fixture"])
+		XCTAssertEqual(processes.environments[try XCTUnwrap(processes.calls.lastIndex { $0.dropFirst(2).first == "launch" })], ["SIMCTL_CHILD_API_TOKEN": "s3cret"])
+		XCTAssertEqual(try String(contentsOf: container.appendingPathComponent("Documents/items.json"), encoding: .utf8), "fixture")
+		let line = try XCTUnwrap(output.lines.last)
+		let printed = try HeadlessCoding.makeDecoder().decode(JSONValue.self, from: Data(line.utf8))
+		XCTAssertEqual(printed.objectValue?["launch"], [
+			"arguments": ["-backend", "fixture"], "environment": ["API_TOKEN"], "stage": ["Documents/items.json": "Fixtures/items.json"]
+		])
+		XCTAssertFalse(output.lines.joined().contains("s3cret"), "a variable's value is never printed: \(output.lines)")
+	}
+
+	/// `up --launch <file>` lays the file's block over the project's, field by field.
+	func testUpLaunchFileReplacesOnlyTheFieldsItHas() async throws {
+		let (project, processes, _) = try await sharedLaunchProject(Self.sharedLaunch)
+		let file = try writeLaunchFile(#"{ "arguments": ["-verbose"] }"#)
+		try await HeadlessTool.run(["up", "--launch", file], project: project, environment: environment(processes))
+		XCTAssertEqual(try launchArguments(processes), ["-verbose"])
+		XCTAssertEqual(processes.environments[try XCTUnwrap(processes.calls.lastIndex { $0.dropFirst(2).first == "launch" })], ["SIMCTL_CHILD_API_TOKEN": "s3cret"])
+	}
+
+	/// The simulator launcher, closing its client when it terminates an installation: the fake
+	/// `simctl terminate` ends no process, and the one server here takes one controller at a time.
+	private actor ClosingLauncher: InstallationLauncher {
+		let base: SimulatorLauncher
+		private var drivers: [String: any HeadlessDriving] = [:]
+
+		init(base: SimulatorLauncher) {
+			self.base = base
+		}
+
+		func launch(installation: String, options: JSONValue, relaunch: Bool) async throws -> any HeadlessDriving {
+			let driver = try await base.launch(installation: installation, options: options, relaunch: relaunch)
+			drivers[installation] = driver
+			return driver
+		}
+
+		func terminate(installation: String) async throws {
+			await (drivers.removeValue(forKey: installation) as? HeadlessClient)?.close()
+			try await base.terminate(installation: installation)
+		}
+	}
+
+	/// Two scenarios with no `launch` of their own run on the project's block, a relaunch included;
+	/// one with `"stage": {}` gets no fixture and keeps the rest.
+	func testScenariosInheritTheProjectsBlockAndAnEmptyStageOptsOut() async throws {
+		let (project, processes, container) = try await sharedLaunchProject(Self.sharedLaunch)
+		func scenario(_ name: String, installation: String, steps: String) throws -> String {
+			let file = directory.appendingPathComponent("\(name).json")
+			try Data(#"{ "schemaVersion": 1, "name": "\#(name)", "installations": { "a": \#(installation) }, "steps": \#(steps) }"#.utf8).write(to: file)
+			return file.path
+		}
+		let staged = container.appendingPathComponent("Documents/items.json")
+		let first = try scenario("first", installation: "{}", steps: #"[ { "expect": [ { "route": "home" } ] } ]"#)
+		let second = try scenario("second", installation: "{}", steps: #"[ { "relaunch": true } ]"#)
+		let output = OutputLines()
+		var environment = environment(processes, output)
+		environment.scenarioLauncher = ClosingLauncher(base: SimulatorLauncher(project: project, environment: environment, appMoves: .oneHop))
+		try await HeadlessTool.run(["test", "--no-build", first, second], project: project, environment: environment)
+		XCTAssertEqual(output.lines.last, "All 2 scenario(s) passed.")
+		let launches = zip(processes.calls, processes.environments).filter { $0.0.dropFirst(2).first == "launch" }
+		XCTAssertEqual(launches.count, 3, "two first launches and a relaunch")
+		let own = 6 + HeadlessLaunch(isRequested: true).arguments.count
+		for (call, variables) in launches {
+			XCTAssertEqual(Array(call.dropFirst(own)), ["-backend", "fixture"], "\(call)")
+			XCTAssertEqual(variables, ["SIMCTL_CHILD_API_TOKEN": "s3cret"])
+		}
+		XCTAssertEqual(try String(contentsOf: staged, encoding: .utf8), "fixture")
+
+		// The fake device keeps its container across an erase: removed, so only a new copy is seen.
+		try FileManager.default.removeItem(at: staged)
+		let optOut = try scenario("opt-out", installation: #"{ "launch": { "stage": {} } }"#, steps: "[]")
+		try await HeadlessTool.run(["test", "--no-build", optOut], project: project, environment: environment)
+		XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path), "an empty stage copies nothing")
+		XCTAssertEqual(try launchArguments(processes), ["-backend", "fixture"], "the fields it leaves out are still the project's")
 	}
 
 	// MARK: Environment

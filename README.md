@@ -626,7 +626,7 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
 | Command | What it does |
 |-|-|
 | `build` | Runs the project's build for installation `a`'s device. |
-| `up` | Installs and launches the headless app on an installation's device, keeping its data. Prints one JSON object: `device`, `endpoint` (`host:port`, never the token), `protocolVersion`, `routes` (how many the app declares) and `metadata` (the app's handshake metadata). |
+| `up` | Installs and launches the headless app on an installation's device, keeping its data. Prints one JSON object: `device`, `endpoint` (`host:port`, never the token), `protocolVersion`, `routes` (how many the app declares) and `metadata` (the app's handshake metadata). With a `headless.json` whose launch block is not empty, also `launch`: the block the launch used, with `environment` as the variables' names only. |
 | `exec <command>` | Sends one command to a running app and prints the JSON response on one line: `help`, `state`, `actions`, `map`, `goto <route>`, `perform <action> [k=v…]`, `wait <condition> [k=v…] [timeout=s]`. `perform` takes only an action the current screen offers (`state` lists them); `goto` first. |
 | `down` | Quits the app and shuts the device down, keeping its data. |
 | `reset` | Erases the device: the next launch is a fresh install. |
@@ -643,7 +643,9 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
   installation that `--state` names (default `a`), and `{}` when it has none. Or a JSON object
   that is the launch block itself: `arguments`, `environment`, `stage`. `stage` sources in it
   resolve against the `headless.json` directory, as a scenario's do. Without `--launch`, `up`
-  launches with no arguments, no environment and nothing staged.
+  launches with the project-wide block, `launch` in [headless.json](#headlessjson), and without
+  one, with no arguments, no environment and nothing staged. A field the file's block has
+  replaces the project's; a field it leaves out is the project's.
 - `up` keeps the device's data, so after a `test` it serves what the last scenario left. Run
   `reset` first for a fresh install.
 - **A launch that exits.** When the app exits before it listens, `up` and `test` say why: the last
@@ -716,13 +718,29 @@ Relative paths resolve against the file's directory; an unknown key is an error.
 | `bundleIdentifier` | `CFBundleIdentifier` from the app's Info.plist | The app to launch. |
 | `devicePrefix` | `headless-` | Names every device the tool uses; must end with `-`. |
 | `scenarios` | `HeadlessScenarios` | The directory `test` reads. |
+| `launch` | none: a launch uses only its own block | The project-wide launch block, the same shape as a scenario's: `arguments`, `environment`, `stage`. Every launch starts from it: `up`, `up --launch`, each scenario's installations, relaunches. See below. |
 | `map` | none: the route checks before a run are skipped | A checked-in copy of the navigation map the app declares (`{"routes": […]}`), written with `exec --format declaration map > HeadlessMap.json`. `test` and `test --lint` check every route the scenarios name against it before anything is built, and, when it has a catalog, every `perform`'s action and arguments. Regenerate it when the adapter's map changes. |
 
-The keys are those of 1.0.0; `headless.json` has no `launch` key. A launch block belongs to a
-scenario's installation, or to the file `up --launch` names. It takes `arguments` for the app,
-`environment`, variables for the app's process, and `stage`, fixture files or whole directories
-copied into the app's data container before every launch, relaunches included; see
-[docs/SCENARIOS.md](docs/SCENARIOS.md#installations-and-launch).
+A launch block takes `arguments` for the app, `environment`, variables for the app's process,
+and `stage`, fixture files or whole directories copied into the app's data container before
+every launch, relaunches included; see
+[docs/SCENARIOS.md](docs/SCENARIOS.md#installations-and-launch). A block belongs to a scenario's
+installation, to the file `up --launch` names, or, as `launch` here, to the whole project:
+
+```json
+{ "app": ".build/Debug-iphonesimulator/Countries.app",
+  "launch": { "arguments": ["-countriesBackend", "fixture"],
+              "stage": { "Documents/fixtures": "Fixtures/countries" } } }
+```
+
+One rule joins the two. **A field the scenario's block leaves out is the project's; a field it
+has replaces the project's whole**, `[]` and `{}` included. Nothing is merged inside a field and
+there is no syntax to delete one entry: a scenario that adds one staged file restates the
+project's entries, and a scenario that wants none of them writes `"stage": {}`. An empty `stage`
+stops the copying; it does not erase what an earlier launch staged on a device that kept its
+data. The project's block is checked when `headless.json` is read, before anything is built.
+`up` prints the block a launch used as `launch` in its JSON, with `environment` as the
+variables' names, never their values.
 
 Two things a `build` argv may need. A build with a build-tool plugin (the SwiftLint plugin, say)
 fails at "Validate plug-in" in a non-interactive build without `-skipPackagePluginValidation`. And

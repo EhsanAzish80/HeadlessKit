@@ -4,6 +4,23 @@ This project follows [Semantic Versioning](https://semver.org). From 1.0.0 on, o
 version breaks the Swift API. The wire protocol has its own version, `HeadlessProtocol.version`:
 every 1.x release speaks version 1.
 
+## 1.2.0 (unreleased)
+
+Library support for the limits the adoptions kept meeting (aiarcheology#1022). No breaking
+change: every earlier signature is unchanged, and new parameters come as overloads. Wire protocol
+version 1. A `headless.json` or a scenario that uses a new key is refused by an older tool, as
+any unknown key is.
+
+**Added**
+
+- **A project-wide launch block.** `headless.json` takes `"launch"`, the same shape as a
+  scenario's block (`arguments`, `environment`, `stage`), and every launch starts from it: `up`,
+  `up --launch`, each scenario installation, relaunches. A field the scenario's block leaves out
+  is the project's; a field it has replaces the project's whole, `[]` and `{}` included, so
+  `"stage": {}` opts a scenario out of the fixtures. The block is checked when `headless.json`
+  is read, before a build. `up` prints the block the launch used as `launch`, with `environment`
+  as the variables' names only.
+
 ## 1.1.0 (2026-10-02)
 
 Released as 1.1.0, not 1.0.1, because it adds public API. Its release candidates were tagged

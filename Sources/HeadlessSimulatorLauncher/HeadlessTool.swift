@@ -110,6 +110,8 @@ public enum HeadlessTool {
 				]
 				// Where the app's standard error goes, on the host: only when it is kept.
 				printed["stderr"] = stderrLog.map { .string($0.path) }
+				// What the launch used once the project-wide block is laid under it, when there is any.
+				printed["launch"] = (project as? HeadlessProjectFile)?.printedLaunch(launch)
 				write(JSONValue.object(printed).jsonString)
 			case .exec(let installation, let format, let noActions, let parsed):
 				try await exec(installation: installation, format: format, noActions: noActions, parsed: parsed)

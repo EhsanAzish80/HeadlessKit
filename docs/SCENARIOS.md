@@ -88,6 +88,31 @@ replace what the app wrote. With a staged directory that is the whole directory.
 scenario, whose installation `--state` names gives the block, or a JSON object that is the block
 itself.
 
+### The project-wide block
+
+`headless.json` may hold a `launch` of its own, the same shape, for what every launch shares:
+
+```json
+{ "app": "…", "launch": { "arguments": ["-backend", "fixture"],
+                           "stage": { "Documents/fixtures": "Fixtures/countries" } } }
+```
+
+Every launch starts from it: `up`, `up --launch`, each installation of each scenario, and every
+`relaunch`. An installation's own `launch` is laid over it field by field:
+
+- a field the installation leaves out (`arguments`, `environment`, `stage`) is the project's;
+- a field it has replaces the project's **whole**, `[]` and `{}` included.
+
+So an installation with no `launch` runs on the project's block, and one that must not get the
+fixtures writes `"launch": { "stage": {} }` and keeps the project's arguments and environment.
+Nothing is merged inside a field: `"environment": { "MODE": "live" }` is the whole environment,
+not one more variable, and a scenario that adds one staged file restates the project's entries.
+An empty `stage` stops the copying; it does not erase files an earlier launch staged on a device
+that kept its data (a scenario's first launch erases the device, `up` does not).
+
+The project's block is checked when `headless.json` is read, so a missing fixture or a reserved
+argument fails `test` and `up` before anything is built or launched.
+
 ## Steps
 
 A step does at most one command (`goto`, `perform`, `wait` or `relaunch`), then checks its

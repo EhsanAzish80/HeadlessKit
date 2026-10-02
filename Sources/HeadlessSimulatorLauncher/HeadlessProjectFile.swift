@@ -20,10 +20,11 @@ import HeadlessKit
 ///
 /// Keys: "app" (required, relative to the working directory), "build" (argv array, no shell; the
 /// literal "{destination}" in any element is replaced by the UDID), "bundleIdentifier",
-/// "devicePrefix", "scenarios", "map". Unknown keys are an error.
+/// "devicePrefix", "scenarios", "map", "launch". Unknown keys are an error.
 ///
-/// A scenario's `launch` block may also "stage" fixture files into the app's container; see
-/// `prepareLaunch(_:)`.
+/// "launch" is the project-wide launch block, the same shape as a scenario's: what `up` and every
+/// scenario launch start from. A launch block may also "stage" fixture files into the app's
+/// container; see `prepareLaunch(_:)`.
 public struct HeadlessProjectFile: HeadlessProject, Decodable {
 
 	public static let fileName = "headless.json"
@@ -34,6 +35,8 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 	public let navigationMap: URL?
 	private let buildCommand: [String]?
 	private let bundleIdentifierOverride: String?
+	/// The project-wide launch block ("launch"), by field; empty when the file has none.
+	private let launchDefaults: [String: JSONValue]
 	/// Where relative paths resolve and the build runs.
 	private let directory: URL
 
@@ -68,7 +71,7 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		init?(intValue: Int) { nil }
 	}
 
-	private static let keys: Set<String> = ["app", "build", "bundleIdentifier", "devicePrefix", "scenarios", "map"]
+	private static let keys: Set<String> = ["app", "build", "bundleIdentifier", "devicePrefix", "scenarios", "map", "launch"]
 
 	/// Relative paths resolve against the directory `load` read the file from, else the working directory.
 	public init(from decoder: any Decoder) throws {
@@ -97,7 +100,18 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		self.devicePrefix = try container.decodeIfPresent(String.self, forKey: Key(stringValue: "devicePrefix")) ?? "headless-"
 		self.scenariosDirectory = try path("scenarios") ?? directory.appendingPathComponent("HeadlessScenarios", isDirectory: true)
 		self.navigationMap = try path("map")
+		let launch = try container.decodeIfPresent(JSONValue.self, forKey: Key(stringValue: "launch")) ?? .object([:])
+		guard let launchDefaults = launch.objectValue else {
+			throw HeadlessUsageError("\"launch\" must be an object: the launch block every launch starts from, got \(launch.jsonString)")
+		}
+		self.launchDefaults = launchDefaults
 		self.directory = directory
+		// Now, not at the first launch: a default that cannot be used fails before anything is built.
+		do {
+			try HeadlessSimulator.refuseReservedArguments(try prepareLaunch(.object([:])).arguments)
+		} catch let error as HeadlessProjectDefaults.Invalid {
+			throw HeadlessUsageError("\"launch\": \(error.description)")
+		}
 	}
 
 	public var bundleIdentifier: String {
@@ -163,6 +177,9 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 	/// `{"arguments": [String], "environment": {name: String}, "stage": {destination: source}}`,
 	/// all optional; any other key is refused.
 	///
+	/// `options` is laid over the file's own "launch" (`effectiveLaunch(_:)`): a field `options`
+	/// leaves out is the project's, and a field it has replaces the project's whole.
+	///
 	/// Each "stage" entry copies `source` (relative to the directory of `headless.json`, and inside
 	/// it once symlinks are resolved) to `destination` (relative to the app's data container, e.g.
 	/// "Documents/sync-ups.json"; no "." or ".." components), creating intermediate directories.
@@ -178,9 +195,10 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 	///   directory. Nothing inside the source may be a symlink (a copy would carry the link, not what
 	///   it points to): one anywhere inside is refused, here and again when it is copied.
 	public func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation {
-		guard var members = options.objectValue else {
+		guard let given = options.objectValue else {
 			throw HeadlessProjectDefaults.Invalid(description: "launch options must be an object")
 		}
+		var members = effectiveLaunch(given)
 		let unknown = Set(members.keys).subtracting(["arguments", "environment", "stage"])
 		guard unknown.isEmpty else {
 			throw HeadlessProjectDefaults.Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\", \"environment\" and \"stage\" are accepted")
@@ -194,6 +212,24 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 			}
 		}
 		return preparation
+	}
+
+	/// The block a launch uses: `options` over the project-wide "launch", field by field. A field
+	/// `options` does not have is the project's; one it has replaces the project's whole, `[]` and
+	/// `{}` included, which is how a scenario opts out. Nothing is merged inside a field.
+	func effectiveLaunch(_ options: [String: JSONValue]) -> [String: JSONValue] {
+		launchDefaults.merging(options) { _, given in given }
+	}
+
+	/// The effective block as `up` prints it: `environment` as its variables' names, sorted, never
+	/// their values (the output may be logged or pasted). Nil when the block is empty.
+	func printedLaunch(_ options: [String: JSONValue]) -> JSONValue? {
+		var block = effectiveLaunch(options)
+		guard block.isEmpty == false else { return nil }
+		if let environment = block["environment"]?.objectValue {
+			block["environment"] = .array(environment.keys.sorted().map(JSONValue.string))
+		}
+		return .object(block)
 	}
 
 	/// One "stage" entry — a file or a directory — its source already resolved and checked.
