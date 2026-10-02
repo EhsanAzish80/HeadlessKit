@@ -9,11 +9,12 @@
 import Foundation
 import HeadlessKit
 
-/// What a scenario tool checks before it builds anything, beyond what loading checks: that every
-/// pointer can address the response document, and that every `${name}` is captured before it is
-/// used. Each is a typo that would otherwise fail only on a Simulator, after a launch.
+/// What a scenario tool checks before it builds anything: what `Scenario.validate()` rejects, and
+/// beyond it that every pointer can address the response document, and that every `${name}` is
+/// captured before it is used. Each is a typo that would otherwise fail only on a Simulator, after
+/// a launch.
 ///
-/// Not part of `Scenario.validate()`, which every run applies: at run time a pointer outside the
+/// The rest is not part of `Scenario.validate()`, which every run applies: at run time a pointer outside the
 /// response is only a miss, and a never-captured `${…}` in a teardown `unless` is a doubt that runs
 /// the step. The lint is the stricter reading of a file before anything is built for it.
 ///
@@ -26,16 +27,23 @@ package enum ScenarioLint {
 	package static let responseKeys = ["id", "ok", "route", "state", "actions", "context", "result", "error", "execution"]
 
 	/// One line per problem, each prefixed with its step's location, in file order — steps, then
-	/// teardown; within a step its undeclared routes (checked against the map's routes; an empty map
-	/// checks none), then its pointers, then its placeholders, then its actions (with a catalog).
+	/// teardown; within a step what `Scenario.validate()` rejects, then its undeclared routes (checked
+	/// against the map's routes; an empty map checks none), then its pointers, then its placeholders,
+	/// then its actions (with a catalog). Before them, what is wrong with the scenario as a whole.
+	///
+	/// Every finding of the file at once: a scenario `validate()` rejects is still read to its end,
+	/// so one mistake does not hide the others.
 	package static func failures(in scenario: Scenario, map: NavigationMap) -> [String] {
 		let known = map.routeNames
+		// Pointer shapes are `pointerProblems`' to report, in the same words as every other pointer.
+		let rejected = scenario.problems(pointerShapes: false)
 		let actions = ActionLint.failures(in: scenario, map: map)
 		var captured: Set<String> = []
-		var failures: [String] = []
+		var failures = rejected.filter { $0.step == nil }.map(\.message)
 		for (phase, steps, actionFailures) in [("steps", scenario.steps, actions.steps), ("teardown", scenario.teardown, actions.teardown)] {
 			for (index, step) in steps.enumerated() {
 				let location = StepReport.location(phase: phase, index: index, name: step.name)
+				failures += rejected.filter { $0.step.map { $0 == (phase, index) } ?? false }.map { "\(location): \($0.message)" }
 				failures += RouteCheck.failures(in: step, phase: phase, index: index, known: known)
 				failures += pointerProblems(in: step).map { "\(location): \($0)" }
 				failures += placeholders(in: step).filter { captured.contains($0) == false }.map {

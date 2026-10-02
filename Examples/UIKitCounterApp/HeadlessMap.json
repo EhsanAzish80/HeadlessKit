@@ -1,0 +1,149 @@
+{
+  "routes" : [
+    {
+      "actions" : [
+        {
+          "name" : "add",
+          "outcomes" : [
+            {
+              "stays" : true
+            }
+          ],
+          "parameters" : [
+
+          ],
+          "summary" : "Tap Add: the count goes up by the step."
+        },
+        {
+          "name" : "reset",
+          "outcomes" : [
+            {
+              "condition" : "The alert is always shown.",
+              "to" : "counter/reset-confirm"
+            }
+          ],
+          "parameters" : [
+
+          ],
+          "summary" : "Tap Reset: an alert asks first."
+        },
+        {
+          "name" : "open-settings",
+          "outcomes" : [
+            {
+              "condition" : "Settings is always pushed.",
+              "to" : "settings"
+            }
+          ],
+          "parameters" : [
+
+          ],
+          "summary" : "Tap Settings in the navigation bar."
+        }
+      ],
+      "route" : "counter",
+      "summary" : "The count and its buttons.",
+      "transitions" : [
+        {
+          "action" : "reset",
+          "condition" : "The alert is always shown.",
+          "to" : "counter/reset-confirm"
+        },
+        {
+          "action" : "open-settings",
+          "condition" : "Settings is always pushed.",
+          "to" : "settings"
+        }
+      ]
+    },
+    {
+      "actions" : [
+        {
+          "name" : "confirm",
+          "outcomes" : [
+            {
+              "condition" : "The alert closes.",
+              "to" : "counter"
+            }
+          ],
+          "parameters" : [
+
+          ],
+          "summary" : "Tap Reset: back to zero."
+        },
+        {
+          "name" : "cancel",
+          "outcomes" : [
+            {
+              "condition" : "The alert closes.",
+              "to" : "counter"
+            }
+          ],
+          "parameters" : [
+
+          ],
+          "summary" : "Tap Cancel: the count stays."
+        }
+      ],
+      "route" : "counter/reset-confirm",
+      "summary" : "The alert that confirms a reset.",
+      "transitions" : [
+        {
+          "action" : "confirm",
+          "condition" : "The alert closes.",
+          "to" : "counter"
+        },
+        {
+          "action" : "cancel",
+          "condition" : "The alert closes.",
+          "to" : "counter"
+        }
+      ]
+    },
+    {
+      "actions" : [
+        {
+          "name" : "set-step",
+          "outcomes" : [
+            {
+              "stays" : true
+            }
+          ],
+          "parameters" : [
+            {
+              "maximum" : 10,
+              "minimum" : 1,
+              "name" : "value",
+              "required" : true,
+              "summary" : "",
+              "type" : "integer"
+            }
+          ],
+          "summary" : "How much Add adds, 1 to 10."
+        },
+        {
+          "name" : "back",
+          "outcomes" : [
+            {
+              "condition" : "The settings are popped.",
+              "to" : "counter"
+            }
+          ],
+          "parameters" : [
+
+          ],
+          "summary" : "Go back to the counter."
+        }
+      ],
+      "route" : "settings",
+      "summary" : "The step, pushed on the navigation stack.",
+      "transitions" : [
+        {
+          "action" : "back",
+          "condition" : "The settings are popped.",
+          "to" : "counter"
+        }
+      ]
+    }
+  ]
+}

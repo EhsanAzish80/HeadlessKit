@@ -85,25 +85,41 @@ public enum HeadlessTool {
 				break
 			case .build:
 				try await build()
-			case .up(let installation, let appMoves, let launch):
+			case .up(let installation, let appMoves, let launchFile, let values):
+				// On standard error: `up` prints one JSON object, and a script reads it.
+				if HeadlessToolCommand.projectOwnsLaunch(project.upOptions), values[HeadlessToolCommand.launchOptionName] != nil {
+					environment.writeError(HeadlessToolCommand.projectOwnsLaunchNote)
+				}
+				// The file's block first, then the project's options on top of it, each applied once:
+				// an option may need a field the file supplies. A value an option refuses is a usage
+				// error here, before any simulator operation.
+				let base = try launchFile.map { try HeadlessToolCommand.launchBlock(inFile: $0, installation: installation) } ?? [:]
+				let launch = try HeadlessToolCommand.launchBlock(base: base, values: values, upOptions: project.upOptions)
 				let simulator = try simulator(installation)
-				let client = try await simulator.launch(options: .object(launch), fresh: false, install: true, appMoves: appMoves)
+				let (client, stderrLog) = try await simulator.launchKeepingLog(options: .object(launch), fresh: false, install: true, appMoves: appMoves)
 				let hello = try await client.connect()
 				let endpoint = await client.endpoint
 				await client.close()
 				// Never the token: the output may be logged or pasted, and the token alone drives the app.
-				write(JSONValue.object([
+				var printed: [String: JSONValue] = [
 					"device": .string(simulator.deviceName),
 					"endpoint": .string("\(endpoint.host):\(endpoint.port)"),
 					"protocolVersion": .number(Double(hello.protocolVersion)),
 					"routes": .number(Double(hello.routes?.count ?? 0)),
 					"metadata": .object(hello.metadata)
-				]).jsonString)
-			case .exec(let installation, let format, let parsed):
-				try await exec(installation: installation, format: format, parsed: parsed)
+				]
+				// Where the app's standard error goes, on the host: only when it is kept.
+				printed["stderr"] = stderrLog.map { .string($0.path) }
+				write(JSONValue.object(printed).jsonString)
+			case .exec(let installation, let format, let noActions, let parsed):
+				try await exec(installation: installation, format: format, noActions: noActions, parsed: parsed)
 			case .down(let installation):
 				let simulator = try simulator(installation)
 				try simulator.terminate()
+				// Before the shutdown: the log is in the device, and goes with it.
+				if let copy = simulator.keepLaunchLog() {
+					write("The app's standard error on \(simulator.deviceName) is kept at \(copy.path)")
+				}
 				try simulator.shutdown()
 			case .reset(let installation):
 				try await simulator(installation).erase()
@@ -118,9 +134,33 @@ public enum HeadlessTool {
 			try await project.build(destination: { try simulator("a").buildDestination() })
 		}
 
+		/// `test`'s build. A `headless.json` build is quiet when it succeeds: one line says it runs,
+		/// and its output — kept in a temporary file — is printed, whole, only when it fails. Any
+		/// other project's `build` is its own code, and prints as it always did.
+		private func buildForTest() async throws {
+			guard let file = project as? HeadlessProjectFile else { return try await build() }
+			write("Building…")
+			let log = FileManager.default.temporaryDirectory.appendingPathComponent("headless-build-\(UUID().uuidString).log")
+			guard FileManager.default.createFile(atPath: log.path, contents: nil), let output = try? FileHandle(forWritingTo: log) else {
+				return try await build() // Nowhere to keep the output: let it through.
+			}
+			defer {
+				try? output.close()
+				try? FileManager.default.removeItem(at: log) // Best-effort cleanup of a temp file.
+			}
+			do {
+				try await file.build(destination: { try simulator("a").buildDestination() }, output: output)
+			} catch {
+				let text = ((try? String(decoding: Data(contentsOf: log), as: UTF8.self)) ?? "").trimmingCharacters(in: .newlines)
+				if text.isEmpty == false { write(text) }
+				throw error
+			}
+		}
+
 		/// `parsed` was read and checked against `format` with the command line, before anything
-		/// touches a simulator.
-		private func exec(installation: String, format: HeadlessExecFormat, parsed: Command) async throws {
+		/// touches a simulator. `noActions` leaves `actions` out of the JSON printed, a failed
+		/// response's too.
+		private func exec(installation: String, format: HeadlessExecFormat, noActions: Bool, parsed: Command) async throws {
 			let client = HeadlessClient(endpoint: try simulator(installation).readEndpoint())
 			let response = try await client.send(try await HeadlessCommandLine.typed(parsed, via: client))
 			await client.close()
@@ -131,7 +171,7 @@ public enum HeadlessTool {
 			case (.declaration, let result?):
 				write(try HeadlessExecFormat.declaration(of: result))
 			default:
-				write(response.document.jsonString)
+				write(HeadlessExecFormat.orderedJSON(response.document, omitting: noActions ? ["actions"] : []))
 			}
 			if response.ok == false { throw Reported() }
 		}
@@ -140,6 +180,13 @@ public enum HeadlessTool {
 			noBuild: Bool, lint: Bool, coverage: Bool, appMoves: AppMoves, report reportFile: String?, files: [String]
 		) async throws {
 			let map = try project.navigationMap.map { try HeadlessRouteLint(mapFile: $0) }
+			// An invalid map checks no scenario, and the app would refuse every perform and goto. First:
+			// whatever else is wrong with the invocation, nothing can be said about it until the map is fixed.
+			if let problems = map?.mapProblems, problems.isEmpty == false {
+				problems.forEach(write)
+				write("The navigation map has \(problems.count) problem(s); fix the adapter's declaration and regenerate the map file. No scenario was checked.")
+				throw Reported()
+			}
 			// Coverage is measured against the catalog: without one there is nothing it could count.
 			if coverage, map?.map.hasCatalog != true {
 				throw HeadlessUsageError(
@@ -151,12 +198,6 @@ public enum HeadlessTool {
 			let paths = files.isEmpty ? try defaultScenarios() : files.map { URL(fileURLWithPath: $0) }
 			guard paths.isEmpty == false else {
 				throw HeadlessUsageError("no scenarios found")
-			}
-			// An invalid map checks no scenario, and the app would refuse every perform and goto.
-			if let problems = map?.mapProblems, problems.isEmpty == false {
-				problems.forEach(write)
-				write("The navigation map has \(problems.count) problem(s); fix the adapter's declaration and regenerate the map file. No scenario was checked.")
-				throw Reported()
 			}
 			// Without a map no route is checked before the run; the schema, the pointers and the
 			// placeholders still are, and the runner checks routes after each launch.
@@ -211,7 +252,7 @@ public enum HeadlessTool {
 			}
 			if noBuild == false {
 				do {
-					try await build()
+					try await buildForTest()
 				} catch {
 					// The report must not keep describing an earlier run: every scenario that would
 					// have run is recorded as not run, beside those the check rejected.
@@ -235,6 +276,7 @@ public enum HeadlessTool {
 			for scenario in plan.runnable {
 				installations.formUnion(scenario.installations.keys)
 				write("▶︎ \(scenario.name)")
+				let started = Date()
 				let report = await ScenarioRunner(launcher: launcher).run(scenario)
 				reports.append(report)
 				for step in report.steps + report.teardown {
@@ -249,6 +291,15 @@ public enum HeadlessTool {
 					write("❌ \(scenario.name)")
 					// Every line: a setup failure such as the route check's lists one step per line.
 					HeadlessReportText.indented(report.failures, by: "   ").forEach(write)
+					// Now, not after the run: the next scenario's fresh launch erases the device, and
+					// the shutdown after the run takes the log with it.
+					for installation in scenario.installations.keys.sorted() {
+						// Only what this scenario launched: an installation it never reached still holds
+						// an earlier scenario's log.
+						guard let simulator = try? simulator(installation),
+							  let copy = simulator.keepLaunchLog(label: scenario.name, since: started) else { continue }
+						write("   the app's standard error on \(simulator.deviceName): \(copy.path)")
+					}
 				}
 			}
 			for installation in installations {

@@ -79,7 +79,9 @@ final class TransitionTests: XCTestCase {
 			from: "drawer",
 			landingOn: "drawer",
 			message: "'close' on 'drawer' landed on 'drawer'; declared: home; accepted after the app's own moves: paywall, consent"
-				+ "; if the app may do this, add .stays to the outcomes of 'close' on 'drawer'"
+				+ "; the move did not happen: the app is still on 'drawer'. Either the handler's navigation had no effect,"
+				+ " or the handler returned before it finished (await it, or settle)."
+				+ " If staying is a real outcome, add .stays to the outcomes of 'close' on 'drawer'"
 		)
 	}
 
@@ -117,7 +119,9 @@ final class TransitionTests: XCTestCase {
 			from: "drawer",
 			landingOn: "drawer",
 			message: "'upgrade' on 'drawer' landed on 'drawer'; declared: paywall; accepted after the app's own moves: home"
-				+ "; if the app may do this, add .stays to the outcomes of 'upgrade' on 'drawer'"
+				+ "; the move did not happen: the app is still on 'drawer'. Either the handler's navigation had no effect,"
+				+ " or the handler returned before it finished (await it, or settle)."
+				+ " If staying is a real outcome, add .stays to the outcomes of 'upgrade' on 'drawer'"
 		)
 	}
 
@@ -150,7 +154,9 @@ final class TransitionTests: XCTestCase {
 			from: "drawer",
 			landingOn: "drawer",
 			message: "'close' on 'drawer' landed on 'drawer'; declared: home; accepted after the app's own moves: paywall, consent"
-				+ "; if the app may do this, add .stays to the outcomes of 'close' on 'drawer'"
+				+ "; the move did not happen: the app is still on 'drawer'. Either the handler's navigation had no effect,"
+				+ " or the handler returned before it finished (await it, or settle)."
+				+ " If staying is a real outcome, add .stays to the outcomes of 'close' on 'drawer'"
 		)
 		app.map = .empty
 		await assertRefused(

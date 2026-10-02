@@ -103,7 +103,9 @@ package enum ActionLint {
 				if let problem = argumentProblem(perform.arguments, entries: entries.map(\.entry)) {
 					return ["\(problem) (on every route this step can start on: \(list(starts)))"]
 				}
-				let landings = self.landings(of: entries)
+				// Only where the session would run it: an entry that refuses the arguments lands nowhere.
+				let accepting = self.accepting(perform.arguments, among: entries)
+				let landings = self.landings(of: accepting)
 				return expectedRoutes(of: step).filter { landings.contains($0) == false }.map {
 					"expect route '\($0)' cannot hold: '\(perform.action)' lands on \(list(landings)) from \(list(starts))"
 				}
@@ -112,16 +114,16 @@ package enum ActionLint {
 				// Filled in at run time (or undeclared, which the route check reports): the step may
 				// land anywhere, so no expectation of it can be judged.
 				guard let target = literal(goto.rawValue) else { return [] }
-				let reachable = starts.contains(target) || starts.contains { origin in
-					(map.declaration(for: origin)?.actions ?? []).contains { entry in
-						(entry.outcomes ?? []).contains { $0.target(from: origin) == target }
+				let origins = gotoOrigins(target, from: starts)
+				guard starts.contains(target) || origins.isEmpty == false else {
+					let leading = starts.filter { gotoEntries(target, from: $0, takenOnly: false).isEmpty == false }
+					guard leading.isEmpty == false else {
+						return ["goto '\(target)' cannot be reached: no action on \(list(starts)) leads there"]
 					}
-				}
-				guard reachable else {
-					return ["goto '\(target)' cannot be reached: no action on \(list(starts)) leads there"]
+					return ["goto '\(target)' cannot be reached: every action on \(list(leading)) that leads there needs arguments; use perform"]
 				}
 				// Already there, the app stays wherever its own moves take it: any candidate.
-				let landings = gotoLandings(target, from: starts).union(starts.contains(target) ? starts : [])
+				let landings = gotoLandings(target, from: origins).union(starts.contains(target) ? starts : [])
 				return expectedRoutes(of: step).filter { landings.contains($0) == false }.map {
 					"expect route '\($0)' cannot hold after goto '\(target)': it lands on \(list(landings))"
 				}
@@ -148,7 +150,7 @@ package enum ActionLint {
 			}
 			if let goto = step.goto {
 				guard let target = literal(goto.rawValue) else { return everyRoute }
-				return gotoLandings(target, from: starts)
+				return gotoLandings(target, from: gotoOrigins(target, from: starts))
 			}
 			if let wait = step.wait {
 				// Waiting moves nothing: the app is where its own moves took it (already closed under
@@ -158,8 +160,8 @@ package enum ActionLint {
 			}
 			if let perform = step.perform {
 				guard perform.action.contains("${") == false else { return everyRoute }
-				let landings = self.landings(of: entries(perform.action, on: starts))
-				// No entry: the step cannot pass, and later steps are judged without it.
+				let landings = self.landings(of: accepting(perform.arguments, among: entries(perform.action, on: starts)))
+				// No entry that accepts the arguments: the step cannot pass, and later steps are judged without it.
 				return landings.isEmpty ? everyRoute : landings
 			}
 			return starts
@@ -201,10 +203,42 @@ package enum ActionLint {
 			AcceptedLandings(outcomes: outcomes, origin: origin, map: map, appMoves: .oneHop).accepted
 		}
 
-		/// Where `goto target` can leave the app from any of `starts`: the target and one hop of the
+		/// The entries of `entries` that accept `arguments`, as the session would check them on each
+		/// entry's route: the only ones the step can run, so the only ones it can land through.
+		private func accepting(
+			_ arguments: [String: JSONValue],
+			among entries: [(route: Route, entry: ActionSpec)]
+		) -> [(route: Route, entry: ActionSpec)] {
+			entries.filter { argumentProblem(arguments, entries: [$0.entry]) == nil }
+		}
+
+		/// The catalog entries on `origin` that can land on `target`; with `takenOnly`, those `goto`
+		/// can run as it stands, with no arguments (the session's `needsNoArguments`).
+		///
+		/// The session's rule is narrower: it takes the one live action whose *effective* outcomes
+		/// have the single target, and refuses when two do. Neither half can be judged from the
+		/// catalog without failing a step that succeeds:
+		/// - an entry with several targets may be narrowed live (`narrowedTo:`) to this one, and
+		///   `goto` then takes it, so "can land there" is all the catalog says about the target;
+		/// - the catalog lists what a route can offer, not what the screen offers now, so of two
+		///   entries that both qualify the screen may offer one, and `goto` then takes it.
+		/// A required parameter is certain: a refinement replaces outcomes, never parameters.
+		private func gotoEntries(_ target: Route, from origin: Route, takenOnly: Bool) -> [ActionSpec] {
+			(map.declaration(for: origin)?.actions ?? []).filter { entry in
+				(entry.outcomes ?? []).contains { $0.target(from: origin) == target }
+					&& (takenOnly == false || entry.parameters.allSatisfy { $0.isRequired == false })
+			}
+		}
+
+		/// The routes of `starts`, other than `target` itself, that `goto target` can leave by.
+		private func gotoOrigins(_ target: Route, from starts: Set<Route>) -> Set<Route> {
+			starts.filter { $0 != target && gotoEntries(target, from: $0, takenOnly: true).isEmpty == false }
+		}
+
+		/// Where `goto target` can leave the app from any of `origins`: the target and one hop of the
 		/// app's own moves, as the session accepts after the action `goto` takes.
-		private func gotoLandings(_ target: Route, from starts: Set<Route>) -> Set<Route> {
-			starts.reduce(into: [target]) { landings, origin in
+		private func gotoLandings(_ target: Route, from origins: Set<Route>) -> Set<Route> {
+			origins.reduce(into: [target]) { landings, origin in
 				landings.formUnion(Self.accepted([.route(target)], from: origin, map: map))
 			}
 		}

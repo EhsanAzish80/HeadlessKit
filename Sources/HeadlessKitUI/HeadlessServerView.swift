@@ -6,32 +6,15 @@
 // Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
 #if DEBUG || HeadlessHost
 
-#if canImport(SwiftUI)
+#if canImport(SwiftUI) && canImport(Network)
 import Foundation
 import HeadlessKit
 import HeadlessKitTransport
 import SwiftUI
 
 /// Where a headless process is: shown by ``HeadlessServerView`` and handed to its `onStatus`.
-public enum HeadlessStatus: Equatable, Sendable, CustomStringConvertible {
-	case starting
-	case listening(HeadlessEndpoint)
-	/// The application factory threw a ``HeadlessRefusal``: this process will not be served.
-	case refused(String)
-	/// The factory threw another error, the server could not start, or it stopped after it was
-	/// listening.
-	case failed(String)
-
-	/// One line for a person. Never the endpoint's token.
-	public var description: String {
-		switch self {
-		case .starting: "Headless: starting"
-		case .listening(let endpoint): "Headless: listening on \(endpoint.host):\(endpoint.port)"
-		case .refused(let reason): "Headless: refused, \(reason)"
-		case .failed(let reason): "Headless: failed, \(reason)"
-		}
-	}
-}
+/// Declared beside the server, and named here so `import HeadlessKitUI` alone reaches it.
+public typealias HeadlessStatus = HeadlessKitTransport.HeadlessStatus
 
 /// A headless process in place of an app's views: one status line, and a `HeadlessServer`
 /// serving the application `application` makes.
@@ -105,75 +88,6 @@ extension View {
 			HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, application: application)
 		} else {
 			self
-		}
-	}
-}
-
-/// Owns the process's one server.
-@MainActor
-@Observable
-final class HeadlessController {
-
-	struct Configuration {
-		let appMoves: AppMoves
-		let endpointFile: URL
-		let onStatus: @MainActor (HeadlessStatus) -> Void
-		let application: @MainActor () throws -> any HeadlessApplication
-	}
-
-	static let shared = HeadlessController()
-
-	private(set) var status = HeadlessStatus.starting
-	private(set) var server: HeadlessServer?
-	private var hasStarted = false
-
-	/// Serves `configuration`'s application, once: every later call returns at once.
-	func start(_ configuration: Configuration) async {
-		// Set before the first suspension, so a concurrent call sees it.
-		guard hasStarted == false else { return }
-		hasStarted = true
-		configuration.onStatus(status)
-		let application: any HeadlessApplication
-		do {
-			application = try configuration.application()
-		} catch let refusal as HeadlessRefusal {
-			report(.refused(refusal.message), to: configuration)
-			return
-		} catch {
-			report(.failed(String(describing: error)), to: configuration)
-			return
-		}
-		let server = HeadlessServer(
-			session: HeadlessSession(application: application, appMoves: configuration.appMoves),
-			endpointFile: configuration.endpointFile,
-			onTermination: { [weak self] error in
-				self?.server = nil
-				self?.report(.failed("the server stopped: \(error)"), to: configuration)
-			}
-		)
-		self.server = server
-		do {
-			report(.listening(try await server.start()), to: configuration)
-		} catch {
-			self.server = nil
-			report(.failed("the server did not start: \(error)"), to: configuration)
-		}
-	}
-
-	/// A refusal or a failure is final: nothing reported after it changes the status, so a listening
-	/// that arrives after the server has already stopped is dropped.
-	func report(_ status: HeadlessStatus, to configuration: Configuration) {
-		guard self.status.isFinal == false else { return }
-		self.status = status
-		configuration.onStatus(status)
-	}
-}
-
-private extension HeadlessStatus {
-	var isFinal: Bool {
-		switch self {
-		case .refused, .failed: true
-		case .starting, .listening: false
 		}
 	}
 }

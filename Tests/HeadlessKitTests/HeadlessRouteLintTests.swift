@@ -165,6 +165,109 @@ final class HeadlessRouteLintTests: XCTestCase {
 		], "a use after the capturing step, teardown's included, and ${env:…} pass")
 	}
 
+	/// A4-12: a pointer `Scenario.validate()` rejects used to make the whole file "unreadable", under
+	/// the file's name and with only that one line. Every finding is reported in one pass, under the
+	/// scenario's name, each at its `steps[i]`.
+	func testEveryFindingOfAFileIsReportedAtOnce() throws {
+		let file = try write(#"""
+		{ "schemaVersion": 1, "name": "lint-bad", "installations": { "a": {} }, "steps": [
+		  { "perform": { "action": "frobnicate" } },
+		  { "perform": { "action": "setTitle", "arguments": { "tilte": "x" } } },
+		  { "perform": { "action": "setMinutes", "arguments": { "minutes": "5" } } },
+		  { "expect": [ { "route": "list" } ] },
+		  { "perform": { "action": "next" } },
+		  { "goto": "nowhere" },
+		  { "perform": { "action": "rename", "arguments": { "name": "${nope}" } } },
+		  { "name": "count", "expect": [ { "equals": { "pointer": "state/count", "value": 1 } } ] }
+		] }
+		"""#, to: "lint-bad.json")
+		let outcome = try XCTUnwrap(HeadlessRouteLint(map: ActionLintTests.map).check([file]).first)
+		guard case .checked = outcome else { return XCTFail("a file that decodes is checked: \(outcome)") }
+		XCTAssertEqual(outcome.name, "lint-bad", "the scenario's name, not the file's")
+		XCTAssertEqual(outcome.failures, [
+			"steps[0]: unknown action 'frobnicate' (no route declares it)",
+			"steps[1]: 'setTitle' does not take tilte (parameters: title)",
+			#"steps[2]: 'setMinutes': 'minutes' must be integer, got "5""#,
+			"steps[4]: 'next' is declared on record, but this step can only start on list",
+			"steps[5]: goto route 'nowhere' is not a route of this app (known: list, detail, form, record, alert, end, denied)",
+			"steps[6]: '${nope}' is never captured before this step",
+			#"steps[7] "count": expect equals: 'state/count' is not a JSON pointer (it must be empty or start with /)"#
+		])
+		XCTAssertFalse(outcome.passed)
+		XCTAssertThrowsError(try Scenario.load(contentsOf: file), "the runner still refuses it") { error in
+			XCTAssertEqual("\(error)", "'lint-bad' steps[7]: 'state/count' is not a JSON pointer (it must start with /)")
+		}
+	}
+
+	/// What only `validate()` rejects is reported like every other finding, all of it: no pointer
+	/// twice, and the scenario's own problem without a step.
+	func testWhatValidateRejectsIsReportedWithTheRest() throws {
+		let lint = HeadlessRouteLint(map: .empty)
+		func failures(_ json: String) throws -> [String] {
+			let outcome = try XCTUnwrap(lint.check([try write(json, to: "\(UUID().uuidString).json")]).first)
+			guard case .checked = outcome else { XCTFail("\(outcome)"); return [] }
+			XCTAssertEqual(outcome.name, "x")
+			return outcome.failures
+		}
+		XCTAssertEqual(try failures(#"""
+		{ "schemaVersion": 1, "name": "x", "installations": { "a": {} }, "steps": [
+		  { "goto": "home", "relaunch": true, "on": "b", "expect": [ { "matches": { "pointer": "/state/name", "regex": "(" } } ] },
+		  { "capture": { "id": "state/id" } } ],
+		  "teardown": [ { "unless": [ { "error": "unreachable" }, { "absent": "/state/${id}" } ], "capture": { "k": "/state/k" } } ] }
+		"""#), [
+			"steps[0]: a step does at most one of goto, perform, wait, relaunch",
+			"steps[0]: unknown installation 'b'",
+			"steps[0]: invalid regular expression (",
+			"steps[1]: capture 'id': 'state/id' is not a JSON pointer (it must be empty or start with /)",
+			"teardown[0]: unless is only allowed on a perform step",
+			"teardown[0]: a step with unless cannot capture",
+			"teardown[0]: unless cannot expect an error: the state it reads never is one",
+			"teardown[0]: unless absent: pointer '/state/${id}' contains '${': pointers are never substituted"
+		])
+		XCTAssertEqual(try failures(#"{"schemaVersion": 2, "name": "x", "installations": {"a": {}}, "steps": []}"#),
+			["schemaVersion 2 is not supported (expected 1)"])
+		XCTAssertEqual(try failures(#"{"schemaVersion": 1, "name": "x", "installations": {}, "steps": [{"goto": "home"}]}"#),
+			["declares no installations"])
+	}
+
+	/// A teardown-only key on a step is a finding like any other: under the scenario's name, at its
+	/// step, beside the file's other findings. The runner still refuses the scenario.
+	func testATeardownOnlyKeyOnAStepIsReportedWithTheRest() throws {
+		let file = try write(#"""
+		{ "schemaVersion": 1, "name": "lint-phase", "installations": { "a": {} }, "steps": [
+		  { "goto": "home", "relaunch": true },
+		  { "expect": [ { "equals": { "pointer": "/stat/count", "value": 1 } } ] },
+		  { "perform": { "action": "rename", "arguments": { "name": "${id}" } } },
+		  { "on": "b" },
+		  { "expect": [ { "matches": { "pointer": "/state/name", "regex": "(" } } ] },
+		  { "perform": { "action": "increment" }, "unless": [ { "notRoute": "home" } ] },
+		  { "perform": { "action": "increment" }, "bestEffort": true } ] }
+		"""#, to: "lint-phase.json")
+		let outcome = try XCTUnwrap(HeadlessRouteLint(map: .empty).check([file]).first)
+		guard case .checked = outcome else { return XCTFail("reported alone, as a file that does not decode: \(outcome.failures)") }
+		let roots = "(\(ScenarioLint.responseKeys.joined(separator: ", ")))"
+		XCTAssertEqual(outcome.name, "lint-phase", "under the scenario's name, not the file's")
+		XCTAssertEqual(outcome.failures, [
+			"steps[0]: a step does at most one of goto, perform, wait, relaunch",
+			"steps[1]: expect equals: pointer '/stat/count' starts with 'stat', which is not a key of the response \(roots)",
+			"steps[2]: '${id}' is never captured before this step",
+			"steps[3]: unknown installation 'b'",
+			"steps[4]: invalid regular expression (",
+			"steps[5]: unless is only allowed in teardown",
+			"steps[6]: bestEffort is only allowed in teardown"
+		])
+		XCTAssertFalse(outcome.passed)
+
+		func refused(_ step: String, as message: String, line: UInt = #line) throws {
+			let file = try write(#"{ "schemaVersion": 1, "name": "x", "installations": { "a": {} }, "steps": [ { "goto": "home" }, \#(step) ] }"#, to: "\(UUID().uuidString).json")
+			XCTAssertThrowsError(try Scenario.load(contentsOf: file), "the runner still refuses it", line: line) { error in
+				XCTAssertEqual("\(error)", message, line: line)
+			}
+		}
+		try refused(#"{ "perform": { "action": "increment" }, "bestEffort": true }"#, as: "'x' steps[1]: bestEffort is only allowed in teardown")
+		try refused(#"{ "perform": { "action": "increment" }, "unless": [ { "notRoute": "home" } ] }"#, as: "'x' steps[1]: unless is only allowed in teardown")
+	}
+
 	func testASchemaErrorIsOneReadableLine() throws {
 		let lint = HeadlessRouteLint(map: .empty)
 		func failure(_ json: String) throws -> String {
@@ -188,11 +291,6 @@ final class HeadlessRouteLintTests: XCTestCase {
 		let invalid = try failure("{ not json")
 		XCTAssertTrue(invalid.hasPrefix("invalid JSON: "), invalid)
 		XCTAssertFalse(invalid.contains("DecodingError"), invalid)
-		// What only `validate()` rejects keeps its own message.
-		XCTAssertEqual(
-			try failure(#"{"schemaVersion": 1, "name": "x", "installations": {"a": {}}, "steps": [{"capture": {"id": "state/id"}}]}"#),
-			"'x' steps[0]: capture 'id' is not a JSON pointer: state/id"
-		)
 	}
 
 	func testAMissingMapFailsNamingTheFile() throws {

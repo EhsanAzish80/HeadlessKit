@@ -141,11 +141,12 @@ enum HeadlessCommandLine {
 		}
 	}
 
-	/// `name=value` words as text; ``typed(_:via:)`` converts them to the declared types.
+	/// `name=value` words as text; ``typed(_:via:)`` converts them to the declared types. `name=` is
+	/// the empty string, as a scenario's `""` is; a word without `=`, or without a name, is an error.
 	private static func pairs(_ words: [String]) throws -> [String: JSONValue] {
 		var result: [String: JSONValue] = [:]
 		for word in words {
-			let parts = word.split(separator: "=", maxSplits: 1).map(String.init)
+			let parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
 			guard parts.count == 2, parts[0].isEmpty == false else {
 				throw Invalid(description: "expected name=value, got '\(word)'")
 			}

@@ -37,8 +37,9 @@ set -euo pipefail
 
 # Kit module names, the host launcher's included (an app never links it, so any is a leak), mangled (`$s11HeadlessKit…`, `11HeadlessKit5RouteV` in reflection strings) or
 # demangled (`HeadlessKit.Route`, `module descriptor HeadlessKit`), matched as whole words so
-# `MyHeadlessKitty` does not count.
-readonly kit_pattern='(11HeadlessKit|20HeadlessKitTransport|16HeadlessScenario|13HeadlessKitUI|25HeadlessSimulatorLauncher)|(^|[^A-Za-z0-9_])(HeadlessKit|HeadlessKitTransport|HeadlessScenario|HeadlessKitUI|HeadlessSimulatorLauncher)([^A-Za-z0-9_]|$)'
+# `MyHeadlessKitty` does not count. `HeadlessKitUIKit` has its own alternative: the word boundary
+# keeps `HeadlessKitUI` from matching inside it.
+readonly kit_pattern='(11HeadlessKit|20HeadlessKitTransport|16HeadlessScenario|13HeadlessKitUI|16HeadlessKitUIKit|25HeadlessSimulatorLauncher)|(^|[^A-Za-z0-9_])(HeadlessKit|HeadlessKitTransport|HeadlessScenario|HeadlessKitUI|HeadlessKitUIKit|HeadlessSimulatorLauncher)([^A-Za-z0-9_]|$)'
 # The endpoint path the kit declares (HeadlessEndpoint in Sources/HeadlessKitTransport), always
 # counted. Keep the two in step: SourceGateTests has no reach here, so a rename there makes the
 # control's count 0 and the check fails closed.

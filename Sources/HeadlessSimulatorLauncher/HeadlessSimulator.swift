@@ -15,7 +15,14 @@ import HeadlessScenario
 
 /// Runs a tool to completion and returns its standard output; a non-zero exit is an error.
 protocol ProcessRunning: Sendable {
-	func run(executable: String, arguments: [String]) throws -> Data
+	/// `environment` is added to the tool's own for this one process; the tool's is never changed.
+	func run(executable: String, arguments: [String], environment: [String: String]) throws -> Data
+}
+
+extension ProcessRunning {
+	func run(executable: String, arguments: [String]) throws -> Data {
+		try run(executable: executable, arguments: arguments, environment: [:])
+	}
 }
 
 /// What the commands reach outside the process through, so a test can replace all of it.
@@ -29,6 +36,20 @@ struct HeadlessToolEnvironment: Sendable {
 	var settlingDelay: Duration = .seconds(2)
 	/// Runs `test`'s scenarios instead of the simulators, for tests.
 	var scenarioLauncher: (any InstallationLauncher)?
+	/// One line of standard error: a note that must not join a command's output on stdout.
+	var writeError: @Sendable (String) -> Void = { line in
+		FileHandle.standardError.write(Data((line + "\n").utf8))
+	}
+	/// Where the system writes crash reports, a simulator app's included.
+	var diagnosticReports: URL = FileManager.default.homeDirectoryForCurrentUser
+		.appendingPathComponent("Library/Logs/DiagnosticReports", isDirectory: true)
+	/// How long a launch that exited waits for its crash report: ReportCrash writes it afterwards.
+	var crashReportWait: Duration = .seconds(3)
+	/// How long a launched app has to publish its endpoint and accept the handshake.
+	var connectTimeout: Duration = .seconds(120)
+	/// Where `down` and a failed `test` keep a copy of a launch's standard error: the original is in
+	/// the device, and goes when the device shuts down.
+	var keptLogs: URL = FileManager.default.temporaryDirectory.appendingPathComponent("headless-launch", isDirectory: true)
 
 	static let system = HeadlessToolEnvironment(
 		processes: SystemProcesses(),
@@ -108,13 +129,23 @@ struct HeadlessSimulator: Sendable {
 	/// Launches the app in headless mode — erasing the device first when `fresh`, installing the
 	/// current build when `install` — and returns a connected client for the new endpoint.
 	func launch(options: JSONValue, fresh: Bool, install: Bool, appMoves: AppMoves) async throws -> HeadlessClient {
+		try await launchKeepingLog(options: options, fresh: fresh, install: install, appMoves: appMoves).client
+	}
+
+	/// ``launch(options:fresh:install:appMoves:)``, and where on the host the launch's standard error
+	/// is written: `nil` when it is not kept (`launchApp`).
+	func launchKeepingLog(options: JSONValue, fresh: Bool, install: Bool, appMoves: AppMoves) async throws -> (client: HeadlessClient, stderrLog: URL?) {
 		guard FileManager.default.fileExists(atPath: project.app.path) else {
 			throw HeadlessUsageError("no build at \(project.app.path); run `\(project.invocation) build` first")
 		}
 		let bundleIdentifier = try project.bundleIdentifier
 		let preparation = try project.prepareLaunch(options)
 		try Self.refuseReservedArguments(preparation.arguments)
-		let udid = try ensureDevice()
+		// Here too: a project's own `prepareLaunch` may fill the arguments and the environment.
+		try HeadlessProjectDefaults.checkArguments(preparation.arguments)
+		try HeadlessProjectDefaults.checkEnvironment(preparation.environment)
+		let device = try ensureDevice()
+		let udid = device.udid
 		if fresh {
 			_ = try? simctl(["shutdown", udid]) // Already shut down is fine.
 			try simctl(["erase", udid])
@@ -143,8 +174,11 @@ struct HeadlessSimulator: Sendable {
 			try stage(container)
 		}
 		let arguments = HeadlessLaunch(isRequested: true, appMoves: appMoves).arguments + preparation.arguments
-		let pid = try await launchApp(udid: udid, bundleIdentifier: bundleIdentifier, arguments: arguments)
-		let (client, hello) = try await connectWhenListening(udid: udid, bundleIdentifier: bundleIdentifier, pid: pid)
+		// The device's data directory, from the listing that found the device; a device just created
+		// was in none, so it is asked for.
+		let dataPath = device.dataPath ?? (try? self.dataPath(udid)).flatMap { $0 }
+		let launched = try await launchApp(udid: udid, dataPath: dataPath, bundleIdentifier: bundleIdentifier, arguments: arguments, environment: preparation.environment)
+		let (client, hello) = try await connectWhenListening(udid: udid, bundleIdentifier: bundleIdentifier, launched: launched)
 		do {
 			try project.accept(hello, appMoves: appMoves)
 		} catch {
@@ -152,21 +186,156 @@ struct HeadlessSimulator: Sendable {
 			try? terminate() // Best effort: the refusal is what the user must see.
 			throw error
 		}
-		return client
+		return (client, launched.logs?.appendingPathComponent(Self.stderrLog))
 	}
 
 	/// `simctl launch`, retried while a freshly erased device is still settling: its first launch
 	/// often fails with `NSPOSIXErrorDomain` 3 (`SimulatorSettling`).
-	/// - Returns: the launched process id, when `simctl` reports it.
-	private func launchApp(udid: String, bundleIdentifier: String, arguments: [String]) async throws -> Int32? {
-		try await settling("launch") {
+	///
+	/// The app's `environment` travels as `simctl` reads it: each variable as `SIMCTL_CHILD_<name>` in
+	/// the environment of this one `simctl` call. Its standard error goes to a file in the device's
+	/// `launchLogDirectory`, so a launch that exits can say why; its standard output is left alone.
+	///
+	/// `dataPath` is where the device keeps its data on the host. Nil (a `simctl` that does not say):
+	/// the app's standard error is not kept, and a launch that exits has only its crash report to show.
+	private func launchApp(udid: String, dataPath: String?, bundleIdentifier: String, arguments: [String], environment variables: [String: String]) async throws -> Launched {
+		let logs = dataPath.map {
+			URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(Self.launchLogDirectory, isDirectory: true)
+		}
+		let child = Dictionary(uniqueKeysWithValues: variables.map { ("SIMCTL_CHILD_" + $0.key, $0.value) })
+		func run(redirects: [String]) throws -> Data {
+			try environment.processes.run(
+				executable: "/usr/bin/xcrun",
+				arguments: ["simctl", "launch", "--terminate-running-process"] + redirects + [udid, bundleIdentifier] + arguments,
+				environment: child
+			)
+		}
+		return try await settling("launch") {
 			// A stale file — from a previous run, or from an attempt that reported failure but started
 			// the app anyway before the next attempt replaced it — must not be read as this launch's.
+			// The process that could write them goes first: one still running could publish its
+			// status again between the removal and the launch. Not running is fine.
+			_ = try? simctl(["terminate", udid, bundleIdentifier])
 			removeEndpointFile(udid: udid, bundleIdentifier: bundleIdentifier)
-			let output = try simctl(["launch", "--terminate-running-process", udid, bundleIdentifier] + arguments)
+			var kept = logs
+			if let logs {
+				// `simctl` appends to a file already there: removed before every attempt, so what is
+				// read back is this launch's. Absent is fine.
+				try? FileManager.default.removeItem(at: logs)
+			}
+			let started = Date()
+			let output: Data
+			if logs == nil {
+				output = try run(redirects: [])
+			} else {
+				do {
+					// A device path, not a host path: `simctl` resolves a redirection inside the device's
+					// data directory and creates its directories (seen on Xcode 27.2 beta).
+					output = try run(redirects: ["--stderr=/\(Self.launchLogDirectory)/\(Self.stderrLog)"])
+				} catch where SimulatorSettling.isSettlingError(error) == false {
+					// Not the device settling, so perhaps the redirection: another Xcode may resolve
+					// its path differently. Once more without it; this launch then has no standard
+					// error to show. A failure of that attempt is the one reported, and retried.
+					// Not on stdout: `up` prints one JSON object there.
+					environment.writeError("  launch on \(deviceName) failed with the app's standard error redirected; trying without: \(error)")
+					_ = try? simctl(["terminate", udid, bundleIdentifier]) // As above: the failed attempt may have started the app.
+					removeEndpointFile(udid: udid, bundleIdentifier: bundleIdentifier)
+					output = try run(redirects: [])
+					kept = nil
+				}
+			}
 			// "<bundle identifier>: 12345"
 			let text = (String(bytes: output, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-			return text.split(separator: ":").last.flatMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
+			let pid = text.split(separator: ":").last.flatMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
+			return Launched(pid: pid, started: started, logs: kept)
+		}
+	}
+
+	/// One `simctl launch` that succeeded.
+	private struct Launched {
+		/// The launched process id, when `simctl` reports it.
+		let pid: Int32?
+		/// Just before the launch: a crash report older than this is another launch's.
+		let started: Date
+		/// The directory, on the host, the app's standard error is written in; nil when it is not kept.
+		let logs: URL?
+	}
+
+	/// Where the current launch's standard error is kept, relative to the device's data directory: in
+	/// the device, so it goes when the device is erased, and each launch replaces the one before.
+	static let launchLogDirectory = "tmp/headless-launch"
+	static let stderrLog = "stderr.log"
+
+	/// Why the app exited during launch, as indented lines under the failure's first line: the end of
+	/// its standard error (where dyld's errors and a `fatalError`'s text land) and its crash report.
+	/// Empty when neither is found; never a failure of its own.
+	private func launchExitReason(_ launched: Launched) async -> [String] {
+		var lines = standardErrorTail(launched, heading: "its standard error ended")
+		// The executable's name, not the bundle identifier, starts a report's file name.
+		guard let executable = HeadlessCrashReport.executableName(of: project.app) else { return lines }
+		// Bounded: a process that exited on its own (`exit`) leaves no report.
+		let deadline = ContinuousClock.now + environment.crashReportWait
+		// A report of another process with the same executable is passed over, and the wait goes on.
+		func newest() -> URL? {
+			HeadlessCrashReport.newest(in: environment.diagnosticReports, executable: executable, since: launched.started, pid: launched.pid)
+		}
+		var report = newest()
+		while report == nil, ContinuousClock.now < deadline {
+			try? await Task.sleep(for: .milliseconds(250))
+			report = newest()
+		}
+		if let report {
+			lines.append("  crash report: \(report.path)")
+			lines += HeadlessCrashReport.summary(of: report).map { "    " + $0 }
+		}
+		return lines
+	}
+
+	/// The end of the launch's standard error, as indented lines under `heading` and the file's host
+	/// path; none when it is not kept or is empty.
+	private func standardErrorTail(_ launched: Launched, heading: String) -> [String] {
+		guard let stderrFile = launched.logs?.appendingPathComponent(Self.stderrLog) else { return [] }
+		let tail = HeadlessCrashReport.lastLines(of: stderrFile, count: 20)
+		guard tail.isEmpty == false else { return [] }
+		return ["  \(heading) (\(stderrFile.path)):"] + tail.map { "    " + $0 }
+	}
+
+	/// Copies the last launch's standard error out of the device, to `<device name>.stderr.log` in
+	/// the environment's `keptLogs`, replacing an older copy: the original goes when the device
+	/// shuts down. Returns the copy; `nil` when there is nothing to keep (no device, no log, an
+	/// empty one) or it could not be copied — never a failure of its own.
+	/// - Parameters:
+	///   - label: set apart in the copy's name (`<device>.<label>.stderr.log`), so one scenario's
+	///     copy does not replace another's; `nil` is the device's one copy.
+	///   - since: a log last written before it is another launch's, and is not copied.
+	func keepLaunchLog(label: String? = nil, since: Date? = nil) -> URL? {
+		guard let dataPath = (try? existingDeviceEntry())?.dataPath else { return nil }
+		let log = URL(fileURLWithPath: dataPath, isDirectory: true)
+			.appendingPathComponent(Self.launchLogDirectory, isDirectory: true)
+			.appendingPathComponent(Self.stderrLog)
+		guard let attributes = try? FileManager.default.attributesOfItem(atPath: log.path),
+			  let size = attributes[.size] as? UInt64, size > 0 else { return nil }
+		// To the second: a file system may keep no finer time than that.
+		if let since, let modified = attributes[.modificationDate] as? Date,
+		   modified.timeIntervalSince1970 < since.timeIntervalSince1970.rounded(.down) {
+			return nil
+		}
+		// A scenario's name may hold anything and be any length; a file name may not. The readable
+		// part is bounded, and a checksum of the whole name keeps two names apart that read alike
+		// once cleaned (`login/password`, `login_password`).
+		let part = label.map { name -> String in
+			let readable = String(name.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }.prefix(60))
+			let checksum = name.utf8.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
+			return "\(readable)-\(String(checksum, radix: 16))."
+		} ?? ""
+		let copy = environment.keptLogs.appendingPathComponent("\(deviceName).\(part)\(Self.stderrLog)")
+		do {
+			try FileManager.default.createDirectory(at: environment.keptLogs, withIntermediateDirectories: true)
+			try? FileManager.default.removeItem(at: copy) // An older copy; absent is fine.
+			try FileManager.default.copyItem(at: log, to: copy)
+			return copy
+		} catch {
+			return nil
 		}
 	}
 
@@ -234,12 +403,19 @@ struct HeadlessSimulator: Sendable {
 			let udid: String
 			let state: String
 			let isAvailable: Bool?
+			/// The device's data directory on the host.
+			let dataPath: String?
 		}
 		let devices: [String: [Device]]
 	}
 
 	/// Every path to a device starts here: by the tool's own name, exactly.
 	private func existingDevice() throws -> String? {
+		try existingDeviceEntry()?.udid
+	}
+
+	/// The device as its listing gives it, its data directory included.
+	private func existingDeviceEntry() throws -> DeviceList.Device? {
 		precondition(Self.isToolDevice(named: deviceName, prefix: prefix), "only the tool's own devices are ever touched")
 		let list = try JSONDecoder().decode(DeviceList.self, from: simctl(["list", "devices", "-j"]))
 		var matches = list.devices.values.flatMap { $0 }.filter { $0.name == deviceName }
@@ -253,7 +429,7 @@ struct HeadlessSimulator: Sendable {
 		guard matches.count <= 1 else {
 			throw Failure(description: "several simulators are named \(deviceName); delete the extras")
 		}
-		return matches.first?.udid
+		return matches.first
 	}
 
 	/// The state `simctl` reports for the device, such as "Booted" or "Shutdown"; nil when it is gone.
@@ -262,20 +438,27 @@ struct HeadlessSimulator: Sendable {
 		return list.devices.values.flatMap { $0 }.first { $0.udid == udid }?.state
 	}
 
-	/// The simulator a project's build targets: this installation's own, created if missing.
-	func buildDestination() throws -> String {
-		try ensureDevice()
+	/// The device's data directory on the host, when `simctl` reports it.
+	private func dataPath(_ udid: String) throws -> String? {
+		let list = try JSONDecoder().decode(DeviceList.self, from: simctl(["list", "devices", "-j"]))
+		return list.devices.values.flatMap { $0 }.first { $0.udid == udid }?.dataPath
 	}
 
-	private func ensureDevice() throws -> String {
-		if let udid = try existingDevice() { return udid }
+	/// The simulator a project's build targets: this installation's own, created if missing.
+	func buildDestination() throws -> String {
+		try ensureDevice().udid
+	}
+
+	/// The device, created if missing. `dataPath` is known only for one a listing found.
+	private func ensureDevice() throws -> (udid: String, dataPath: String?) {
+		if let device = try existingDeviceEntry() { return (device.udid, device.dataPath) }
 		let sdk = (String(bytes: try environment.processes.run(executable: "/usr/bin/xcrun", arguments: ["xcodebuild", "-version", "-sdk", "iphonesimulator", "SDKVersion"]), encoding: .utf8) ?? "")
 			.trimmingCharacters(in: .whitespacesAndNewlines)
 		let choice = try HeadlessSimulatorChoice.choose(runtimesJSON: simctl(["list", "runtimes", "-j"]), sdkVersion: sdk)
 		let udid = (String(bytes: try simctl(["create", deviceName, choice.deviceTypeIdentifier, choice.runtimeIdentifier]), encoding: .utf8) ?? "")
 			.trimmingCharacters(in: .whitespacesAndNewlines)
 		environment.write("Created \(deviceName) (\(udid))")
-		return udid
+		return (udid, nil)
 	}
 
 	private func boot(_ udid: String) throws {
@@ -297,24 +480,48 @@ struct HeadlessSimulator: Sendable {
 		try dataContainer(udid: udid, bundleIdentifier: bundleIdentifier).appendingPathComponent(HeadlessEndpoint.containerPath)
 	}
 
+	/// Removes the endpoint file and the status file beside it: what a launch finds there must be
+	/// its own.
 	private func removeEndpointFile(udid: String, bundleIdentifier: String) {
 		guard let file = try? endpointFile(udid: udid, bundleIdentifier: bundleIdentifier) else { return } // No container yet: nothing stale.
 		try? FileManager.default.removeItem(at: file) // Absent is fine.
+		try? FileManager.default.removeItem(at: HeadlessEndpoint.statusFile(beside: file)) // Absent is fine.
 	}
 
 	/// Waits for the launched app to publish its endpoint and accept the handshake.
 	///
 	/// A refused connection is not final while the deadline lasts: the file found may belong to a
 	/// process the launch retry has since replaced, and the live one rewrites it once listening.
-	private func connectWhenListening(udid: String, bundleIdentifier: String, pid: Int32?) async throws -> (HeadlessClient, ServerHello) {
+	///
+	/// An app that will not serve says so in a status file beside the endpoint file
+	/// (`HeadlessEndpoint.statusFile(beside:)`): the wait ends at once, with the app's own reason,
+	/// and the app is terminated as after a refused handshake.
+	private func connectWhenListening(udid: String, bundleIdentifier: String, launched: Launched) async throws -> (HeadlessClient, ServerHello) {
 		let file = try endpointFile(udid: udid, bundleIdentifier: bundleIdentifier)
-		let deadline = Date().addingTimeInterval(120)
+		let statusFile = HeadlessEndpoint.statusFile(beside: file)
+		let timeout = Double(environment.connectTimeout.components.seconds) + Double(environment.connectTimeout.components.attoseconds) / 1e18
+		let deadline = Date().addingTimeInterval(timeout)
 		var lastError: Error?
+		func refuseIfPublished() throws {
+			guard let published = HeadlessPublishedStatus.read(from: statusFile) else { return }
+			try? terminate() // Best effort: the app's reason is what the user must see.
+			switch published.status {
+			case .refused: throw Failure(description: "the app on \(deviceName) refused to serve: \(published.reason)")
+			case .failed: throw Failure(description: "the app on \(deviceName) failed to start headless mode: \(published.reason)")
+			}
+		}
 		while Date() < deadline {
+			// The app's own word, before anything else: it is running and will never listen.
+			try refuseIfPublished()
 			// Simulator apps are host processes. One that has gone away will never listen: say so now
 			// rather than after the deadline. A malformed launch argument can stop the app on purpose.
-			if let pid, environment.isProcessRunning(pid) == false {
-				throw Failure(description: "the app on \(deviceName) exited during launch; check its launch arguments (an unknown one can stop it) and the device log")
+			if let pid = launched.pid, environment.isProcessRunning(pid) == false {
+				let hint = "check its launch arguments (an unknown one can stop it) and the device log"
+				let reason = await launchExitReason(launched)
+				guard reason.isEmpty == false else {
+					throw Failure(description: "the app on \(deviceName) exited during launch; \(hint)")
+				}
+				throw Failure(description: (["the app on \(deviceName) exited during launch:"] + reason + ["  if that does not explain it, \(hint)"]).joined(separator: "\n"))
 			}
 			if FileManager.default.fileExists(atPath: file.path) {
 				do {
@@ -323,11 +530,25 @@ struct HeadlessSimulator: Sendable {
 					return (client, hello)
 				} catch let error as HeadlessTransportError where error.kind == .notRunning {
 					lastError = error
+				} catch let error as HeadlessTransportError where error.kind == .closed || error.kind == .connectionFailed {
+					// A server that stops while it is greeted closes its connections, removes its
+					// endpoint and then says why. Its reason, once published, is the answer; until then
+					// this is waited on like an app that is not listening yet, within the same deadline.
+					try refuseIfPublished()
+					lastError = error
+				} catch {
+					// Anything else (an endpoint file that vanished or does not decode): the app's
+					// reason when it has one, else waited on if the file is gone, else the error.
+					try refuseIfPublished()
+					guard FileManager.default.fileExists(atPath: file.path) == false else { throw error }
+					lastError = error
 				}
 			}
 			try await Task.sleep(for: .milliseconds(250))
 		}
-		throw Failure(description: "the app on \(deviceName) did not accept a connection within 120 s (\(lastError.map { "\($0)" } ?? "no endpoint published")); is it a Debug build that serves headless mode? Rebuild with `\(project.invocation) build`")
+		let summary = "the app on \(deviceName) did not accept a connection within \(Int(timeout.rounded())) s (\(lastError.map { "\($0)" } ?? "no endpoint published")); is it a Debug build that serves headless mode? Rebuild with `\(project.invocation) build`"
+		// The app is still running and has said nothing the tool reads: what it wrote may say why.
+		throw Failure(description: ([summary] + standardErrorTail(launched, heading: "its standard error so far")).joined(separator: "\n"))
 	}
 
 	// MARK: - Processes
@@ -374,10 +595,14 @@ struct SystemProcesses: ProcessRunning {
 	}
 
 	/// Runs a tool and returns its standard output; a non-zero exit is an error carrying its stderr.
-	func run(executable: String, arguments: [String]) throws -> Data {
+	/// `environment` is added to a copy of the tool's own, for the child alone.
+	func run(executable: String, arguments: [String], environment: [String: String]) throws -> Data {
 		let task = Process()
 		task.executableURL = URL(fileURLWithPath: executable)
 		task.arguments = arguments
+		if environment.isEmpty == false {
+			task.environment = ProcessInfo.processInfo.environment.merging(environment) { _, added in added }
+		}
 		let output = Pipe()
 		let errors = Pipe()
 		task.standardOutput = output

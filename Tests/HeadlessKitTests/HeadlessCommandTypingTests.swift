@@ -40,6 +40,26 @@ final class HeadlessCommandTypingTests: XCTestCase {
 		XCTAssertEqual(driver.sent.map(\.name), ["state", "perform"])
 	}
 
+	/// `name=` reaches the app as the empty string for a string parameter and for one the app does
+	/// not declare; for any other declared kind it is refused here, like any text that is not one.
+	func testAnEmptyValueIsSentAsTheEmptyString() async throws {
+		let response = try await exec(["perform", "record", "title=", "count=3", "loud=true", "weight=0.5"])
+		XCTAssertTrue(response.ok, "\(String(describing: response.error))")
+		XCTAssertEqual(response.result, ["title": "", "count": 3, "loud": true, "weight": 0.5])
+		_ = try await exec(["perform", "record", "colour="])
+		XCTAssertEqual(driver.sent.last, .perform(action: "record", arguments: ["colour": ""]), "undeclared: the app answers")
+		let sent = driver.sent.count
+		for (word, expected) in [("count=", "'record': 'count' must be an integer within ±9007199254740991, got ''"), ("loud=", "'record': 'loud' must be true or false, got ''"), ("weight=", "'record': 'weight' must be a finite number, got ''")] {
+			do {
+				_ = try await exec(["perform", "record", word])
+				XCTFail("\(word) was sent")
+			} catch let error as HeadlessCommandLine.Invalid {
+				XCTAssertEqual(error.description, expected)
+			}
+		}
+		XCTAssertFalse(driver.sent.dropFirst(sent).contains { $0.name == "perform" }, "nothing unconverted reaches the app")
+	}
+
 	func testWaitConvertsItsArgumentsAndKeepsTheTimeout() async throws {
 		let response = try await exec(["wait", "count-at-least", "value=0", "timeout=2"])
 		XCTAssertTrue(response.ok, "\(String(describing: response.error))")

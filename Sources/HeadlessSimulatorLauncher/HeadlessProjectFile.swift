@@ -108,6 +108,13 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 	/// environment less what targets the host (`buildEnvironment(from:)`); without one, the
 	/// protocol's default refusal.
 	public func build(destination: () async throws -> String) async throws {
+		try await build(destination: destination, output: nil)
+	}
+
+	/// `build(destination:)` with the command's standard output and standard error written to
+	/// `output` instead of passed through, when one is given: `test` keeps a build that succeeds
+	/// quiet. A file's handle, never a pipe: nothing reads it while the build runs.
+	func build(destination: () async throws -> String, output: FileHandle?) async throws {
 		guard let buildCommand else {
 			throw HeadlessUsageError("no build is configured; add \"build\" to \(Self.fileName), or build the app yourself and run `\(invocation) test --no-build`")
 		}
@@ -119,6 +126,10 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		task.arguments = arguments
 		task.currentDirectoryURL = directory
 		task.environment = Self.buildEnvironment(from: ProcessInfo.processInfo.environment)
+		if let output {
+			task.standardOutput = output
+			task.standardError = output
+		}
 		try task.run()
 		task.waitUntilExit()
 		guard task.terminationStatus == 0 else {
@@ -148,51 +159,85 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 
 	// MARK: - Launch staging
 
-	/// The protocol's launch block plus "stage": `{"arguments": [String], "stage": {destination: source}}`,
-	/// both optional; any other key is refused.
+	/// The protocol's launch block plus "stage":
+	/// `{"arguments": [String], "environment": {name: String}, "stage": {destination: source}}`,
+	/// all optional; any other key is refused.
 	///
 	/// Each "stage" entry copies `source` (relative to the directory of `headless.json`, and inside
 	/// it once symlinks are resolved) to `destination` (relative to the app's data container, e.g.
-	/// "Documents/sync-ups.json"; no "." or ".." components), creating intermediate directories and
-	/// replacing an existing file. Everything checkable without a device is checked here; the
-	/// container side is checked when the files are copied. Files are copied in destination order,
-	/// before every launch, relaunches included: a staged path is overwritten on each one, so stage
-	/// nothing the app is expected to keep across a relaunch.
+	/// "Documents/sync-ups.json"; no "." or ".." components), creating intermediate directories.
+	/// Everything checkable without a device is checked here; the container side is checked when the
+	/// entries are copied, and each source is checked again just before its copy. Entries are copied in destination order, before every launch, relaunches
+	/// included: a staged path is overwritten on each one, so stage nothing the app is expected to
+	/// keep across a relaunch.
+	///
+	/// - A file source replaces an existing file; onto an existing directory it is refused.
+	/// - A directory source ("Documents/fixtures": "HeadlessFixtures") replaces the destination
+	///   whole: whatever is there — a directory with everything in it, a file, a link — is removed,
+	///   then the directory is copied. Nothing is merged, and an empty source leaves an empty
+	///   directory. Nothing inside the source may be a symlink (a copy would carry the link, not what
+	///   it points to): one anywhere inside is refused, here and again when it is copied.
 	public func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation {
 		guard var members = options.objectValue else {
 			throw HeadlessProjectDefaults.Invalid(description: "launch options must be an object")
 		}
-		let unknown = Set(members.keys).subtracting(["arguments", "stage"])
+		let unknown = Set(members.keys).subtracting(["arguments", "environment", "stage"])
 		guard unknown.isEmpty else {
-			throw HeadlessProjectDefaults.Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\" and \"stage\" are accepted")
+			throw HeadlessProjectDefaults.Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\", \"environment\" and \"stage\" are accepted")
 		}
 		let stage = members.removeValue(forKey: "stage")
 		var preparation = try HeadlessProjectDefaults.prepareLaunch(.object(members))
 		if let stage {
-			let files = try Self.stagedFiles(stage, directory: directory)
-			if files.isEmpty == false {
-				preparation.stage = { container in try Self.stage(files, into: container) }
+			let entries = try Self.stagedEntries(stage, directory: directory)
+			if entries.isEmpty == false {
+				preparation.stage = { container in try Self.stage(entries, into: container) }
 			}
 		}
 		return preparation
 	}
 
-	/// One "stage" entry, its source already resolved and checked.
-	struct StagedFile: Sendable, Equatable {
+	/// One "stage" entry — a file or a directory — its source already resolved and checked.
+	struct StagedEntry: Sendable, Equatable {
 		/// As written: relative to the data container.
 		let destination: String
 		/// Absolute, symlinks resolved.
 		let source: String
+		/// Whether `source` is a directory, copied with everything in it.
+		let isDirectory: Bool
+		/// The `headless.json` directory `source` was found inside: absolute, symlinks resolved.
+		let root: String
+	}
+
+	/// The first symlink anywhere inside `directory`, as an absolute path; nil when there is none.
+	/// The walk does not follow links, and skips nothing: a hidden entry is copied too.
+	static func firstSymlink(inside directory: String) throws -> String? {
+		var failure: (any Error)?
+		let entries = FileManager.default.enumerator(
+			at: URL(fileURLWithPath: directory, isDirectory: true),
+			includingPropertiesForKeys: [.isSymbolicLinkKey],
+			options: [],
+			errorHandler: { _, error in
+				failure = error
+				return false
+			}
+		)
+		while let entry = entries?.nextObject() as? URL {
+			if try entry.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true {
+				return entry.path
+			}
+		}
+		if let failure { throw failure }
+		return nil
 	}
 
 	/// The "stage" object's entries, sorted by destination, each checked as far as it can be
 	/// without the container.
-	static func stagedFiles(_ stage: JSONValue, directory: URL) throws -> [StagedFile] {
+	static func stagedEntries(_ stage: JSONValue, directory: URL) throws -> [StagedEntry] {
 		func invalid(_ reason: String) -> HeadlessProjectDefaults.Invalid {
 			HeadlessProjectDefaults.Invalid(description: "launch stage: \(reason)")
 		}
 		guard let entries = stage.objectValue else {
-			throw invalid("must be an object mapping a destination in the app's data container to a source file, got \(stage.jsonString)")
+			throw invalid("must be an object mapping a destination in the app's data container to a source file or directory, got \(stage.jsonString)")
 		}
 		guard entries.isEmpty == false else { return [] }
 		guard let root = realPath(directory.path) else {
@@ -204,7 +249,7 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 			}
 			_ = try relativeComponents(destination, refuse: { refuse("the destination \($0)") })
 			guard let source = entries[destination]?.stringValue else {
-				throw refuse("the source must be a string (a file relative to \(directory.path)), got \(entries[destination]?.jsonString ?? "nothing")")
+				throw refuse("the source must be a string (a file or directory relative to \(directory.path)), got \(entries[destination]?.jsonString ?? "nothing")")
 			}
 			guard source.isEmpty == false else {
 				throw refuse("the source is empty")
@@ -220,17 +265,65 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 				throw refuse("the source \(source) resolves to \(resolved), outside the \(fileName) directory \(root)")
 			}
 			var isDirectory: ObjCBool = false
-			guard FileManager.default.fileExists(atPath: resolved, isDirectory: &isDirectory), isDirectory.boolValue == false else {
-				throw refuse("the source \(resolved) is a directory, not a file")
+			guard FileManager.default.fileExists(atPath: resolved, isDirectory: &isDirectory) else {
+				throw refuse("the source \(unresolved) does not exist")
 			}
-			return StagedFile(destination: destination, source: resolved)
+			if isDirectory.boolValue {
+				try refuseSymlinks(inside: resolved, refuse: refuse)
+			}
+			return StagedEntry(destination: destination, source: resolved, isDirectory: isDirectory.boolValue, root: root)
 		}
 	}
 
-	/// Copies `files` into `container`, in order. Each destination's deepest existing ancestor
+	/// Refuses a source directory with a symlink anywhere inside it: `copyItem` copies a link as a
+	/// link, so the app would be handed a path into the host, not the fixture.
+	private static func refuseSymlinks(inside source: String, refuse: (String) -> HeadlessProjectDefaults.Invalid) throws {
+		let link: String?
+		do {
+			link = try firstSymlink(inside: source)
+		} catch {
+			throw refuse("cannot read the source directory \(source): \(error.localizedDescription)")
+		}
+		if let link {
+			throw refuse("the source directory \(source) contains a symlink, \(link); a staged directory must hold only files and directories")
+		}
+	}
+
+	/// Checks `entry`'s source again, as it is now: the launch block was read a while ago — a build,
+	/// an erase and an install may lie in between. The path must still be what was prepared: not a
+	/// symlink itself, the same kind (a file or a directory), reached through no symlink (it resolves
+	/// to itself), and inside the project directory; a directory must still hold no symlink.
+	///
+	/// A check, then a copy: it does not stop a writer that changes the source while it is copied.
+	private static func recheckSource(_ entry: StagedEntry, refuse: (String) -> HeadlessProjectDefaults.Invalid) throws {
+		var status = stat()
+		guard lstat(entry.source, &status) == 0 else {
+			throw refuse("the source \(entry.source) no longer exists")
+		}
+		let kind = status.st_mode & S_IFMT
+		guard kind != S_IFLNK else {
+			throw refuse("the source \(entry.source) has become a symlink since the launch block was read")
+		}
+		guard kind == (entry.isDirectory ? S_IFDIR : S_IFREG) else {
+			throw refuse("the source \(entry.source) is no longer a \(entry.isDirectory ? "directory" : "file")")
+		}
+		guard let resolved = realPath(entry.source) else {
+			throw refuse("the source \(entry.source) no longer exists")
+		}
+		guard resolved == entry.source, isWithin(resolved, entry.root) else {
+			throw refuse("the source \(entry.source) now resolves to \(resolved); it must still be the path that was read, inside \(entry.root)")
+		}
+		if entry.isDirectory {
+			try refuseSymlinks(inside: entry.source, refuse: refuse)
+		}
+	}
+
+	/// Copies `entries` into `container`, in order. Each destination's deepest existing ancestor
 	/// directory must resolve inside the resolved container, so a symlinked directory in the
 	/// container cannot lead the copy outside it; the destination itself is replaced, never followed.
-	static func stage(_ files: [StagedFile], into container: URL) throws {
+	/// Each source is checked again immediately before its copy (`recheckSource`); a directory then
+	/// replaces the destination whole.
+	static func stage(_ files: [StagedEntry], into container: URL) throws {
 		guard let root = realPath(container.path) else {
 			throw HeadlessProjectDefaults.Invalid(description: "launch stage: cannot resolve the app's data container \(container.path)")
 		}
@@ -253,11 +346,15 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 				}
 				break
 			}
+			// Again, before anything at the destination is removed: the source may have changed since
+			// the launch block was read.
+			try recheckSource(file, refuse: refuse)
 			do {
 				// attributesOfItem does not follow a final symlink, so a dangling link is replaced too.
 				if let attributes = try? manager.attributesOfItem(atPath: target.path) {
-					if attributes[.type] as? FileAttributeType == .typeDirectory {
-						throw refuse("\(target.path) is a directory; only a file can be replaced")
+					// A directory replaces whatever is there, whole; a file replaces only a file.
+					if file.isDirectory == false, attributes[.type] as? FileAttributeType == .typeDirectory {
+						throw refuse("\(target.path) is a directory; only a directory source can replace it")
 					}
 					try manager.removeItem(at: target)
 				}

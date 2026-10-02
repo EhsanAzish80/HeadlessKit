@@ -166,6 +166,55 @@ final class ActionLintTests: XCTestCase {
 			"already there: goto succeeds without an action")
 	}
 
+	/// `rename` takes `name` on `list` and `title` on `detail`, and stays where it is: with `name`
+	/// only the `list` entry runs, so the step cannot end on `detail` although `detail` declares
+	/// a `rename` too.
+	func testAPerformLandsOnlyThroughEntriesThatAcceptItsArguments() throws {
+		let rename = #""perform": { "action": "rename", "arguments": { "name": "x" } }"#
+		XCTAssertEqual(try failures(#"[ { \#(rename), "expect": [ { "route": "detail" } ] } ]"#),
+			["steps[0]: expect route 'detail' cannot hold: 'rename' lands on list from list, detail, form, record, alert, end, denied"])
+		XCTAssertEqual(try failures(#"[ { \#(rename), "expect": [ { "route": "list" } ] } ]"#), [])
+		// A value filled in at run time is present and unjudged; the name still chooses the entry.
+		let symbolic = #"{ "capture": { "n": "/state/name" } }, { "perform": { "action": "rename", "arguments": { "name": "${n}" } }"#
+		XCTAssertEqual(try failures(#"[ \#(symbolic), "expect": [ { "route": "detail" } ] } ]"#),
+			["steps[1]: expect route 'detail' cannot hold: 'rename' lands on list from list, detail, form, record, alert, end, denied"])
+		XCTAssertEqual(try failures(#"[ \#(symbolic), "expect": [ { "route": "list" } ] } ]"#), [])
+	}
+
+	/// The same for the steps after it: `rename` with `name` leaves the app on `list`, where `back`
+	/// is not declared. With `title` it ran on `detail`, where it is.
+	func testTheNextStepStartsOnlyWhereAnAcceptingEntryLands() throws {
+		XCTAssertEqual(try failures(#"[ { "perform": { "action": "rename", "arguments": { "name": "x" } } }, { "perform": { "action": "back" } } ]"#),
+			["steps[1]: 'back' is declared on detail, but this step can only start on list"])
+		XCTAssertEqual(try failures(#"[ { "perform": { "action": "rename", "arguments": { "title": "x" } } }, { "perform": { "action": "back" } } ]"#), [])
+	}
+
+	/// `goto` runs an action with no arguments: from `list` only `add` leads to `form`, and it
+	/// requires `title`, so the session refuses ("'add' needs arguments; use perform"). From
+	/// `detail`, `edit` needs none.
+	func testAGotoIsNotReachableThroughAnActionThatRequiresArguments() throws {
+		XCTAssertEqual(try failures(#"[ { "expect": [ { "route": "list" } ] }, { "goto": "form" } ]"#),
+			["steps[1]: goto 'form' cannot be reached: every action on list that leads there needs arguments; use perform"])
+		XCTAssertEqual(try failures(#"[ { "expect": [ { "route": "detail" } ] }, { "goto": "form" } ]"#), [])
+		XCTAssertEqual(try failures(#"[ { "goto": "form" } ]"#), [], "one start that can reach it is enough")
+	}
+
+	/// Where the catalog cannot know what the session will see, the step is not failed. An entry
+	/// with several targets may be narrowed live to the one asked for (`narrowedTo:`), and of two
+	/// entries that both lead there the screen may offer only one: `goto` takes either.
+	func testAGotoTheSessionMayStillTakeIsNotFailed() throws {
+		// `start` on `detail` lands on `record` or `denied`.
+		XCTAssertEqual(try failures(#"[ { "expect": [ { "route": "detail" } ] }, { "goto": "record" } ]"#), [])
+		let twoWays = NavigationMap(routes: [
+			RouteDeclaration(route: "home", summary: "", actions: [
+				ActionSpec("open", summary: "", outcomes: [.route("drawer")]),
+				ActionSpec("swipe", summary: "", outcomes: [.route("drawer")])
+			]),
+			RouteDeclaration(route: "drawer", summary: "", actions: [])
+		])
+		XCTAssertEqual(try failures(#"[ { "expect": [ { "route": "home" } ] }, { "goto": "drawer" } ]"#, map: twoWays), [])
+	}
+
 	/// A `goto` filled in at run time can land anywhere: neither its expectation nor the next step is
 	/// judged against where the app was. A `wait route` filled in at run time moves nothing, so the
 	/// next step is still judged against the routes the app could be on.

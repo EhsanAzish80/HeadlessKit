@@ -23,6 +23,20 @@ final class HeadlessCommandLineTests: XCTestCase {
 		XCTAssertEqual(try HeadlessCommandLine.parse(["perform", "note", "text=a=b"]), .perform(action: "note", arguments: ["text": "a=b"]))
 	}
 
+	/// `name=` is the empty string, as a scenario's `""`; a word without a name, or without `=`, is
+	/// still refused.
+	func testAnEmptyValueIsTheEmptyString() throws {
+		XCTAssertEqual(try HeadlessCommandLine.parse(["perform", "search", "text="]), .perform(action: "search", arguments: ["text": ""]))
+		XCTAssertEqual(
+			try HeadlessCommandLine.parse(["wait", "loaded", "id=", "timeout=5"]),
+			.wait(condition: "loaded", arguments: ["id": ""], timeout: 5)
+		)
+		XCTAssertEqual(rejection(["perform", "search", "=x"]), "expected name=value, got '=x'")
+		XCTAssertEqual(rejection(["perform", "search", "="]), "expected name=value, got '='")
+		XCTAssertEqual(rejection(["perform", "search", "text"]), "expected name=value, got 'text'")
+		XCTAssertEqual(rejection(["wait", "loaded", "timeout="]), "timeout must be a number of seconds")
+	}
+
 	func testMistakesAreErrors() {
 		for words in [[], ["teleport"], ["goto"], ["goto", "a", "b"], ["state", "x"], ["perform"], ["perform", "a", "b"], ["wait", "c", "timeout=soon"], ["map", "x"]] {
 			XCTAssertThrowsError(try HeadlessCommandLine.parse(words), "\(words)")

@@ -25,6 +25,18 @@ public final class HeadlessSession {
 	public let pollInterval: Duration
 	/// Whether an action may also land one move on the app's own past what it declares.
 	public let appMoves: AppMoves
+	/// Awaited after an action's handler returns and before the session reads where the app landed
+	/// and what it shows: the place for an app whose handlers start work that finishes a moment later
+	/// to let it finish — `{ await HeadlessWait.mainQueueDrained() }`, say. `nil` reads at once.
+	///
+	/// Not awaited when the handler throws, nor for a command that performs nothing. A
+	/// `HeadlessError` it throws is the command's error; any other becomes `actionFailed`.
+	///
+	/// It runs inside the session's serialized queue, as part of the command that is waiting for it.
+	/// So it reads the application directly and never sends this session a command, through
+	/// ``handle(_:)`` or an `InProcessDriver`: that request would queue behind the command waiting
+	/// for the hook, and neither would finish.
+	public let settle: (@MainActor () async throws -> Void)?
 
 	/// The last command accepted, which the next one waits for.
 	///
@@ -61,6 +73,22 @@ public final class HeadlessSession {
 		self.defaultWaitTimeout = defaultWaitTimeout
 		self.pollInterval = pollInterval
 		self.appMoves = appMoves
+		self.settle = nil
+	}
+
+	/// A session that awaits `settle` after each action's handler; see ``settle``.
+	public init(
+		application: any HeadlessApplication,
+		defaultWaitTimeout: Duration = .seconds(30),
+		pollInterval: Duration = .milliseconds(50),
+		appMoves: AppMoves = .oneHop,
+		settle: @escaping @MainActor () async throws -> Void
+	) {
+		self.application = application
+		self.defaultWaitTimeout = defaultWaitTimeout
+		self.pollInterval = pollInterval
+		self.appMoves = appMoves
+		self.settle = settle
 	}
 
 	/// The handshake reply for this app.
@@ -116,10 +144,16 @@ public final class HeadlessSession {
 			return snapshot(
 				id: request.id,
 				result: nil,
-				error: HeadlessError(.actionFailed, String(describing: error)),
+				error: HeadlessError(.actionFailed, Self.describe(error)),
 				execution: takeExecution()
 			)
 		}
+	}
+
+	/// What an error that is not a `HeadlessError` says: its `LocalizedError` description when it
+	/// has one, else `String(describing:)`.
+	private static func describe(_ error: any Error) -> String {
+		(error as? LocalizedError)?.errorDescription ?? String(describing: error)
 	}
 
 	/// The running command's ``pendingExecution``, cleared so it never reaches a later response.
@@ -176,7 +210,7 @@ public final class HeadlessSession {
 			}
 		}
 		let leading = offered.filter { $0.targets == [route] }
-		let candidates = leading.filter { $0.spec.parameters.allSatisfy { $0.isRequired == false } }
+		let candidates = leading.filter { Self.needsNoArguments($0.spec) }
 		if candidates.count == 1, let candidate = candidates.first {
 			return try await perform(candidate.action, as: candidate.spec, on: origin, arguments: Arguments())
 		}
@@ -210,7 +244,10 @@ public final class HeadlessSession {
 	/// success. A handler that throws is not checked: its own failure is the answer.
 	///
 	/// Records the handler's ``HeadlessExecution`` whether it returned or threw; the time covers the
-	/// handler's await only, not the landing check after it.
+	/// handler's await only, not ``settle`` or the landing check after it.
+	///
+	/// ``settle`` is awaited once the handler has returned, before the landing is read here and
+	/// before the response reads the screen.
 	private func perform(
 		_ action: HeadlessAction,
 		as spec: ActionSpec,
@@ -233,6 +270,15 @@ public final class HeadlessSession {
 			}
 			result = try await action.handler(arguments)
 		}
+		if let settle {
+			do {
+				try await settle()
+			} catch let error as HeadlessError {
+				throw error
+			} catch {
+				throw HeadlessError(.actionFailed, "settle failed: \(Self.describe(error))")
+			}
+		}
 		let arrived = application.currentScreen().route
 		guard landings.accepted.contains(arrived) else {
 			throw HeadlessError(.undeclaredTransition, Self.undeclared(
@@ -244,8 +290,13 @@ public final class HeadlessSession {
 
 	/// `'tick' on 'meeting/record' landed on 'syncUps'; declared: stays, syncUp; accepted after the
 	/// app's own moves: none; if the app may do this, add .route("syncUps") to the outcomes of 'tick'
-	/// on 'meeting/record'` — the last clause names the exact declaration that would accept it:
-	/// `.stays` for a landing on the origin, and the route itself first when the map lacks it.
+	/// on 'meeting/record'` — the last clause names the exact declaration that would accept it, and
+	/// the route itself first when the map lacks it.
+	///
+	/// A landing on the origin reads differently, because the action declared only moves and none
+	/// happened: `…; the move did not happen: the app is still on 'commits'. Either the handler's
+	/// navigation had no effect, or the handler returned before it finished (await it, or settle). If
+	/// staying is a real outcome, add .stays to the outcomes of 'open-filter' on 'commits'`.
 	static func undeclared(
 		_ action: String,
 		from origin: Route,
@@ -263,16 +314,19 @@ public final class HeadlessSession {
 		} else {
 			moves = landings.appMoves.isEmpty ? "none" : landings.appMoves.map(\.rawValue).joined(separator: ", ")
 		}
+		let landed = "'\(action)' on '\(origin)' landed on '\(arrived)'; declared: \(declared); accepted after the app's own moves: \(moves)"
 		let fix: String
 		if arrived == origin {
-			fix = "add .stays to the outcomes of '\(action)' on '\(origin)'"
+			return landed
+				+ "; the move did not happen: the app is still on '\(origin)'. Either the handler's navigation had no effect,"
+				+ " or the handler returned before it finished (await it, or settle)."
+				+ " If staying is a real outcome, add .stays to the outcomes of '\(action)' on '\(origin)'"
 		} else if map.isEmpty == false, map.routeNames.contains(arrived) == false {
 			fix = "declare route '\(arrived)' in the map, then add .route(\"\(arrived)\") to the outcomes of '\(action)' on '\(origin)'"
 		} else {
 			fix = "add .route(\"\(arrived)\") to the outcomes of '\(action)' on '\(origin)'"
 		}
-		return "'\(action)' on '\(origin)' landed on '\(arrived)'; declared: \(declared); accepted after the app's own moves: \(moves)"
-			+ "; if the app may do this, \(fix)"
+		return landed + "; if the app may do this, \(fix)"
 	}
 
 	private func wait(for name: String, raw: [String: JSONValue], timeout seconds: Double?) async throws {
@@ -367,9 +421,11 @@ public final class HeadlessSession {
 
 	/// The declared routes and transitions, marked against the current screen.
 	///
-	/// A declared transition is possible under its condition; only `open` (offered now, with that
-	/// single target) and `available` (offered now, with that target among others) describe the
-	/// present. `undeclared` lists the current screen's outcomes to routes the map does not declare —
+	/// A declared transition is possible under its condition; only `open` (`goto` would take it now:
+	/// see ``gotoWouldTake(_:to:from:among:)``) and `available` (offered now and can land there, but
+	/// `goto` would not take it) describe the present. A transition to the current route itself is
+	/// never `open`: `goto` to the route the app is on runs nothing. Both assume valid declarations: `goto` refuses
+	/// everything while `problems` is not empty. `undeclared` lists the current screen's outcomes to routes the map does not declare —
 	/// drift in the declaration; an app that declares no map has none to drift from. `problems` lists
 	/// the map's own, then each live action here that fails to resolve.
 	private func map() -> JSONValue {
@@ -377,6 +433,12 @@ public final class HeadlessSession {
 		let screen = application.currentScreen()
 		let origin = screen.route
 		let live = screen.actions().map { action in (action: action, resolution: map.resolve(action, on: origin)) }
+		// What `goto` chooses among. It also refuses outright while any declaration here is invalid;
+		// `problems` says so, and the marks describe the screen as it would be once that is fixed.
+		let choices: [(spec: ActionSpec, targets: [Route])] = live.compactMap { offered in
+			guard case .success(let spec) = offered.resolution else { return nil }
+			return (spec, Self.targets(of: spec, from: origin))
+		}
 		let encoder = HeadlessCoding.makeEncoder()
 		let decoder = HeadlessCoding.makeDecoder()
 		let routes: [JSONValue] = map.routes.map { declaration in
@@ -392,7 +454,7 @@ public final class HeadlessSession {
 					   let offered = live.first(where: { $0.action.name == action }),
 					   case .success(let spec) = offered.resolution {
 						let targets = Self.targets(of: spec, from: origin)
-						if targets == [transition.to] {
+						if Self.gotoWouldTake(spec, to: transition.to, from: origin, among: choices) {
 							entry["open"] = true
 						} else if targets.contains(transition.to) {
 							entry["available"] = true
@@ -432,7 +494,7 @@ public final class HeadlessSession {
 		}
 		return [
 			"guarantee": "possible",
-			"note": "A declared transition can happen when its condition holds; only 'open' and 'available' describe what the current screen offers now.",
+			"note": "A declared transition can happen when its condition holds; only 'open' (goto would take it now) and 'available' (offered now, but goto would not take it: use perform) describe what the current screen offers.",
 			"current": .string(origin.rawValue),
 			"routes": .array(routes),
 			"undeclared": .array(undeclared),
@@ -462,6 +524,26 @@ public final class HeadlessSession {
 	private static func targets(of spec: ActionSpec, from origin: Route) -> [Route] {
 		var seen: Set<Route> = []
 		return (spec.outcomes ?? []).map { $0.target(from: origin) }.filter { seen.insert($0).inserted }
+	}
+
+	/// Whether `goto` can run `spec` as it stands: with no arguments.
+	private static func needsNoArguments(_ spec: ActionSpec) -> Bool {
+		spec.parameters.allSatisfy { $0.isRequired == false }
+	}
+
+	/// ``goto(_:)``'s rule, for the map to mark `open` by: `route` is not `origin`, the route the
+	/// app is on (`goto` there returns without running anything), `spec` has the single target
+	/// `route`, needs no arguments, and is the only such action among `choices`, the screen's
+	/// resolved actions.
+	private static func gotoWouldTake(
+		_ spec: ActionSpec,
+		to route: Route,
+		from origin: Route,
+		among choices: [(spec: ActionSpec, targets: [Route])]
+	) -> Bool {
+		guard route != origin else { return false }
+		let candidates = choices.filter { $0.targets == [route] && needsNoArguments($0.spec) }
+		return candidates.count == 1 && candidates.first?.spec.name == spec.name
 	}
 
 	private static let routeParameter = ParameterSpec("route", .string, summary: "The route to wait for.")

@@ -237,8 +237,10 @@ final class ScenarioTests: XCTestCase {
 		{ "schemaVersion": 1, "name": "x", "installations": { "a": {} },
 		  "steps": [ { "perform": { "action": "increment" }, "bestEffort": true } ] }
 		"""#
-		XCTAssertThrowsError(try HeadlessCoding.makeDecoder().decode(Scenario.self, from: Data(inSteps.utf8)),
-			"the decoder itself refuses a best-effort step")
+		// It decodes, so a lint reports it with the file's other findings; reading it for a run refuses it.
+		XCTAssertThrowsError(try scenario(inSteps), "a best-effort step would be an assertion that cannot fail") {
+			XCTAssertEqual("\($0)", "'x' steps[0]: bestEffort is only allowed in teardown")
+		}
 		// Built in code rather than decoded, validation refuses it too.
 		let built = Scenario(name: "x", installations: ["a": Installation()], steps: [Step(perform: Perform(action: "increment"), bestEffort: true)])
 		XCTAssertThrowsError(try built.validate())

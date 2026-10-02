@@ -13,6 +13,9 @@
 //  The forms it looks for: a code, a scenario key or an expectation kind as `name`; a parameter
 //  kind as `.name`; an `Arguments` method as `name(_:)`; a `headless` command as `name` in README.md.
 //
+//  It also holds README.md and docs/*.md to the release's version, as scripts/check-version.sh does
+//  for a tag: no pre-release version, and no version newer than CHANGELOG.md's first heading.
+//
 
 import Foundation
 import XCTest
@@ -22,7 +25,7 @@ import HeadlessScenario
 
 /// The hand-written references stay complete: every error code, parameter kind and `Arguments`
 /// method in docs/API.md, every scenario key and expectation kind in docs/SCENARIOS.md, and every
-/// `headless` command in README.md.
+/// `headless` command in README.md. And no version in them that the release does not have.
 final class DocsReferenceTests: XCTestCase {
 
 	private static let root = URL(fileURLWithPath: #filePath)
@@ -133,5 +136,66 @@ final class DocsReferenceTests: XCTestCase {
 			return line.split(separator: " ").first.map(String.init)
 		}
 		try assertMentions(commands, in: "README.md", as: { "`\($0)`" }, what: "the command")
+	}
+
+	// MARK: - Versions
+
+	/// README.md and every docs/*.md: what an adopter copies a version from.
+	private static func adopterDocuments() throws -> [String] {
+		let docs = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("docs").path)
+			.filter { $0.hasSuffix(".md") }
+			.sorted()
+			.map { "docs/\($0)" }
+		return ["README.md"] + docs
+	}
+
+	/// Every `X.Y.Z` in `text` that is not part of a longer dotted number (`127.0.0.1` is none), with
+	/// its line and whether a pre-release suffix follows it: `-` and an identifier, whichever it is
+	/// (`-rc.1`, `-beta`, `-preview.5`).
+	private static func versions(in text: String) throws -> [(line: Int, numbers: [Int], isPreRelease: Bool)] {
+		let regex = try NSRegularExpression(pattern: #"(?<![0-9.])(\d+)\.(\d+)\.(\d+)(?!\d|\.\d)(-[0-9A-Za-z][0-9A-Za-z.-]*)?"#)
+		var found: [(line: Int, numbers: [Int], isPreRelease: Bool)] = []
+		for (index, line) in text.components(separatedBy: "\n").enumerated() {
+			for match in regex.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
+				let numbers = (1...3).compactMap { Range(match.range(at: $0), in: line).flatMap { Int(line[$0]) } }
+				found.append((index + 1, numbers, match.range(at: 4).location != NSNotFound))
+			}
+		}
+		return found
+	}
+
+	/// Any identifier after `X.Y.Z-` makes a pre-release, not only `rc`, `beta` and `alpha`.
+	func testAnyIdentifierAfterAVersionIsAPreRelease() throws {
+		let text = "1.0.1-preview.5, 1.0.1-rc.1, 2.0.0-beta and 1.2.3-x-y. Not: 1.0.1, 1.0.1., 1.0.1- and 127.0.0.1-rc."
+		let found = try Self.versions(in: text)
+		XCTAssertEqual(found.map(\.numbers), [[1, 0, 1], [1, 0, 1], [2, 0, 0], [1, 2, 3], [1, 0, 1], [1, 0, 1], [1, 0, 1]])
+		XCTAssertEqual(found.map(\.isPreRelease), [true, true, true, true, false, false, false])
+	}
+
+	/// The docs pin no pre-release and name no version the changelog has not reached:
+	/// what scripts/check-version.sh checks against a tag before a release.
+	func testDocsNameNoPreReleaseAndNoVersionNewerThanTheChangelog() throws {
+		let heading = try XCTUnwrap(
+			try Self.captures(#"(?m)^## (\d+\.\d+\.\d+[^ \n]*)"#, in: Self.text("CHANGELOG.md")).first,
+			"CHANGELOG.md has no versioned heading"
+		)
+		let newest = try XCTUnwrap(try Self.versions(in: heading).first, "the changelog's first heading, \(heading), is not a version")
+		XCTAssertFalse(newest.isPreRelease, "CHANGELOG.md's first versioned heading is a pre-release: \(heading)")
+		let documents = try Self.adopterDocuments()
+		XCTAssertTrue(documents.contains("docs/API.md"), "found no docs to check")
+		var checked = 0
+		for path in documents {
+			for version in try Self.versions(in: Self.text(path)) {
+				checked += 1
+				let name = version.numbers.map(String.init).joined(separator: ".")
+				XCTAssertFalse(version.isPreRelease, "\(path):\(version.line): \(name) is a pre-release version")
+				XCTAssertFalse(
+					newest.numbers.lexicographicallyPrecedes(version.numbers),
+					"\(path):\(version.line): \(name) is newer than the changelog's \(heading)"
+				)
+			}
+		}
+		// The README names the version to depend on: finding none means the scan broke.
+		XCTAssertGreaterThan(checked, 0, "found no version in the docs")
 	}
 }

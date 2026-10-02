@@ -94,6 +94,62 @@ public struct HeadlessEndpoint: Codable, Hashable, Sendable {
 	/// ``defaultFile`` relative to an iOS app's data container, for a host that reads it with
 	/// `xcrun simctl get_app_container <device> <bundle id> data`.
 	public static let containerPath = "Library/Application Support/" + applicationSupportPath
+
+	/// The name of the file an app that will not serve says so in, beside its endpoint file.
+	package static let statusFileName = "status.json"
+
+	/// Where the kit's in-app products publish a final status — a refusal, or a failure to start —
+	/// for the host that launched the app and is waiting for `endpointFile`: `status.json` in the
+	/// same directory.
+	package static func statusFile(beside endpointFile: URL) -> URL {
+		endpointFile.deletingLastPathComponent().appendingPathComponent(statusFileName)
+	}
+
+	/// Writes `data` to `file` where only the owner can read it — created that way, then renamed
+	/// into place, so it is never readable by others and never half-written. Creates the directory.
+	package static func writeOwnerOnly(_ data: Data, to file: URL) throws {
+		let directory = file.deletingLastPathComponent()
+		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+		let staging = directory.appendingPathComponent(".\(file.lastPathComponent).\(UUID().uuidString)")
+		guard FileManager.default.createFile(
+			atPath: staging.path,
+			contents: data,
+			attributes: [.posixPermissions: 0o600]
+		) else {
+			throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: staging.path])
+		}
+		guard rename(staging.path, file.path) == 0 else {
+			let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+			try? FileManager.default.removeItem(at: staging) // Best effort: the rename error is what matters.
+			throw POSIXError(code)
+		}
+	}
+}
+
+/// What an app that will not serve publishes in ``HeadlessEndpoint/statusFile(beside:)``:
+/// `{"status": "refused", "reason": "…"}`. Never the token: an app in either state has none.
+package struct HeadlessPublishedStatus: Codable, Equatable, Sendable {
+
+	package enum Kind: String, Codable, Sendable {
+		/// The application factory threw a `HeadlessRefusal`.
+		case refused
+		/// The factory threw another error, the server could not start, or it stopped.
+		case failed
+	}
+
+	package let status: Kind
+	package let reason: String
+
+	package init(status: Kind, reason: String) {
+		self.status = status
+		self.reason = reason
+	}
+
+	/// The status at `file`; `nil` when there is none, or it cannot be read as one.
+	package static func read(from file: URL) -> HeadlessPublishedStatus? {
+		guard let data = try? Data(contentsOf: file) else { return nil }
+		return try? HeadlessCoding.makeDecoder().decode(HeadlessPublishedStatus.self, from: data)
+	}
 }
 
 /// A failure of the connection itself, as opposed to an error response from the app.

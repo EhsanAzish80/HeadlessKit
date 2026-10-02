@@ -37,7 +37,10 @@ instead of asserting nothing.
 ```json
 "installations": {
 	"a": {},
-	"b": { "launch": { "arguments": ["-seed", "demo"], "stage": { "Documents/data.json": "Fixtures/data.json" } } }
+	"b": { "launch": {
+		"arguments": ["-seed", "demo"],
+		"environment": { "API_BASE_URL": "http://localhost:8080" },
+		"stage": { "Documents/data.json": "Fixtures/data.json", "Documents/fixtures": "Fixtures/countries" } } }
 }
 ```
 
@@ -46,22 +49,44 @@ project's launcher does (`HeadlessProject.prepareLaunch`). Installation names ar
 lowercase letters, digits or `-`, starting with a letter or digit, since each names a device:
 `<devicePrefix><name>`.
 
-For a `headless.json` project, `launch` takes two optional keys, and any other is refused:
+For a `headless.json` project, `launch` takes three optional keys, and any other is refused:
 
 - `arguments`: an array of strings, passed to the app after the arguments that ask for headless
-  mode. `-interface` and `-headlessAppMoves` are refused: the tool sets them.
-- `stage`: an object mapping a destination in the app's data container to a source file, copied
-  before the app launches. The source is relative to the directory of `headless.json`, and must
-  stay inside it once symlinks are resolved; it must be a file. The destination is relative to the
-  app's data container (`Documents/…`, `Library/…`), with no `.` or `..` components; the directory
-  it goes into must stay inside the container once symlinks are resolved. Intermediate
-  directories are created and an existing file, or a symlink, is replaced, never followed; a
-  directory is never replaced. Files are copied in destination order, after an app still running
-  on the device is terminated.
+  mode. `-interface` and `-headlessAppMoves` are refused: the tool sets them. So is an argument
+  with a NUL character (`\u0000`), which would end it where the app receives it.
+- `environment`: an object mapping a variable's name to its string value. The variables are added
+  to the app's environment on every launch, relaunches included, and reach only the app: the tool
+  hands them to that one `simctl launch` as `SIMCTL_CHILD_<name>`. A name must be non-empty and
+  contain no `=`; a value must be a string; neither may contain a NUL character (`\u0000`). A
+  launch block that breaks one of these rules is refused before any simulator is touched.
+- `stage`: an object mapping a destination in the app's data container to a source, a file or a
+  directory, copied before the app launches. The source is relative to the directory of
+  `headless.json`, must exist, and must stay inside that directory once symlinks are resolved.
+  That is checked when the launch block is read, and each source is checked again just before
+  its copy: the path that was read must still be a file or a directory as it was, must not
+  itself have become a symlink, must be reached through no symlink, and must still be inside
+  the `headless.json` directory; otherwise the launch is refused and that entry is not copied.
+  The second check narrows the window; it is not a guarantee against a writer that changes
+  the source while the copy itself runs.
+  The destination is relative to the app's data container (`Documents/…`, `Library/…`), with no
+  `.` or `..` components; the directory it goes into must stay inside the container once symlinks
+  are resolved. Intermediate directories are created. Entries are copied in destination order,
+  after an app still running on the device is terminated.
+  - **A file** replaces an existing file, or a symlink, which is never followed. Onto an existing
+    directory it is refused.
+  - **A directory** replaces the destination whole. Whatever is there (a directory with
+    everything in it, a file, a link) is removed, then the directory is copied with everything
+    in it, hidden files included. Nothing is merged, and an empty source leaves an empty
+    directory. A symlink anywhere inside the source is refused, when the block is read and again
+    just before it is copied: the copy would carry the link, not what it points to.
 
 Staging happens before **every** launch, `relaunch` included, so a staged path is overwritten each
 time. Never stage a path the scenario expects the app to keep across a `relaunch`: the copy would
-replace what the app wrote.
+replace what the app wrote. With a staged directory that is the whole directory.
+
+`headless up --launch <file>` launches with the same block outside a scenario: the file is a
+scenario, whose installation `--state` names gives the block, or a JSON object that is the block
+itself.
 
 ## Steps
 
@@ -225,7 +250,11 @@ not set, fails the step.
 
 ## The static check
 
-`headless test --lint` checks the scenarios without building or launching anything:
+`headless test --lint` checks the scenarios without building or launching anything. It reports
+every finding of a file in one pass, each with its step, under the scenario's name; a mistake the
+schema rules reject no longer hides the file's other findings; that includes a teardown-only
+key on a step (`steps[6]: bestEffort is only allowed in teardown`). Only a file that does not decode
+(not JSON, an unknown key, a wrong type) is reported alone, with where and why. It checks:
 
 - the schema: strict keys, the schema version, at least one installation, at most one command per
   step, `on` naming an installation, and the teardown-only rules;
@@ -243,10 +272,11 @@ runs the same check first; a scenario that fails it is reported and not run, and
 `HeadlessRouteLint` runs it from a unit test.
 
 A map file with problems ([Problems](API.md#problems-invaliddeclaration)) checks no scenario:
-the app would refuse every `perform` and `goto`. The check prints each problem, prefixed with the
-map file's path, then `The navigation map has N problem(s); fix the adapter's declaration and
-regenerate the map file. No scenario was checked.`, and exits 1; `headless test` stops there
-before building.
+the app would refuse every `perform` and `goto`. The map's problems are refused first, before
+anything else about the invocation is judged: before `--coverage`'s need for a catalog and before
+the scenarios are looked for. The check prints each problem, prefixed with the map file's path,
+then `The navigation map has N problem(s); fix the adapter's declaration and regenerate the map
+file. No scenario was checked.`, and exits 1; `headless test` stops there before building.
 
 ### Action checks
 
@@ -260,8 +290,12 @@ when sending it can never succeed. Two kinds of check:
   `perform` would answer.
 - **Start-dependent**, only on steps in `steps` with no `unless`, no `bestEffort` and no `error`
   expectation: the same checks, narrowed to the routes the step can start on; a `goto` to a
-  route that no action on those routes leads to; and an `expect route` that no landing from
-  there can meet, after a `perform`, a `goto`, a `wait route` or a step with no command. The
+  route that no action on those routes leads to, or that only actions with a required parameter
+  lead to (`goto` runs its action with no arguments: `every action on … that leads there needs
+  arguments; use perform`); and an `expect route` that no landing from there can meet, after a
+  `perform`, a `goto`, a `wait route` or a step with no command. A `perform`'s landings come only
+  from the catalog entries that accept the step's arguments, and a `goto`'s only from the routes
+  it can leave by. The
   routes a step can start on follow from the steps before it, per installation, and include
   every route the app's own moves reach from them. At the start, after a `relaunch`, after
   a step that expects an error, and after a step that fails the check, the app may be on any
@@ -317,7 +351,8 @@ Each step is one line: `<mark> <phase>[<index>] ["<name>"] <command>`, then
 `: <origin> → <route>` when a handler ran (from the response's `execution` and `route`),
 `→ <route>` when none did, or nothing when the app did not answer. The command is as the scenario
 writes it (`perform set-step`, `goto settings`, `wait route`, `relaunch`, `state`), with `${…}`
-unresolved; a `goto` adds `via <action>` when the action's name is not the route's. Marks: `✓`
+unresolved; a `goto` adds `via <action>` when the action's name is not the route's. A step that
+expected an error and got it ends with the code: `… → country (actionFailed, as expected)`. Marks: `✓`
 passed, `–` skipped because `unless` held, `⚠︎` a best-effort failure, `✗` a failure. A failed
 scenario prints `❌ <name>` and each failure indented beneath it. The last line counts the
 scenarios that passed or failed.
