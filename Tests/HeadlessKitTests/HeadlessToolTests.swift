@@ -3194,6 +3194,155 @@ extension HeadlessSimulatorTests {
 		return (processes, app)
 	}
 
+	/// A device as `simctl` behaves for one app: the app is on it or not, its data container goes
+	/// with it, and a launch runs the app, which writes a once-only marker into the container, as
+	/// a first-launch default is written. The first launch then reports the settling failure,
+	/// after the app has run; later ones publish the endpoint as `launchingProcesses` does.
+	private final class StatefulDevice: @unchecked Sendable {
+		// @unchecked: every access to the stored state holds `lock`.
+		private let lock = NSLock()
+		private var installed: Bool
+		private var failedOnce = false
+		private var seen: [Bool] = []
+		/// What the lookup that asks whether the app is installed fails with, once, when set.
+		private var lookupFailure: String?
+		let container: URL
+		var marker: URL { container.appendingPathComponent("Library/Preferences/launched-before") }
+
+		init(container: URL, installed: Bool, lookupFailure: String? = nil) {
+			self.container = container
+			self.installed = installed
+			self.lookupFailure = lookupFailure
+		}
+
+		/// Whether the once-only marker was already there at the start of each launch, in order.
+		var markerSeenAtLaunch: [Bool] { lock.withLock { seen } }
+
+		struct Failure: Error, CustomStringConvertible { let description: String }
+		static let notInstalled = "An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=2):\nThe operation couldn’t be completed. No such file or directory"
+		static let settling = "An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=3):\nSimulator device failed to launch.\nNo such process"
+
+		func processes(over launching: FakeProcesses) -> FakeProcesses {
+			FakeProcesses { [self] arguments in
+				let manager = FileManager.default
+				switch arguments.dropFirst().first {
+				case "get_app_container":
+					if arguments.last == "app", let failure = lock.withLock({ () -> String? in defer { lookupFailure = nil }; return lookupFailure }) {
+						throw Failure(description: failure)
+					}
+					guard lock.withLock({ installed }) else { throw Failure(description: Self.notInstalled) }
+				case "install":
+					lock.withLock { installed = true }
+					try manager.createDirectory(at: container, withIntermediateDirectories: true)
+					return Data()
+				case "uninstall", "erase":
+					lock.withLock { installed = false }
+					try? manager.removeItem(at: container) // Absent is fine: nothing was installed.
+					return Data()
+				case "launch":
+					lock.withLock { seen.append(manager.fileExists(atPath: marker.path)) }
+					try manager.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+					try Data("true".utf8).write(to: marker)
+					if lock.withLock({ () -> Bool in defer { failedOnce = true }; return failedOnce == false }) {
+						throw Failure(description: Self.settling)
+					}
+				default:
+					break
+				}
+				return try launching.run(executable: "/usr/bin/xcrun", arguments: arguments)
+			}
+		}
+	}
+
+	/// The same for `up`, whose call never erases: on a device without the app (a new one, or one
+	/// `reset` erased) the retry starts from a pristine container; over an installed app its
+	/// data stays, as it does when the tool cannot tell whether the app is installed.
+	func testARetriedUpStartsPristineOnlyWhereNothingWasInstalled() async throws {
+		func up(_ device: StatefulDevice, _ app: URL, _ launching: FakeProcesses, arguments: [String] = ["up"]) async throws -> FakeProcesses {
+			let processes = device.processes(over: launching)
+			var environment = environment(processes)
+			environment.writeError = { _ in }
+			try await HeadlessTool.run(arguments, project: ToolTestProject(app: app), environment: environment)
+			return processes
+		}
+		let (launching, app) = try await launchingProcesses()
+		try makeApp(app)
+		let container = directory.appendingPathComponent("container", isDirectory: true)
+		try FileManager.default.removeItem(at: container)
+
+		// After `reset`, or on a device just created: the app is not there.
+		let erased = StatefulDevice(container: container, installed: false)
+		var processes = try await up(erased, app, launching)
+		XCTAssertEqual(erased.markerSeenAtLaunch, [false, false], "attempt 2 is a first launch too: \(processes.simctl)")
+		XCTAssertTrue(processes.simctl.contains(["uninstall", Self.udid, ToolTestProject.bundle]))
+		XCTAssertFalse(processes.simctl.contains { $0.first == "erase" || $0.first == "keychain" }, "up erases nothing, and the Keychain is the device's: \(processes.simctl)")
+
+		// The same with `--launch`: which block the launch uses changes nothing.
+		try FileManager.default.removeItem(at: container)
+		let block = directory.appendingPathComponent("block.json")
+		try Data(#"{ "arguments": ["-mode", "fast"] }"#.utf8).write(to: block)
+		let launched = StatefulDevice(container: container, installed: false)
+		_ = try await up(launched, app, launching, arguments: ["up", "--launch", block.path])
+		XCTAssertEqual(launched.markerSeenAtLaunch, [false, false])
+
+		// Over an installed app: what it wrote before, and what attempt 1 wrote, stays.
+		let kept = container.appendingPathComponent("Documents/kept.txt")
+		try FileManager.default.createDirectory(at: kept.deletingLastPathComponent(), withIntermediateDirectories: true)
+		try Data("mine".utf8).write(to: kept)
+		let existing = StatefulDevice(container: container, installed: true)
+		processes = try await up(existing, app, launching)
+		XCTAssertEqual(existing.markerSeenAtLaunch, [true, true], "the marker of the earlier test's launch, kept")
+		XCTAssertEqual(try String(contentsOf: kept, encoding: .utf8), "mine")
+		XCTAssertFalse(processes.simctl.contains { $0.first == "uninstall" }, "\(processes.simctl)")
+
+		// A lookup that fails some other way says nothing about the app: its data is kept.
+		let unknown = StatefulDevice(container: container, installed: true, lookupFailure: "CoreSimulator is not available (domain=NSPOSIXErrorDomain, code=22)")
+		processes = try await up(unknown, app, launching)
+		XCTAssertEqual(try String(contentsOf: kept, encoding: .utf8), "mine")
+		XCTAssertFalse(processes.simctl.contains { $0.first == "uninstall" }, "\(processes.simctl)")
+	}
+
+	/// A scenario's first launch and its relaunch, on the same stateful device.
+	func testARetriedFirstLaunchSeesAPristineContainerAndARelaunchKeepsIt() async throws {
+		let (launching, app) = try await launchingProcesses()
+		try makeApp(app)
+		let container = directory.appendingPathComponent("container", isDirectory: true)
+		let device = StatefulDevice(container: container, installed: true)
+		let processes = device.processes(over: launching)
+		var environment = environment(processes)
+		environment.writeError = { _ in }
+		let launcher = SimulatorLauncher(project: ToolTestProject(app: app), environment: environment, appMoves: .oneHop)
+		var driver = try await launcher.launch(installation: "a", options: [:], relaunch: false)
+		await (driver as? SimulatorAppDriver)?.client.close()
+		XCTAssertEqual(device.markerSeenAtLaunch, [false, false], "\(processes.simctl)")
+		try await launcher.terminate(installation: "a")
+		driver = try await launcher.launch(installation: "a", options: [:], relaunch: true)
+		await (driver as? SimulatorAppDriver)?.client.close()
+		XCTAssertEqual(device.markerSeenAtLaunch, [false, false, true], "a relaunch finds what the first launch wrote")
+	}
+
+	/// The read after an unanswered command has one deadline, its new connection and handshake
+	/// included: a hello that takes most of it leaves the answer only the rest.
+	func testTheReadAfterATimeoutHasOneDeadlineForItsWholeExchange() async throws {
+		let peer = try await SilentPeer(.afterTheHello, hello: HeadlessSession(application: CounterApp()).serverHello, helloDelay: .milliseconds(600))
+		defer { peer.stop() }
+		let app = SilentApp(deviceName: "headless-a", udid: Self.udid, pid: 4242, executable: nil, stepTimeout: .seconds(1), invocation: "headless")
+		let driver = SimulatorAppDriver(client: HeadlessClient(endpoint: peer.endpoint), app: app)
+		let clock = ContinuousClock()
+		let started = clock.now
+		do {
+			_ = try await driver.send(.state)
+			XCTFail("a silent peer answered")
+		} catch {
+			let lines = "\(error)".components(separatedBy: "\n")
+			XCTAssertTrue(lines[0].hasPrefix("the app on headless-a did not answer `state` within 1 s"), "the original failure, whole: \(error)")
+			XCTAssertEqual(lines.last, "asked for its state after the timeout, the app did not answer within 1 s either")
+		}
+		// 0.6 s hello + 1 s unanswered, then 1 s for the read in all; a limit per wait would add 0.6 s.
+		XCTAssertLessThan(clock.now - started, .milliseconds(2900))
+		await driver.client.close()
+	}
+
 	/// The verbs of the `simctl` calls between the first `launch` and the second.
 	private func betweenLaunches(_ processes: FakeProcesses) -> [String] {
 		let verbs = processes.simctl.compactMap(\.first)

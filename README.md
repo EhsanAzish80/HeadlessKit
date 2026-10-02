@@ -1035,11 +1035,13 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
   `NSPOSIXErrorDomain` 3 while the device settles, and the tool tries again, up to five times.
   Each retry is one line on standard error: `  launch on headless-a: attempt 1 failed (the device
   is still settling); retrying`. A failed attempt may have started the app all the same, and the
-  app then wrote what it writes once (a first-launch default, a Keychain item). So on a fresh
-  install (`test`'s first launch of an installation) the tool uninstalls the app, resets the
-  Keychain, and installs, grants and stages again before the next attempt: the scenario starts
-  on a first launch whichever attempt succeeds. `up` and a `relaunch` step keep the data they
-  find and only launch again. `--report` counts the retries (`launches[].retries`).
+  app then wrote what it writes once (a first-launch default, a Keychain item). So on an
+  installation that starts pristine the tool uninstalls the app and installs, grants and stages
+  again before the next attempt: the app starts on a first launch whichever attempt succeeds.
+  Pristine means `test`'s first launch of an installation, which erases the device (the Keychain
+  is reset again there too), and `up` on a device the app is not on: a new device, or one
+  `reset` erased. `up` over an installed app and a `relaunch` step keep the data they find and
+  only launch again; so does `up` when `simctl` cannot say whether the app is installed. `--report` counts the retries (`launches[].retries`).
 - **A launch that exits.** When the app exits before it listens, `up` and `test` say why: first
   the `reason:` its standard error gives (the `*** Terminating app due to uncaught exception …,
   reason: …` line of an Objective-C exception up to its call stack, or the last `Fatal error:`

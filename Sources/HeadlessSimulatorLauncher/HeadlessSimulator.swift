@@ -179,6 +179,12 @@ struct HeadlessSimulator: Sendable {
 			}
 		}
 		endPhase("boot")
+		// Whether the app's containers hold nothing anyone means to keep once this call has
+		// installed it: the device was erased here, or the app is not on it (a device just
+		// created, or erased by `reset`, or one the app was removed from). Asked before the
+		// install. Only `simctl`'s own "no such app" counts: any other failure of the lookup says
+		// nothing, and an installation whose state is not known keeps its data.
+		let startsPristine = install && (fresh || isNotInstalled(udid: udid, bundleIdentifier: bundleIdentifier))
 		/// The app as the launch must find it: installed when `install`, granted, staged.
 		func prepareApp() async throws {
 			if install {
@@ -214,16 +220,21 @@ struct HeadlessSimulator: Sendable {
 		// A launch `simctl` reports as failed may have started the app all the same (`NSPOSIXErrorDomain`
 		// 3 on a device still settling: "did not return a process handle"), and the app has then
 		// written what it writes once: a first-launch default, a migrated store, a Keychain item. On
-		// a device this call erased and installed to, nothing else is in the app's containers, so
-		// they are thrown away with the app and it is installed, granted and staged again: the next
-		// attempt is a first launch too. Never otherwise: `up` and a relaunch keep the data they found.
-		let restoreFresh: (() async throws -> Void)? = fresh && install ? {
+		// an installation that started pristine nothing else is in the app's containers, so they are
+		// thrown away with the app and it is installed, granted and staged again: the next attempt
+		// is a first launch too. That covers `test`'s first launch and `up` on a device without the
+		// app, after `reset` included. Never otherwise: `up` over an installed app and a relaunch
+		// keep the data they found. The Keychain is the device's, not the app's: it is reset again
+		// only where this call reset it.
+		let restoreFresh: (() async throws -> Void)? = startsPristine ? {
 			_ = try? simctl(["terminate", udid, bundleIdentifier]) // Not running is fine.
 			try await settling("uninstall") {
 				try simctl(["uninstall", udid, bundleIdentifier])
 			}
-			try await settling("keychain reset") {
-				try simctl(["keychain", udid, "reset"])
+			if fresh {
+				try await settling("keychain reset") {
+					try simctl(["keychain", udid, "reset"])
+				}
 			}
 			try await prepareApp()
 		} : nil
@@ -617,6 +628,18 @@ struct HeadlessSimulator: Sendable {
 	private func boot(_ udid: String) throws {
 		_ = try? simctl(["boot", udid]) // Already booted is fine; bootstatus below is the real check.
 		try simctl(["bootstatus", udid, "-b"])
+	}
+
+	/// Whether `simctl` says the app is not on the device: its lookup of the app's bundle fails with
+	/// `NSPOSIXErrorDomain` 2 ("No such file or directory", seen on the iOS 27.0 runtime). A lookup
+	/// that succeeds, or fails any other way, is not that.
+	private func isNotInstalled(udid: String, bundleIdentifier: String) -> Bool {
+		do {
+			try simctl(["get_app_container", udid, bundleIdentifier, "app"])
+			return false
+		} catch {
+			return "\(error)".range(of: #"domain=NSPOSIXErrorDomain, code=2(?![0-9])"#, options: .regularExpression) != nil
+		}
 	}
 
 	private func dataContainer(udid: String, bundleIdentifier: String) throws -> URL {

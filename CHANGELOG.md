@@ -154,12 +154,17 @@ any unknown key is.
 - **Fixed: a retried launch no longer consumes first-launch state.** `simctl launch` can report
   `NSPOSIXErrorDomain` 3 on a device still settling after it has started the app ("did not
   return a process handle"); the app had then written its once-only defaults, and the retry
-  began the scenario on the wrong screen. On a fresh install the tool now uninstalls the app,
-  resets the Keychain, and installs, grants and stages again before each further attempt. `up`
-  and a relaunch keep their data, as before. The retry notice is one line, on standard error.
+  began the scenario on the wrong screen. On an installation that starts pristine (`test`'s
+  first launch, which erases the device, and `up` on a device without the app: a new one, or
+  one `reset` erased) the tool now uninstalls the app and installs, grants and stages again
+  before each further attempt, resetting the Keychain too where it erased the device. `up` over
+  an installed app and a relaunch keep their data, as before. The retry notice is one line, on
+  standard error.
 - **Fixed: an `equals` failure whose two values look the same.** Expected and got values, a
   `matches` text and pattern, an `absent` value and routes print with every non-ASCII space,
-  separator, control and format character written as `\u{202F}`.
+  separator, control and format character written as `\u{202F}`. A route and a pattern, which are
+  not JSON, have their backslashes doubled and their ASCII controls written out as well, so no
+  two strings print alike.
 - **A launch that exits says why.** The reason from standard error (`*** Terminating app …,
   reason: …` up to the call stack, or the last `Fatal error:` line) is printed before the last
   20 lines; the tool waits up to 15 s (was 3 s) for the crash report, only when the app exited;
