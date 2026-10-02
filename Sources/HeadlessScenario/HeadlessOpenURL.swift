@@ -37,10 +37,43 @@ package enum HeadlessOpenURL {
 		return fragment.count > 1 ? result + "#…" : result
 	}
 
-	/// `message` with every spelling of `url` replaced by its redacted form: a tool that fails names
-	/// its whole command line, the link included.
-	package static func redacting(_ url: URL, in message: String) -> String {
-		message.replacingOccurrences(of: url.absoluteString, with: redacted(url.absoluteString))
+	/// `message`, someone else's error text, made fit to print beside `display`, the form of `url`
+	/// the caller shows: a tool that fails names its whole command line, the link included, and may
+	/// quote it percent-decoded.
+	///
+	/// Every spelling of the whole link (as written, percent-decoded, and each of those redacted,
+	/// which is how a launcher of the kit's own names it) becomes `display`. Then every part of the
+	/// link that `display` does not show (a query value, the fragment, and a host or path component
+	/// that a `${…}` filled in) becomes `…` wherever it still stands, as written and
+	/// percent-decoded. Parts shorter than four characters are left: they cannot be told from the
+	/// rest of a message, and replacing them would garble it.
+	package static func sanitized(_ message: String, url: URL, display: String) -> String {
+		let absolute = url.absoluteString
+		let decoded = absolute.removingPercentEncoding ?? absolute
+		var result = message
+		for spelling in Set([absolute, decoded, redacted(absolute), redacted(decoded)]).sorted(by: longerFirst) where spelling != display {
+			result = result.replacingOccurrences(of: spelling, with: display)
+		}
+		for part in hiddenParts(of: url, display: display) {
+			result = result.replacingOccurrences(of: part, with: "…")
+		}
+		return result
+	}
+
+	/// The parts of `url` that `display` does not show, longest first, each as written and
+	/// percent-decoded.
+	private static func hiddenParts(of url: URL, display: String) -> [String] {
+		let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+		var parts = [components?.percentEncodedHost, components?.percentEncodedFragment, components?.percentEncodedUser, components?.percentEncodedPassword].compactMap { $0 }
+		parts += (components?.percentEncodedPath ?? "").split(separator: "/").map(String.init)
+		parts += (components?.percentEncodedQueryItems ?? []).compactMap(\.value)
+		let spellings = Set(parts.flatMap { [$0, $0.removingPercentEncoding ?? $0] })
+		return spellings.filter { $0.count >= 4 && display.contains($0) == false }.sorted(by: longerFirst)
+	}
+
+	/// Longest first, so a part that contains another is replaced whole; then by text, for one order.
+	private static func longerFirst(_ lhs: String, _ rhs: String) -> Bool {
+		lhs.count != rhs.count ? lhs.count > rhs.count : lhs < rhs
 	}
 }
 

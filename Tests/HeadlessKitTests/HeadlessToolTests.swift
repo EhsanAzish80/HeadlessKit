@@ -2147,6 +2147,38 @@ final class HeadlessSimulatorTests: XCTestCase {
 		XCTAssertFalse(gone.contains("s3cret"), gone)
 	}
 
+	/// The check and the delivery are two steps: an app that goes away between them is found by
+	/// asking again on the same connection, and what the link may have started is terminated.
+	func testAnAppThatStopsWhileTheLinkIsDeliveredFailsTheCommandAndIsTerminated() async throws {
+		let (launching, app) = try await launchingProcesses()
+		_ = try launching.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
+		let serving = try XCTUnwrap(server)
+		let processes = FakeProcesses { arguments in
+			if arguments.dropFirst().first == "openurl" {
+				// The server is the main actor's; the tool calls this from wherever it runs.
+				if Thread.isMainThread {
+					MainActor.assumeIsolated { serving.stop() }
+				} else {
+					DispatchQueue.main.sync { serving.stop() }
+				}
+			}
+			return try launching.run(executable: "/usr/bin/xcrun", arguments: arguments)
+		}
+		do {
+			try await HeadlessTool.run(["open", "counter://drawer?token=s3cret"], project: ToolTestProject(app: app), environment: environment(processes))
+			XCTFail("the link was reported as delivered to an app that is gone")
+		} catch {
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 1)
+			XCTAssertTrue("\(error)".hasPrefix("the app on headless-a stopped answering while the link was delivered ("), "\(error)")
+			XCTAssertTrue("\(error)".hasSuffix("so it was terminated: run `headless up` and open the link again"), "\(error)")
+			XCTAssertFalse("\(error)".contains("s3cret"), "\(error)")
+		}
+		XCTAssertEqual(Array(processes.simctl.filter { ["openurl", "terminate"].contains($0.first) }.suffix(2)), [
+			["openurl", Self.udid, "counter://drawer?token=s3cret"],
+			["terminate", Self.udid, ToolTestProject.bundle]
+		])
+	}
+
 	/// `simctl`'s failure names its whole command line, the link included: its query values are
 	/// left out of what the tool reports.
 	func testAFailedOpenReportsSimctlsErrorWithoutTheLinksQueryValues() async throws {

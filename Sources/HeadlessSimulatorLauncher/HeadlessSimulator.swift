@@ -407,7 +407,8 @@ struct HeadlessSimulator: Sendable {
 			}
 			try simctl(["openurl", udid, url.absoluteString])
 		} catch {
-			throw Failure(description: "\(deviceName) could not open \(HeadlessOpenURL.redacted(url.absoluteString)): \(HeadlessOpenURL.redacting(url, in: "\(error)"))")
+			let display = HeadlessOpenURL.redacted(url.absoluteString)
+			throw Failure(description: "\(deviceName) could not open \(display): \(HeadlessOpenURL.sanitized("\(error)", url: url, display: display))")
 		}
 	}
 
