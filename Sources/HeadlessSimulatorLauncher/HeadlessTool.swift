@@ -276,6 +276,7 @@ public enum HeadlessTool {
 			for scenario in plan.runnable {
 				installations.formUnion(scenario.installations.keys)
 				write("▶︎ \(scenario.name)")
+				let started = Date()
 				let report = await ScenarioRunner(launcher: launcher).run(scenario)
 				reports.append(report)
 				for step in report.steps + report.teardown {
@@ -293,7 +294,10 @@ public enum HeadlessTool {
 					// Now, not after the run: the next scenario's fresh launch erases the device, and
 					// the shutdown after the run takes the log with it.
 					for installation in scenario.installations.keys.sorted() {
-						guard let simulator = try? simulator(installation), let copy = simulator.keepLaunchLog() else { continue }
+						// Only what this scenario launched: an installation it never reached still holds
+						// an earlier scenario's log.
+						guard let simulator = try? simulator(installation),
+							  let copy = simulator.keepLaunchLog(label: scenario.name, since: started) else { continue }
 						write("   the app's standard error on \(simulator.deviceName): \(copy.path)")
 					}
 				}

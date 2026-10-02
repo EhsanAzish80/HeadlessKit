@@ -658,8 +658,8 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
 - **The app's standard error.** `up` prints the log's path on the host as `stderr` in its JSON.
   The file is inside the device and goes when the device shuts down, so `down` first copies a
   non-empty log to `$TMPDIR/headless-launch/<device>.stderr.log` and prints where; `test` does
-  the same for each installation of a scenario that failed, under its failure lines. A later
-  copy for the same device replaces the earlier one.
+  the same for each installation a failed scenario launched, under its failure lines, to
+  `<device>.<scenario>.stderr.log`. A later copy of the same name replaces the earlier one.
 - **An app that will not serve.** When the application closure throws a `HeadlessRefusal`, or the
   server cannot start, the app says so in `status.json` beside its endpoint file. `up` and `test`
   stop as soon as they see it: `the app on <device> refused to serve: <reason>`, or

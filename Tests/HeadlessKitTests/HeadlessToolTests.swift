@@ -1449,6 +1449,18 @@ final class HeadlessSimulatorTests: XCTestCase {
 		XCTAssertTrue(processes.simctl.contains { $0.first == "launch" && $0.contains("--stderr=/tmp/headless-launch/stderr.log") })
 	}
 
+	/// The app an earlier launch left running is terminated before its endpoint and status files are
+	/// removed: still running, it could publish its status again and have it read as this launch's.
+	func testALaunchTerminatesTheRunningAppBeforeItRemovesItsFiles() async throws {
+		let (processes, app) = try await launchingProcessesWithDeviceData()
+		try makeApp(app)
+		try await HeadlessTool.run(["up"], project: ToolTestProject(app: app), environment: environment(processes))
+		let verbs = processes.simctl.compactMap(\.first)
+		let launch = try XCTUnwrap(verbs.firstIndex(of: "launch"))
+		// terminate, then the container lookup that finds the files to remove, then the launch.
+		XCTAssertEqual(Array(verbs[(launch - 2)...launch]), ["terminate", "get_app_container", "launch"], "\(verbs)")
+	}
+
 	/// `down` copies the log out of the device before shutting it down, over an older copy, and
 	/// says where; an empty or absent log is not copied.
 	func testDownKeepsACopyOfStandardError() async throws {
@@ -1484,8 +1496,9 @@ final class HeadlessSimulatorTests: XCTestCase {
 		}
 		let passing = try scenario("passing", step: #""goto": "drawer""#)
 		let failing = try scenario("failing", step: #""goto": "settings""#)
-		_ = try writeDeviceLog("fixtures: no fixture for GET /timeline\n")
-		let copy = keptLogs.appendingPathComponent("headless-a.stderr.log")
+		let log = try writeDeviceLog("fixtures: no fixture for GET /timeline\n")
+		// Named after the scenario: a second failure on the same device does not replace this copy.
+		let copy = keptLogs.appendingPathComponent("headless-a.failing.stderr.log")
 		func run(_ files: [String]) async -> [String] {
 			let output = OutputLines()
 			var environment = environment(exitingProcesses(stderr: ""), output)
@@ -1508,6 +1521,13 @@ final class HeadlessSimulatorTests: XCTestCase {
 		XCTAssertEqual(lines[next - 1], "   the app's standard error on headless-a: \(copy.path)", "under the scenario's failure lines")
 		XCTAssertEqual(lines.filter { $0.contains("standard error") }.count, 1, "the passing scenario keeps nothing: \(lines)")
 		XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "fixtures: no fixture for GET /timeline\n")
+
+		// A log last written before the scenario began is another launch's: not this failure's.
+		try FileManager.default.removeItem(at: copy)
+		try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: log.path)
+		lines = await run([failing])
+		XCTAssertFalse(lines.contains { $0.contains("standard error") }, "\(lines)")
+		XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
 	}
 
 	/// The default (`--format json`) line: the same object, ordered for a reader.

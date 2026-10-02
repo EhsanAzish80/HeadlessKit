@@ -97,6 +97,17 @@ public final class HeadlessServer {
 	/// published beside it. A start still under way
 	/// throws.
 	public func stop() {
+		shutDown()
+		// A status published beside the endpoint file describes a server that no longer exists.
+		// Only here: the server's own shutdown, on a failed start or a listener that ended, comes
+		// before its owner publishes why, and must not remove that. Absent is fine.
+		if let endpointFile {
+			try? FileManager.default.removeItem(at: HeadlessEndpoint.statusFile(beside: endpointFile))
+		}
+	}
+
+	/// What `stop()` does to the server itself: the listener, the connections, the endpoint file.
+	private func shutDown() {
 		starting?.cancel()
 		// Before the handlers go: once they are cleared, no listener state can ever resume this start.
 		readiness?.resume(with: .failure(Self.stoppedWhileStarting))
@@ -121,10 +132,6 @@ public final class HeadlessServer {
 			} catch {
 				assertionFailure("Could not remove the headless endpoint file: \(error)")
 			}
-		}
-		// A status published beside it describes a server that no longer exists. Absent is fine.
-		if let endpointFile {
-			try? FileManager.default.removeItem(at: HeadlessEndpoint.statusFile(beside: endpointFile))
 		}
 	}
 
@@ -161,7 +168,7 @@ public final class HeadlessServer {
 		} catch {
 			// Leave nothing behind: a listener that failed to become ready, or whose endpoint could not
 			// be published, must not keep accepting connections nobody can authenticate.
-			stop()
+			shutDown()
 			throw error
 		}
 	}
@@ -214,7 +221,7 @@ public final class HeadlessServer {
 		guard listener != nil else { return }
 		// `stop()` also cancels a start that is still publishing, so a listener that failed between
 		// its readiness and the publication publishes nothing (`finishStarting`).
-		stop()
+		shutDown()
 		onTermination?(error)
 	}
 

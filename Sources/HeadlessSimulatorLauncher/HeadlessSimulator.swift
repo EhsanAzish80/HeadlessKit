@@ -213,6 +213,9 @@ struct HeadlessSimulator: Sendable {
 		return try await settling("launch") {
 			// A stale file — from a previous run, or from an attempt that reported failure but started
 			// the app anyway before the next attempt replaced it — must not be read as this launch's.
+			// The process that could write them goes first: one still running could publish its
+			// status again between the removal and the launch. Not running is fine.
+			_ = try? simctl(["terminate", udid, bundleIdentifier])
 			removeEndpointFile(udid: udid, bundleIdentifier: bundleIdentifier)
 			var kept = logs
 			if let logs {
@@ -235,6 +238,7 @@ struct HeadlessSimulator: Sendable {
 					// error to show. A failure of that attempt is the one reported, and retried.
 					// Not on stdout: `up` prints one JSON object there.
 					environment.writeError("  launch on \(deviceName) failed with the app's standard error redirected; trying without: \(error)")
+					_ = try? simctl(["terminate", udid, bundleIdentifier]) // As above: the failed attempt may have started the app.
 					removeEndpointFile(udid: udid, bundleIdentifier: bundleIdentifier)
 					output = try run(redirects: [])
 					kept = nil
@@ -300,13 +304,25 @@ struct HeadlessSimulator: Sendable {
 	/// the environment's `keptLogs`, replacing an older copy: the original goes when the device
 	/// shuts down. Returns the copy; `nil` when there is nothing to keep (no device, no log, an
 	/// empty one) or it could not be copied — never a failure of its own.
-	func keepLaunchLog() -> URL? {
+	/// - Parameters:
+	///   - label: set apart in the copy's name (`<device>.<label>.stderr.log`), so one scenario's
+	///     copy does not replace another's; `nil` is the device's one copy.
+	///   - since: a log last written before it is another launch's, and is not copied.
+	func keepLaunchLog(label: String? = nil, since: Date? = nil) -> URL? {
 		guard let dataPath = (try? existingDeviceEntry())?.dataPath else { return nil }
 		let log = URL(fileURLWithPath: dataPath, isDirectory: true)
 			.appendingPathComponent(Self.launchLogDirectory, isDirectory: true)
 			.appendingPathComponent(Self.stderrLog)
-		guard let size = (try? FileManager.default.attributesOfItem(atPath: log.path))?[.size] as? UInt64, size > 0 else { return nil }
-		let copy = environment.keptLogs.appendingPathComponent("\(deviceName).\(Self.stderrLog)")
+		guard let attributes = try? FileManager.default.attributesOfItem(atPath: log.path),
+			  let size = attributes[.size] as? UInt64, size > 0 else { return nil }
+		// To the second: a file system may keep no finer time than that.
+		if let since, let modified = attributes[.modificationDate] as? Date,
+		   modified.timeIntervalSince1970 < since.timeIntervalSince1970.rounded(.down) {
+			return nil
+		}
+		// A scenario's name may hold anything; a file name may not.
+		let part = label.map { name in String(name.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }) + "." } ?? ""
+		let copy = environment.keptLogs.appendingPathComponent("\(deviceName).\(part)\(Self.stderrLog)")
 		do {
 			try FileManager.default.createDirectory(at: environment.keptLogs, withIntermediateDirectories: true)
 			try? FileManager.default.removeItem(at: copy) // An older copy; absent is fine.
@@ -480,15 +496,17 @@ struct HeadlessSimulator: Sendable {
 		let timeout = Double(environment.connectTimeout.components.seconds) + Double(environment.connectTimeout.components.attoseconds) / 1e18
 		let deadline = Date().addingTimeInterval(timeout)
 		var lastError: Error?
+		func refuseIfPublished() throws {
+			guard let published = HeadlessPublishedStatus.read(from: statusFile) else { return }
+			try? terminate() // Best effort: the app's reason is what the user must see.
+			switch published.status {
+			case .refused: throw Failure(description: "the app on \(deviceName) refused to serve: \(published.reason)")
+			case .failed: throw Failure(description: "the app on \(deviceName) failed to start headless mode: \(published.reason)")
+			}
+		}
 		while Date() < deadline {
 			// The app's own word, before anything else: it is running and will never listen.
-			if let published = HeadlessPublishedStatus.read(from: statusFile) {
-				try? terminate() // Best effort: the app's reason is what the user must see.
-				switch published.status {
-				case .refused: throw Failure(description: "the app on \(deviceName) refused to serve: \(published.reason)")
-				case .failed: throw Failure(description: "the app on \(deviceName) failed to start headless mode: \(published.reason)")
-				}
-			}
+			try refuseIfPublished()
 			// Simulator apps are host processes. One that has gone away will never listen: say so now
 			// rather than after the deadline. A malformed launch argument can stop the app on purpose.
 			if let pid = launched.pid, environment.isProcessRunning(pid) == false {
@@ -505,6 +523,13 @@ struct HeadlessSimulator: Sendable {
 					let hello = try await client.connect()
 					return (client, hello)
 				} catch let error as HeadlessTransportError where error.kind == .notRunning {
+					lastError = error
+				} catch {
+					// A server that stopped while it was read or greeted removes its endpoint and then
+					// says why: its reason, when it has published one, is the answer, not this error.
+					try refuseIfPublished()
+					guard FileManager.default.fileExists(atPath: file.path) == false else { throw error }
+					// The endpoint went away meanwhile: the status, or the exit, shows on a later turn.
 					lastError = error
 				}
 			}
