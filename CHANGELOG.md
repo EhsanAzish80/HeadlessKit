@@ -6,7 +6,8 @@ every 1.x release speaks version 1.
 
 ## 1.2.0 (unreleased)
 
-Library support for the limits the adoptions kept meeting (aiarcheology#1022). No breaking
+Library support for the limits the adoptions kept meeting (aiarcheology#1022), and the
+frictions of a cold adoption in a UIKit app that hosts SwiftUI (aiarcheology#1024). No breaking
 change: every earlier signature is unchanged, and new parameters come as overloads. Wire protocol
 version 1. A `headless.json` or a scenario that uses a new key is refused by an older tool, as
 any unknown key is.
@@ -74,6 +75,34 @@ any unknown key is.
   identifier>` after the install and before the launch, so no permission prompt appears. The
   names are `simctl`'s; one it does not know fails the launch with its error.
   `HeadlessLaunchPreparation.privacy`, for a `HeadlessProject` of your own.
+- **A step timeout.** The tool waited 660 s for every answer (`HeadlessClient`'s default: the
+  600 s `wait` ceiling and a minute), so one hung app cost 11 minutes per step. It is now
+  configurable: `"stepTimeout": <seconds>` in `headless.json`, `--step-timeout <seconds>` on
+  `test` and `exec`, and `HeadlessProject.stepTimeout`, a new requirement with a default. The
+  default stays 660 s, so a long `wait` or a slow action that passes today still does. A step
+  that times out now says what an open, silent connection means: the app did not answer, it is
+  still running, its main thread is probably blocked, and the `sample` command that shows where
+  (by pid when the tool launched the app, by the device's path for `exec`). README "An app that
+  does not answer".
+- **`HeadlessClient.send(_:timeout:)`**: one command with its own limit in place of
+  `requestTimeout`, which also bounds the handshake of a reconnect. `send(_:)`, `connect()` and
+  the initializer are unchanged.
+- **`headless test --launch <file>`** runs the scenarios with another launch block without
+  editing `headless.json`. The file is the block itself, laid over the project's and under each
+  installation's own (project < `--launch` < scenario), a present field replacing the whole, as
+  everywhere; `test` notes each field an installation states itself. A scenario file is
+  refused. It is checked before the build and cannot be combined with `--lint`.
+- **Docs for a cold adoption.** A stub must answer later and off the caller's thread (README
+  "The network", docs/UIKIT.md "Substitute dependencies"). A UIKit app that hosts SwiftUI links
+  `HeadlessKit` and `HeadlessKitUIKit` and serves with `HeadlessUIKit.serve` alone; `serve` and
+  `.headless` must not be combined, since the first to start serves and the other is ignored
+  silently; `-headlessViews` changes nothing under `serve` (docs/UIKIT.md "A UIKit app that
+  hosts SwiftUI views"). Pin `-AppleLocale` and `-AppleLanguages` in the project-wide launch
+  block: a new device takes the Mac's region (README "headless.json"). The `project.pbxproj`
+  requirement for a branch and for a revision (README "Without the Xcode GUI"). `HeadlessViews`
+  and `HeadlessLaunch.current.views` are printed in docs/API.md. `HeadlessWait.untilChanged` and
+  `until` take closure literals: a stored `() -> Void` is refused because a `@MainActor`
+  function type is `@Sendable`; the signatures are unchanged (docs/API.md "HeadlessWait").
 
 ## 1.1.0 (2026-10-02)
 

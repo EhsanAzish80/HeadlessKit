@@ -15,8 +15,9 @@ import HeadlessKitTransport
 /// command, and a command the app does not answer reported as what it is.
 ///
 /// The transport's `timeout` says only that nothing arrived. Here more is known: the connection
-/// stayed open (an app that exits closes it, and the client then reports `closed`), so the process
-/// is alive and silent, and where it runs. The failure says so, and how to look.
+/// stayed open (an app that exits closes it, and the client then reports a closed or failed
+/// connection, at once), so the process is alive and silent, and where it runs. The failure says
+/// so, and how to look.
 final class SimulatorAppDriver: HeadlessDriving {
 
 	let client: HeadlessClient
