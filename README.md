@@ -885,7 +885,7 @@ version, so they hold at both. CI runs it again on the pushed tag.
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 420 tests, none skipped
+scripts/test.sh                     # swift test, at least 502 tests, none skipped
 scripts/check-example.sh            # builds CounterApp and runs its scenarios in the Simulator
 scripts/check-example.sh UIKitCounterApp             # the same for the UIKit example
 scripts/check-example-footprint.sh                   # builds CounterApp in Debug and Release; checks the Release footprint
