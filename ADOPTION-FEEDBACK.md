@@ -1006,7 +1006,7 @@ I2-3. [API] [major] A flat route fits a per-tab stack of typed destinations only
 - Suggested fix: a recipe for NavigationStack path plus sheet plus tabs; consider an outcome that means "whatever
   is underneath" and a way to share one route declaration across tabs.
 - Docs at this tag: the mechanism yes, the pattern no.
-Status: open, design (a flat route against per-tab typed stacks).
+Status: documented in 1.2.0 as a pattern, no API (README "More than one position", docs/moves.md "More than one position"): the route stays flat, the other positions go in `context()`, `back` is narrowed to the screen underneath, identical destinations share a route. The enumeration remains.
 
 I2-4. [README] [minor] An `.onAppear` that navigates has to be copied into the launch closure and into each action
 - Needed: the signed-out timeline tab raises the add-account sheet every time it appears.
@@ -1107,7 +1107,7 @@ Status: fixed in 1.1.0 (README: the `exactVersion` form).
 - Docs said: "What `.headless` replaces" does state the rule (navigation `@State` and view-owned effects move to a model), and: "Give the work one home: a model method that both the view modifier and the adapter's handler call", with a `Library` model that already exists; for SwiftData only "apply `.headless` inside whatever provides it". Nothing on `@Query`, whose results exist only in a view.
 - What it took: a new 129-line `@Observable` model, +21/-66 in two views, a shared `FetchDescriptor` so the view's `Query` and the adapter's `mainContext.fetch` cannot drift, and the app's view tests no longer compile (42 lines use the removed API). This was most of the adoption. I did not need to put `.headless` inside the view: `modelContainer.mainContext` was reachable from the composition root, which the docs' SwiftData advice does not mention as an option.
 - Suggested fix: a short section "When the state is in the views" with this shape: move `@State` to an `@Observable` model, share the `FetchDescriptor` for `@Query`, read `modelContainer.mainContext` from the root; and say plainly that view tests built on the old initializers will need changing. Docs partly covered (where loads go: yes; this shape: no).
-Status: fixed in 1.1.0 (README "When the state is in the views", `@Query` included).
+Status: fixed in 1.1.0 (README "When the state is in the views", `@Query` included); extended in 1.2.0 with focus as model intent, typed destinations, and the statement that nothing extracts view state, with replaced or with live views).
 
 **C2-3. [API] [minor] The docs do not say whether a load that ends on the app's error screen should throw from the handler or only show in `state()`.**
 - Needed: `open-country` whose details request fails. In the UI nothing "fails": the screen shows an error view with Retry.

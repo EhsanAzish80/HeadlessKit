@@ -37,8 +37,16 @@ any unknown key is.
   `HeadlessLaunch(isRequested:appMoves:views:)` is an added initializer. A live session without
   a `settle:` of its own awaits `HeadlessUIKit.settle()`, so `HeadlessKitUI` now links
   `HeadlessKitUIKit`; a navigating command takes the transition's time, about 0.5 s. Handlers
-  must not call lifecycle bodies in this mode, and view `@State` stays unreadable. README "Keep
-  the views" lists the conditions and what was not tested.
+  must not call lifecycle bodies in this mode, and view `@State` stays unreadable. The transition wait and
+  its 10 s timeout are iOS's; on macOS the live default only drains the main queue. README
+  "Keep the views" lists the conditions and what was not tested.
+- **Two recipes, no API.** README "When the state is in the views" now covers a
+  `FetchDescriptor` shared by `@Query` and the adapter, focus kept as intent in the model, and
+  typed destinations, and says plainly that the kit extracts no view state in either views mode.
+  README "More than one position" and docs/moves.md say how a tab bar, per-tab stacks, sheets
+  and a split view fit one flat route: the other positions in `context()`, `narrowedTo:` for
+  the screen a pop uncovers, shared routes for identical destinations. A wildcard "whatever is
+  underneath" outcome stays refused.
 - **`exec wait route <name>`**, short for `exec wait route route=<name>`, which still reads.
 - **`ParameterSpec(…, minLength:)`** for a `string` parameter: the fewest Swift `Character`s it
   accepts, nothing trimmed. The session refuses a shorter value with `invalidArgument` before

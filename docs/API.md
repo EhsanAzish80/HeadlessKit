@@ -480,7 +480,9 @@ RootView(container: container)
   process ends. A second window shows the same status. The first view's arguments are the ones
   used.
 
-Without `settle`, the session reads a response as soon as the handler returns, and a handler
+Without `settle`, and with replaced views (or `HeadlessServerView` used directly), the session
+reads a response as soon as the handler returns; with live views it awaits that mode's default
+([Views: replaced or live](#views-replaced-or-live)). In the first case a handler
 whose effect is dispatched to the main queue ends with `await HeadlessWait.mainQueueDrained()`
 ([HeadlessWait](#headlesswait)). The overloads that take `settle` make a session that awaits it
 after every action's handler, before it reads the landing and the screen, so the drain is
@@ -504,15 +506,19 @@ What `.headless` does with the view it is applied to is the launch's choice, `-h
 | `-headlessViews` | The view | The session's `settle` when you pass none |
 |-|-|-|
 | `replaced`, or absent | Discarded: a `HeadlessServerView` stands in its place and nothing of it runs. | None: a response is read as soon as the handler returns. |
-| `live` | Kept and mounted; the server view is behind it, hidden. Its `.task`, `.onAppear` and `.onDisappear` run as the model navigates. | On iOS, `HeadlessUIKit.settle()`: until no view controller is in transition. Elsewhere, `HeadlessWait.mainQueueDrained()`. |
+| `live` | Kept and mounted; the server view is behind it, hidden. Its `.task`, `.onAppear` and `.onDisappear` run as the model navigates. | Where there is UIKit (iOS), `HeadlessUIKit.settle()`: until no view controller is in transition, failing with `timeout` after 10 s. On macOS, only `HeadlessWait.mainQueueDrained()`: no transition is observed and there is no timeout. |
 
 A `settle:` you pass is the session's in both modes. The mode is read only when the modifier's
 `when` is true; `HeadlessServerView` used directly is always the status line. `HeadlessKitUI`
 links `HeadlessKitUIKit` for that wait, so an app that links the first needs nothing more.
 
+So the guarantee that a pop's or a dismissal's `.onDisappear` shows in that command's response
+holds on iOS only. On macOS the response can come first: pass a `settle:` that awaits your own
+readiness, or have the scenario `wait` for a condition.
+
 In `live`, handlers only change the model: calling a lifecycle body from a handler, or from the
-`application` closure, runs it twice. Each navigating command takes the transition's time, about
-0.5 s. View `@State` stays out of the adapter's reach, and a screen covered by a push runs
+`application` closure, runs it twice. On iOS each navigating command takes the transition's time,
+about 0.5 s. View `@State` stays out of the adapter's reach, and a screen covered by a push runs
 `.onAppear` and `.task` again on the pop back. The README's
 [Keep the views](../README.md#keep-the-views--headlessviews-live) has the full list, with what
 was not tested.

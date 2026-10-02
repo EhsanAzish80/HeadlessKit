@@ -587,13 +587,19 @@ What holds in this mode, and what it costs:
   it must not call a lifecycle body, and the `application` closure must not start the root view's
   load, or that work runs twice. With replaced views they must, as above. An adapter that serves
   both branches on `HeadlessLaunch.current.views`.
-- **The session waits for the transition.** `.onAppear` and `.task` of a destination run within
-  milliseconds of the model change, but `.onDisappear` of a popped or dismissed view runs when
-  the transition ends, about half a second later. So without a `settle:` of your own, a live
-  session awaits `HeadlessUIKit.settle()` after each handler: the response of a pop already
-  shows what `.onDisappear` wrote. Each navigating command costs that transition, about 0.5 s.
-  A `settle:` you pass replaces it; `HeadlessWait.mainQueueDrained()` alone is not enough here,
-  and commands sent faster than the transitions then coalesce (25 sheet flips showed one sheet).
+- **On iOS, the session waits for the transition.** `.onAppear` and `.task` of a destination run
+  within milliseconds of the model change, but `.onDisappear` of a popped or dismissed view runs
+  when the transition ends, about half a second later. So without a `settle:` of your own, a
+  live session on a UIKit platform awaits `HeadlessUIKit.settle()` after each handler: the
+  response of a pop already shows what `.onDisappear` wrote. Each navigating command costs that
+  transition, about 0.5 s, and one that has not ended after 10 s fails the command with
+  `timeout`. A `settle:` you pass replaces it; `HeadlessWait.mainQueueDrained()` alone is not
+  enough there, and commands sent faster than the transitions then coalesce (25 sheet flips
+  showed one sheet).
+- **On macOS there is no such wait.** The kit observes no transition there: the live default
+  only lets the main queue drain, with no timeout, and the response of a dismissal can come
+  before its `.onDisappear`. Pass a `settle:` that awaits your own readiness when that is not
+  enough, or `wait` for a condition in the scenario. Live views on macOS were not run.
 - **View `@State` stays unreadable.** The kit still reads only what the adapter reads. State may
   now stay in a view when no scenario asserts on it and no action sets it (a running meeting's
   timer, say); a form's fields, or anything `state()` reports, still move to a model
@@ -609,7 +615,7 @@ What holds in this mode, and what it costs:
 - **Not tested.** `@Query` and SwiftData, `@FocusState` and the keyboard, alerts and confirmation
   dialogs, `fullScreenCover`, `TabView`, `NavigationSplitView`, more than one window, a runtime
   other than iOS 27 in the Simulator (a device, macOS), and a transition longer than the
-  settle's 10 s timeout. It was run on a `NavigationStack` with a path in a model,
+  iOS settle's 10 s timeout. It was run on a `NavigationStack` with a path in a model,
   `.sheet(item:)` and `.sheet(isPresented:)`.
 
 
@@ -629,11 +635,101 @@ final class CountriesModel {
 ```
 
 - Move the `@State` into the model and bind the views to it; the adapter reads the same object.
-- `@Query` results exist only in a view. Share one `FetchDescriptor` between the view's `Query`
-  and the adapter, which fetches with `modelContainer.mainContext.fetch(descriptor)`, so the two
-  cannot drift. The container's `mainContext` is reachable from the composition root; `.headless`
-  does not have to move inside a view for it.
+- **Nothing extracts it for you, in either views mode.** The kit does not read or drive a view's
+  `@State`, `@Query`, `@FocusState` or a path a view owns: that would take view introspection.
+  With replaced views the state has no instance at all; with
+  [live views](#keep-the-views--headlessviews-live) it exists and the adapter still cannot reach
+  it. What `state()` reports, and what an action sets, lives in a model.
+- **`@Query`** results exist only in a view. Share one `FetchDescriptor` between the view's
+  `Query` and the adapter, so the two cannot drift:
+
+  ```swift
+  extension FetchDescriptor where T == Country {
+  	static var favourites: FetchDescriptor<Country> {
+  		FetchDescriptor(predicate: #Predicate { $0.isFavourite }, sortBy: [SortDescriptor(\.name)])
+  	}
+  }
+
+  // The view:     @Query(.favourites) private var favourites: [Country]
+  // The adapter:  try modelContainer.mainContext.fetch(.favourites)
+  ```
+
+  The container's `mainContext` is reachable from the composition root; `.headless` does not
+  have to move inside a view for it.
+- **Focus is intent.** `@FocusState` cannot leave the view. Keep the field the app wants focused
+  in the model, and let the view mirror it both ways; the adapter reads and sets the model's:
+
+  ```swift
+  @MainActor @Observable
+  final class SignInModel {
+  	enum Field: Hashable { case email, password }
+  	var focus: Field?
+  }
+
+  // In the view, beside `@FocusState private var focused: SignInModel.Field?`:
+  //   .focused($focused, equals: .email)
+  //   .onChange(of: model.focus) { _, field in focused = field }
+  //   .onChange(of: focused) { _, field in model.focus = field }
+  ```
+
+  Headless, the model says which field the app asked for, not that a keyboard came up.
+- **Typed destinations.** A path of values the adapter can switch over, not a type-erased
+  `NavigationPath`, which cannot be read back:
+
+  ```swift
+  enum Destination: Hashable { case country(Country.ID), settings }
+  // In the model:  var path: [Destination] = []
+  // In the view:   NavigationStack(path: $model.path) { … }
+  //                    .navigationDestination(for: Destination.self) { … }
+  ```
 - View tests written against the old initializers will need changing.
+
+### More than one position: tabs, stacks and split views
+
+An app with a tab bar keeps a stack per tab, and may have a sheet over all of them. The route is
+still one name: **the position the user is looking at**, the top of the selected tab's stack, or
+the sheet over it. `currentScreen()` derives it from the model as before.
+
+- **The other positions go in `context()`**, which every response carries:
+
+  ```swift
+  func context() -> JSONValue {
+  	["navigation": [
+  		"selectedTab": .string(model.selectedTab.rawValue),
+  		"stacks": .object(model.stacks.mapValues { stack in .array(stack.map { .string($0.route.rawValue) }) }),
+  		"sheet": model.sheet.map { .string($0.route.rawValue) } ?? .null
+  	]]
+  }
+  ```
+
+  Here `model.stacks` is `[String: [Destination]]`, keyed by tab, and `route` is your own mapping
+  from a destination to its `Route`. A scenario reads `/context/navigation/stacks/home/1`.
+- **The screen a pop or a dismissal uncovers** depends on what is underneath. Declare every
+  place `back` can land in the catalog, and narrow it on the live screen to the one that is
+  underneath now ([docs/API.md](docs/API.md#two-places-to-declare-one-at-a-time)):
+
+  ```swift
+  HeadlessAction("back", narrowedTo: [.route(model.routeUnderneath)]) { [model] _ in
+  	model.pop()
+  	return nil
+  }
+  ```
+
+  There is no "whatever is underneath" outcome: it would make the landing check accept any
+  screen, which is the check gone.
+- **The same destination in several tabs is one route.** A profile pushed from Home and from
+  Search is `profile` both times, with one catalog entry; `context()` says which tab holds it.
+  A route per tab is right only when the screens differ.
+- **A split view is one container screen.** Both panes are on screen at once, so the route names
+  the container (`mail`), `state()` reports both panes, and the actions say which pane they act
+  in: `sidebar-select`, `detail-archive`.
+- **Assert more than the route.** Two `profile` screens deep, `back` lands on `profile` again:
+  route equality cannot prove a pop. Assert the depth or the identity as well, from `state()` or
+  `/context/navigation/stacks/<tab>`.
+
+This is a way to write the adapter, not less of it: every destination still gets its screen and
+its catalog entry.
+
 
 ### Timers
 
@@ -939,8 +1035,8 @@ version, so they hold at both. CI runs it again on the pushed tag.
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 512 tests, none skipped
-scripts/check-example.sh            # builds CounterApp and runs its scenarios in the Simulator
+scripts/test.sh                     # swift test, at least 513 tests, none skipped
+scripts/check-example.sh            # builds CounterApp and runs its scenarios in the Simulator: view-free and -headlessViews live
 scripts/check-example.sh UIKitCounterApp             # the same for the UIKit example
 scripts/check-example-footprint.sh                   # builds CounterApp in Debug and Release; checks the Release footprint
 scripts/check-example-footprint.sh UIKitCounterApp   # the same for the UIKit example
@@ -948,8 +1044,10 @@ scripts/check-host-build.sh         # -c release with and without the HeadlessHo
 scripts/check-version.sh <tag>      # before a release: the docs and the changelog agree with the tag
 ```
 
-`scripts/check-example.sh` needs Xcode and an iOS Simulator runtime, so `scripts/test.sh` does
-not run it.
+`scripts/check-example.sh` needs Xcode and an iOS Simulator runtime, so `scripts/test.sh` and
+CI do not run it. Run it before a release and after a change to `HeadlessKitUI` or
+`HeadlessKitUIKit`: CounterApp's `live-views` scenario is the only check that a live session
+waits for a transition on iOS, since the unit tests run on macOS, without UIKit.
 
 ## License
 
