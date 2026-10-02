@@ -1213,9 +1213,9 @@ exclude `.build` in its configuration ([Quick start](#quick-start), step 3).
 
 A `build` argv with `CODE_SIGNING_ALLOWED=NO` makes an app without its entitlements: no app
 group, no iCloud container. The app's lookups for them then fail, and many apps fall back in
-silence, to another container or an in-memory store; in one adoption nothing persisted, and
-CloudKit raised an exception at launch. Leave signing on when the Simulator build works with
-it. Otherwise make the fallback explicit under `#if DEBUG`, report in `state()` which store is
+silence, to another container or an in-memory store; one adoption ended on an in-memory store,
+and its CloudKit code raised an exception. Leave signing on when the Simulator build works
+with it. Otherwise make the fallback explicit under `#if DEBUG`, report in `state()` which store is
 in use, and prove persistence with a `relaunch`, which an in-memory store fails.
 
 ### More than a file: conform to `HeadlessProject`
