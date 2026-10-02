@@ -209,7 +209,12 @@ tests the app's real link handling, not a copy of it. `${…}` is substituted, a
 - **A running app only.** The step first reads the app's state, and fails without opening
   anything when the app does not answer. A link that starts the app (a cold start) is not
   supported: `openurl` on a stopped app launches it without the headless arguments, so nothing
-  would be serving. Launch first, then open.
+  would be serving. Launch first, then open. The check and the delivery are two steps, and a
+  cold start cannot be excluded between them: an app that exits just after it answered is
+  started by the link. The read after the link goes to the process that answered before, so the
+  step then fails ("stopped answering after the link was handed over") and the run ends by
+  terminating the installation; `headless open` asks again on the connection it kept, and
+  terminates the app when that fails.
 - **Custom schemes.** `myapp://…` needs only the scheme in the app's `CFBundleURLTypes`. A
   universal link (`https://…`) depends on the domain association and is not promised to reach
   the app.
@@ -219,7 +224,9 @@ tests the app's real link handling, not a copy of it. `${…}` is substituted, a
   before each link, as a tap on Open would: `simctl spawn <device> defaults write
   com.apple.launchservices.schemeapproval "com.apple.CoreSimulator.CoreSimulatorBridge--><scheme>"
   <bundle identifier>`, on the installation's own device and for the project's app. This is a
-  Simulator preference, not a documented interface: on a runtime that stops reading it the
+  Simulator preference written on the tool's own device, never on the host or on another
+  device, and not a documented interface; it was verified on the iOS 27.0 runtime only. On a
+  runtime that stops reading it the
   alert shows again, the link is not delivered, and the `wait` after the step times out. An
   `http` or `https` link asks for no approval and none is written.
 - **In a SwiftUI app, attach `onOpenURL` after `.headless`**, or on a view that `.headless` does
@@ -228,8 +235,14 @@ tests the app's real link handling, not a copy of it. `${…}` is substituted, a
   encoded first is refused, when the file is checked for a literal and when the step runs for
   one with `${…}`.
 - **What is printed.** A link carries tokens, so the output, a failure and `--report` name it
-  with every query value and the fragment replaced by `…`: `openURL shell://reset-password?token=…`.
-  `simctl`'s own error is quoted the same way.
+  as the scenario writes it, `${…}` unresolved, with every query value and the fragment replaced
+  by `…`: `openURL shell://reset/${env:TOKEN}?user=…`. What a placeholder filled in is therefore
+  never printed, in the path and the host either. A literal token outside the query is printed
+  as written: put it in a variable. The launcher's and `simctl`'s own error text is quoted with
+  the link in that same form, whether the text spells it as written or percent-decoded, and with
+  any hidden part it quotes alone replaced by `…` (parts under four characters cannot be told
+  from the rest of a message and are left). `headless open` has no placeholders: it names the
+  link as typed, less its query values and fragment.
 
 A launcher of your own delivers the link in `InstallationLauncher.openURL(_:installation:)`; the
 default implementation fails the step as unsupported. A launcher that wraps another forwards it.
