@@ -116,6 +116,34 @@ any unknown key is.
   and `HeadlessLaunch.current.views` are printed in docs/API.md. `HeadlessWait.untilChanged` and
   `until` take closure literals: a stored `() -> Void` is refused because a `@MainActor`
   function type is `@Sendable`; the signatures are unchanged (docs/API.md "HeadlessWait").
+- **Docs for the drifts four blind adoptions showed (aiarcheology#1025).** No API change.
+  - What an adopter adds for headless (a counter, a flag, a seam, an accessor) must be under
+    `#if DEBUG`, with the forms; the footprint check counts kit symbols only (README "What you
+    add for headless must be gated", "Check it").
+  - One rule for a handler's codes: a refusal made by app code is `actionFailed`, and
+    `invalidArgument` is for an argument the adapter cannot turn into a call. A pre-handler
+    rejection or an adapter's own check is not evidence about the app, and a declared bound
+    replaces the app's check; docs/SCENARIOS.md's example now expects an error that reaches app
+    code. Text that exists only in a view is not assertable. A convention for an action legal
+    only for some arguments, and an availability checklist (docs/API.md "HeadlessScreen",
+    "Errors"; docs/SCENARIOS.md "Expectations"; README "Adopt in a SwiftUI app").
+  - Hoisting ranks before an adapter-owned instance, which forecloses live views; the
+    computed-property shim, `@FetchRequest`, a per-destination view model (README "When the
+    state is in the views"). A SwiftUI `@main` whose screens are UIKit controllers,
+    `HeadlessRefusal` for the wrong views mode, an arrival the app makes on its own
+    (`currentScreen()` only reads), a screen that hosts another's model, the clock, and what one
+    adoption ran with live views.
+  - Three wait traps by name and a composite-fingerprint `untilChanged` (docs/API.md
+    "HeadlessWait").
+  - docs/UIKIT.md: a gated counting wrapper for `UIView.animate` chains; rows for a button
+    wired to `primaryActionTriggered`, `UISearchBar`, a tab selection, an interactively
+    dismissed sheet and a system controller; several alerts of one class; the faked background
+    notification and its limits.
+  - README: the iCloud key-value store and CloudKit are invisible to the network stub; an
+    unsigned build has no entitlements; a library's auto-dismiss timer; a launch argument must
+    not fake a state; the lint warning moved to the Quick start, which also names
+    `--package-path` for an existing clone and the device the tool creates; the project-file
+    recipe covers a missing list and a source file in an older project.
 
 ## 1.1.0 (2026-10-02)
 

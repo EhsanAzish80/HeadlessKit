@@ -355,12 +355,27 @@ Each expectation has exactly one key.
 { "equals": { "pointer": "/state/step", "value": 3 } }
 { "exists": "/execution" }
 { "absent": "/error" }
-{ "matches": { "pointer": "/error/message", "regex": "'value' must be 1 to 10" } }
-{ "error": "invalidArgument" }
+{ "matches": { "pointer": "/state/error", "regex": "^Could not save" } }
+{ "error": "actionFailed" }
 ```
 
 `route` and `notRoute` are checked against the app's declared routes, so a misspelt route fails
 instead of holding. A number is a number whatever its spelling: `3` equals `3.0`.
+
+**An expected error must reach app code.** `error` holds for any refusal with that code, the
+kit's included. A value outside a declared `allowed`, `minLength` or bound is refused before the
+handler runs, and an adapter's own `invalidArgument` is the adapter's: neither is evidence about
+the app ([API.md](API.md#errors)). Expect a refusal the app made, and that a handler ran:
+
+```json
+{ "on": "a", "perform": { "action": "save" },
+	"expect": [ { "error": "actionFailed" }, { "exists": "/execution" },
+		{ "equals": { "pointer": "/state/error", "value": "A title is required." } } ] }
+```
+
+`/execution` is absent when the command was refused before its handler; `--coverage` lists a
+pair that only ever ended so as `rejected only`. Match text only where `state()` reads it from
+the app's model or a live control (`/state/error`), never a message the adapter wrote.
 
 ## Pointers
 

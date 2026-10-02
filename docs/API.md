@@ -23,7 +23,11 @@ The app as the session drives it. `@MainActor` and `AnyObject`: a class, read on
 | `var navigationMap: NavigationMap` | `.empty` | Once, on first use; the session keeps that value. The handshake, `goto`, `wait route`, `map` and every action's resolution and landing check use it. |
 
 `currentScreen()` derives the screen from the app's own state on every call. Keep no separate
-navigation stack in the adapter: it would drift from the app. In a SwiftUI app served with
+navigation stack in the adapter: it would drift from the app. **It only reads.** It runs for
+every response, a `state` and each poll of `wait route` included, so a load or a navigation
+started from it would run at times nobody chose; the README's
+[Loads on appear](../README.md#loads-on-appear-on-disappear-and-at-launch) says where an
+arrival's work goes. In a SwiftUI app served with
 `.headless`, views do not run in headless mode (unless the launch keeps them,
 [`-headlessViews live`](#views-replaced-or-live)), so every navigation fact the adapter reads (a
 selected tab, a navigation path, a sheet's flag) must live in a model, not in a view's `@State`.
@@ -73,10 +77,24 @@ One screen as a client sees it. `@MainActor`.
 `state()` is what the screen shows, with a stable shape so a scenario can address it by JSON
 pointer (`/state/count`). Leave out images and secrets.
 
-`actions()` lists what a user could do here now. An action the UI would disable is absent, not
-present and failing. The exception is a control that the action's own argument enables, such as
-an Add button that is disabled while its text field is empty: keep one action that takes the
-text, and throw `invalidArgument` from the handler for a value the UI would not accept.
+**Assert text where the app holds it, never a copy.** Text read from the model, or from a live
+control (`countLabel.text` and `alert.title`, as the UIKit example's `state()` reads them), is
+what the app shows, and is assertable. Text the adapter reconstructs is not: an alert's title,
+a toast, a display title or a filtered list that only a replaced SwiftUI view computes, or any
+string restated in the adapter. Move it to the model, where the view and `state()` both read
+it, or leave it out. A UIKit app moves nothing: its controls are live
+([UIKIT.md](UIKIT.md#when-the-app-has-no-model-layer)).
+
+`actions()` lists what a user could do here now: an action is offered only while its control is
+visible and enabled. One the UI would hide or disable is absent, not present and failing.
+
+**An action legal only for some arguments** (upvote this row but not that one, an Add button
+disabled while its field is empty) is one action that takes the argument, offered while any
+argument is legal. `state()` reports per row the fact the view reads to show the control
+(`"canUpvote": true`), and the handler checks that same fact before it calls the app, throwing
+`invalidArgument` that names the row. That check is the adapter's, not the app's
+([Errors](#errors)). An inline spec is built on every call, so a small set can be its
+`allowed:`; a catalog entry is static.
 
 ```swift
 enum CounterRoute: String { case counter, settings }
@@ -168,7 +186,7 @@ After the type, the constraints, each only on the kinds it applies to:
 
 The bounds are inclusive, and either may be set alone: `'value' must be at least 1, got 0`,
 `'value' must be at most 10, got 11`. `minLength` counts Swift `Character`s as given: nothing
-is trimmed, so `" "` meets `minLength: 1`, and a rule about blank text stays in the handler. With
+is trimmed, so `" "` meets `minLength: 1`, and a rule about blank text stays in the app. With
 `allowed` too, `allowed` is checked first. A client reads the constraints from the action's spec, so
 it learns the valid values without failing; a client older than 1.0.0 ignores them, and
 the session still enforces them.
@@ -179,11 +197,15 @@ above the `maximum`, or a fractional bound on an integer. The session then refus
 with `invalidDeclaration` (see [Problems](#problems-invaliddeclaration)).
 
 CounterApp's `set-step` declares `ParameterSpec("value", .integer, minimum: 1, maximum: 10)`
-(from its `1...10`), so the session refuses `value=0` and a client sees the range. Values
-that depend on the model (an order id, an index into today's list) and rules across parameters
-stay in the handler: throw `invalidArgument`. A title that must not be empty is
-`ParameterSpec("title", .string, minLength: 1)`: the session refuses `""` before the handler, and
-with a catalog in the map file `test --lint` refuses a scenario that writes it.
+(from its `1...10`), so the session refuses `value=0` and a client sees the range. An
+address that depends on the model (an order id, an index into today's list) cannot be declared:
+the handler throws `invalidArgument` for one that names nothing. A rule the app enforces in
+code (one across parameters, a title its model rejects) is restated neither in a handler nor
+in a `ParameterSpec`: the handler passes the value on, and the app's refusal is `actionFailed`
+([Errors](#errors)). Declare only what the UI cannot send: where Add is disabled while the
+field is empty, `ParameterSpec("title", .string, minLength: 1)` makes the session refuse `""`
+before the handler, and with a catalog in the map file `test --lint` refuses a scenario that
+writes it.
 
 `headless exec perform set-step value=3` reads the current screen's parameters first and converts
 `3` to the declared kind, so the command line can type text; a scenario writes JSON values.
@@ -219,8 +241,8 @@ A failed command still answers with the whole current screen, plus `ok: false` a
 | `unknownAction` | the session | `perform` names an action the current screen does not offer now. |
 | `unknownCondition` | the session | `wait` names a condition neither the app nor the built-in `route` defines. |
 | `unreachable` | the session | `goto`: no offered action, or several, has that route as its single outcome, or the one that does has a required parameter. |
-| `invalidArgument` | the session, `Arguments`, a handler | An argument the parameters refuse (its name, its presence, its type, `allowed` or the bounds); a `wait` timeout that is not positive or exceeds 600 s; a route the navigation map does not declare, in `goto` or `wait route`; a handler refusing a value. |
-| `actionFailed` | the session | A handler or a wait condition threw an error that is not a `HeadlessError`. The message is the error's `LocalizedError.errorDescription` when it has one, the text the app would show; otherwise `String(describing: error)`. A session's `settle` that throws such an error answers `settle failed: …`. |
+| `invalidArgument` | the session, `Arguments`, a handler | An argument the parameters refuse (its name, its presence, its type, `allowed` or the bounds); a `wait` timeout that is not positive or exceeds 600 s; a route the navigation map does not declare, in `goto` or `wait route`; a handler whose argument names nothing (no row at that index). |
+| `actionFailed` | the session, a handler | App code refused, and the handler threw it; or a handler or a wait condition threw an error that is not a `HeadlessError`. The message is the error's `LocalizedError.errorDescription` when it has one, the text the app would show; otherwise `String(describing: error)`. A session's `settle` that throws such an error answers `settle failed: …`. |
 | `undeclaredTransition` | the session | An action's handler returned and the app landed on a route the action does not declare. The message names the outcome to add; for a landing on the route the action ran on, it says the move did not happen. |
 | `invalidDeclaration` | the session | The adapter's declaration is wrong: the navigation map has problems, a live action's spec is not where the map says it must be or does not resolve, or a wait condition's parameters are invalid. Refused before any handler runs. |
 | `timeout` | the session | A `wait` condition did not hold within the timeout. Also what `HeadlessUIKit.settle` throws when UIKit does not settle. |
@@ -229,9 +251,20 @@ A failed command still answers with the whole current screen, plus `ok: false` a
 | `busy` | the transport | Another client is connected: one controller at a time. In the hello's error line, then the connection closes. |
 
 A handler throws a `HeadlessError` to choose the code, and the client receives it unchanged.
-Usually that is `invalidArgument`: the input is refused and nothing happened. Any other error a
-handler throws becomes `actionFailed`. Throw neither a transport code nor `undeclaredTransition`:
-the client would read it as something the kit detected.
+One rule chooses between the two a handler uses: **a refusal made by app code is
+`actionFailed`**, with the text the app shows. `invalidArgument` is the session's, for a
+declared parameter the arguments break, and the adapter's only for an address it cannot resolve
+(no row at that index, a malformed id), before any app code ran. Business validation is never
+re-implemented in a handler. Any other error a handler throws becomes `actionFailed`. Throw neither a transport
+code nor `undeclaredTransition`: the client would read it as something the kit detected.
+
+**What a refusal proves.** An `invalidArgument` from the session (a declared `allowed`,
+`minLength` or bound) or from the adapter's own check never reached the app: a scenario that
+expects it tests the kit or the adapter. A declared constraint also replaces the app's check,
+since the model's validation never sees the value. Declare what the UI enforces by construction
+(a stepper's range, a picker's cases); a rule the app enforces in code, and a scenario should
+prove, stays undeclared, so that app code refuses
+([SCENARIOS.md](SCENARIOS.md#expectations)).
 
 **An operation the app refuses, or a load that ends on an error screen.** Do both: the handler
 throws `HeadlessError(.actionFailed, <the text the app shows>)` (or rethrows the stored error),
@@ -395,7 +428,52 @@ only compares what `read` returns. What `read` returns is the whole contract:
 - **It stays changed.** A flag that flips `false → true → false` between two polls is never seen
   to differ: do not read `isLoading`; put it in `until`.
 - An idempotent action, which leaves every value as it was, has nothing to read: add a counter
-  to the model, or await the method.
+  to the model, under `#if DEBUG`
+  ([gated](../README.md#what-you-add-for-headless-must-be-gated)), or await the method.
+
+An app with no per-attempt counter can read a **composite**, several values of which the
+operation always changes at least one:
+
+```swift
+guard try await HeadlessWait.untilChanged(
+	timeout: .seconds(10),
+	{ [String(feed.posts.count), feed.posts.last?.id ?? "", feed.errorMessage ?? ""] },
+	after: { feed.loadNextPageTapped() },
+	until: { feed.isLoading == false }
+) else { throw HeadlessError(.timeout, "the next page did not load within 10 s") }
+```
+
+It fits an operation that cannot end as it began (a page appended, a row added). One that can
+(a refresh that returns the same list, a retry with the same error) has no fingerprint: add the
+counter.
+
+**Three wait traps**, in a handler's wait and in a wait condition alike:
+
+- **The wrong store.** A `persisted` condition that reads `UserDefaults` while the feature
+  writes elsewhere (the iCloud key-value store, a database) holds at once and proves nothing.
+  Read the store the feature writes.
+- **A condition a concurrent effect can un-satisfy.** "The last fetch was for the selected day"
+  turns false for good when the action starts two fetches and the other one ends last. Counting
+  fetches does not repair it: "as many finished as started" holds before the first one starts,
+  and again after a stale one overwrote the result. Wait for this request's own result: a
+  token the model raises per request, and a result that says which request and which day it
+  answers.
+
+  ```swift
+  // In the model:  request += 1; let mine = request
+  //                Task { loaded = (request: mine, day: day, events: await fetch(day)) }
+  guard try await HeadlessWait.untilChanged(
+  	timeout: .seconds(15),
+  	{ store.request },
+  	after: { store.select(day) },
+  	until: { store.loaded?.request == store.request && store.loaded?.day == day }
+  ) else { throw HeadlessError(.timeout, "the selected day's events did not arrive within 15 s") }
+  ```
+
+  A timeout here with the fetches over is the app's bug: an older result replaced the newer.
+- **An app that never rests.** "Nothing is in flight" holds at once between two moves of a game
+  the computer plays against itself, and never where something always runs. Wait for a named
+  result (the move count reached N), not for rest.
 
 The kit does not wait for "the tasks this action started": that needs Task introspection or
 swizzling, and it uses neither. [UIKIT.md](UIKIT.md#settling) has the pattern for a control.
@@ -1059,4 +1137,4 @@ Against the release candidates before it, for an adapter written for one of them
 | `RouteDeclaration(..., transitions:)` | `RouteDeclaration(..., actions:, appMoves:)` |
 | `ActionSpec(name:summary:parameters:navigatesTo:)` | `ActionSpec(_:summary:parameters:outcomes:)` |
 | `action.spec` | `action.name`; the effective spec is what the session's responses list |
-| a hand-written range or value check | `ParameterSpec(..., allowed:)`, `minimum:`, `maximum:` |
+| a hand-written check of what the UI cannot send (a stepper's range, a picker's cases) | `ParameterSpec(..., allowed:)`, `minimum:`, `maximum:`; a rule of the app's stays in the app ([Errors](#errors)) |
