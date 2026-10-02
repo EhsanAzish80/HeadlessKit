@@ -320,8 +320,14 @@ struct HeadlessSimulator: Sendable {
 		   modified.timeIntervalSince1970 < since.timeIntervalSince1970.rounded(.down) {
 			return nil
 		}
-		// A scenario's name may hold anything; a file name may not.
-		let part = label.map { name in String(name.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }) + "." } ?? ""
+		// A scenario's name may hold anything and be any length; a file name may not. The readable
+		// part is bounded, and a checksum of the whole name keeps two names apart that read alike
+		// once cleaned (`login/password`, `login_password`).
+		let part = label.map { name -> String in
+			let readable = String(name.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }.prefix(60))
+			let checksum = name.utf8.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
+			return "\(readable)-\(String(checksum, radix: 16))."
+		} ?? ""
 		let copy = environment.keptLogs.appendingPathComponent("\(deviceName).\(part)\(Self.stderrLog)")
 		do {
 			try FileManager.default.createDirectory(at: environment.keptLogs, withIntermediateDirectories: true)
@@ -524,12 +530,17 @@ struct HeadlessSimulator: Sendable {
 					return (client, hello)
 				} catch let error as HeadlessTransportError where error.kind == .notRunning {
 					lastError = error
+				} catch let error as HeadlessTransportError where error.kind == .closed || error.kind == .connectionFailed {
+					// A server that stops while it is greeted closes its connections, removes its
+					// endpoint and then says why. Its reason, once published, is the answer; until then
+					// this is waited on like an app that is not listening yet, within the same deadline.
+					try refuseIfPublished()
+					lastError = error
 				} catch {
-					// A server that stopped while it was read or greeted removes its endpoint and then
-					// says why: its reason, when it has published one, is the answer, not this error.
+					// Anything else (an endpoint file that vanished or does not decode): the app's
+					// reason when it has one, else waited on if the file is gone, else the error.
 					try refuseIfPublished()
 					guard FileManager.default.fileExists(atPath: file.path) == false else { throw error }
-					// The endpoint went away meanwhile: the status, or the exit, shows on a later turn.
 					lastError = error
 				}
 			}

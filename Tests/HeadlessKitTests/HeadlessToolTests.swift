@@ -1497,8 +1497,13 @@ final class HeadlessSimulatorTests: XCTestCase {
 		let passing = try scenario("passing", step: #""goto": "drawer""#)
 		let failing = try scenario("failing", step: #""goto": "settings""#)
 		let log = try writeDeviceLog("fixtures: no fixture for GET /timeline\n")
-		// Named after the scenario: a second failure on the same device does not replace this copy.
-		let copy = keptLogs.appendingPathComponent("headless-a.failing.stderr.log")
+		// Written "after" every run below begins, whatever second the clock is in: the fake launcher
+		// writes nothing, and a log older than its scenario is not kept (checked at the end).
+		try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(600)], ofItemAtPath: log.path)
+		// Named after the scenario, with a checksum of its name: a second failure on the same device
+		// does not replace this copy, and two names that clean to the same text stay apart.
+		let checksum = "failing".utf8.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
+		let copy = keptLogs.appendingPathComponent("headless-a.failing-\(String(checksum, radix: 16)).stderr.log")
 		func run(_ files: [String]) async -> [String] {
 			let output = OutputLines()
 			var environment = environment(exitingProcesses(stderr: ""), output)
