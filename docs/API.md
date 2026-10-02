@@ -24,7 +24,8 @@ The app as the session drives it. `@MainActor` and `AnyObject`: a class, read on
 
 `currentScreen()` derives the screen from the app's own state on every call. Keep no separate
 navigation stack in the adapter: it would drift from the app. In a SwiftUI app served with
-`.headless`, views do not run in headless mode, so every navigation fact the adapter reads (a
+`.headless`, views do not run in headless mode (unless the launch keeps them,
+[`-headlessViews live`](#views-replaced-or-live)), so every navigation fact the adapter reads (a
 selected tab, a navigation path, a sheet's flag) must live in a model, not in a view's `@State`.
 (A UIKit app keeps its views and reads the route from its view controllers:
 [UIKIT.md](UIKIT.md#derive-the-route-from-the-controllers).) CounterApp keeps its sheet's flag in
@@ -495,6 +496,27 @@ A `HeadlessError` that `settle` throws is the action's error as it is, its code 
 `settle failed: …`. It does not wait for a `Task` a
 handler started; that is `HeadlessWait.untilChanged`, in the handler.
 
+### Views: replaced or live
+
+What `.headless` does with the view it is applied to is the launch's choice, `-headlessViews`
+([HeadlessLaunch](#headlesslaunch)); both modifiers take it, and their signatures do not change.
+
+| `-headlessViews` | The view | The session's `settle` when you pass none |
+|-|-|-|
+| `replaced`, or absent | Discarded: a `HeadlessServerView` stands in its place and nothing of it runs. | None: a response is read as soon as the handler returns. |
+| `live` | Kept and mounted; the server view is behind it, hidden. Its `.task`, `.onAppear` and `.onDisappear` run as the model navigates. | On iOS, `HeadlessUIKit.settle()`: until no view controller is in transition. Elsewhere, `HeadlessWait.mainQueueDrained()`. |
+
+A `settle:` you pass is the session's in both modes. The mode is read only when the modifier's
+`when` is true; `HeadlessServerView` used directly is always the status line. `HeadlessKitUI`
+links `HeadlessKitUIKit` for that wait, so an app that links the first needs nothing more.
+
+In `live`, handlers only change the model: calling a lifecycle body from a handler, or from the
+`application` closure, runs it twice. Each navigating command takes the transition's time, about
+0.5 s. View `@State` stays out of the adapter's reach, and a screen covered by a push runs
+`.onAppear` and `.task` again on the pop back. The README's
+[Keep the views](../README.md#keep-the-views--headlessviews-live) has the full list, with what
+was not tested.
+
 `HeadlessStatus` is what the view shows, one line. It is one type for both in-app products,
 declared in `HeadlessKitTransport`; `HeadlessKitUI.HeadlessStatus` and
 `HeadlessKitUIKit.HeadlessStatus` are type aliases of it, so `import HeadlessKitUI` or
@@ -584,12 +606,16 @@ How the process was launched, read from its arguments. It is declared in `Headle
 - `-interface headless` asks for headless mode; `-interface ui`, or none, is the UI. The last one
   wins.
 - `-headlessAppMoves oneHop|off` sets `AppMoves`, read only in headless mode; absent is `oneHop`.
+- `-headlessViews replaced|live` sets `HeadlessViews`, read only in headless mode; absent is
+  `replaced`. The last one wins. `live` keeps a SwiftUI app's views mounted beside the server
+  ([Views: replaced or live](#views-replaced-or-live)). The `headless` tool does not set it: pass
+  it in a launch block's `arguments`.
 
 | Member | Meaning |
 |-|-|
-| `HeadlessLaunch.current` | This process's launch, read once. A malformed `-interface` or `-headlessAppMoves`, or headless mode in an XCTest host, stops the process with the reason (`fatalError`): a run on a misread configuration would pass or fail for the wrong reason. |
+| `HeadlessLaunch.current` | This process's launch, read once. A malformed `-interface`, `-headlessAppMoves` or `-headlessViews`, or headless mode in an XCTest host, stops the process with the reason (`fatalError`): a run on a misread configuration would pass or fail for the wrong reason. |
 | `HeadlessLaunch.isRequested` | `current.isRequested`: whether this process runs headless. |
-| `isRequested`, `appMoves` | The launch's two facts. |
+| `isRequested`, `appMoves`, `views` | The launch's facts. `init(isRequested:appMoves:)` makes one with replaced views; `init(isRequested:appMoves:views:)` names the mode. |
 | `arguments` | The launch arguments that ask for this launch, as a host passes them; `[]` for a UI launch. |
 | `init(arguments:environment:)` | Reads a launch, throwing `HeadlessRefusal` where `current` stops. |
 

@@ -27,11 +27,21 @@ extension Counter: HeadlessApplication {
 	}
 }
 
+extension Counter {
+	/// What only the views' own lifecycle callbacks write. No handler below calls those methods:
+	/// with live views that would count twice, and without them nothing should count.
+	var viewsState: JSONValue {
+		["appeared": .bool(hasAppeared), "settingsShown": .number(Double(settingsShown)), "settingsHidden": .number(Double(settingsHidden))]
+	}
+}
+
 /// What the main view shows, and what its buttons do, calling the same model methods.
 struct CounterScreen: HeadlessScreen {
 	let counter: Counter
 	var route: Route { Route(CounterRoute.counter) }
-	func state() -> JSONValue { ["count": .number(Double(counter.count)), "step": .number(Double(counter.step))] }
+	func state() -> JSONValue {
+		["count": .number(Double(counter.count)), "step": .number(Double(counter.step)), "views": counter.viewsState]
+	}
 
 	/// What the screen can offer and how each action can end: the map's catalog for this route.
 	static let catalog: [ActionSpec] = [
@@ -57,7 +67,7 @@ struct CounterScreen: HeadlessScreen {
 struct SettingsScreen: HeadlessScreen {
 	let counter: Counter
 	var route: Route { Route(CounterRoute.settings) }
-	func state() -> JSONValue { ["step": .number(Double(counter.step))] }
+	func state() -> JSONValue { ["step": .number(Double(counter.step)), "views": counter.viewsState] }
 
 	static let catalog: [ActionSpec] = [
 		ActionSpec("set-step", summary: "How much increment adds, 1 to 10.",

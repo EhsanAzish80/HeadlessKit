@@ -254,7 +254,7 @@ A3-1. [API] [major] No notion of time or of a screen appearing
   second at a time, because `TestClock.advance` runs off the main actor. The same clock serves the app's
   0.4 s sleeps, so the delete and save handlers advance the clock once a sleep has started.
 - Suggested fix: a per-screen `task` hook that mirrors SwiftUI `.task`, plus a documented readiness pattern for clock-driven apps.
-- Status: open (a per-screen lifecycle hook is deferred past 1.0.0; README "What .headless replaces" documents the readiness and dependency pattern).
+- Status: fixed in 1.2.0 for the screen lifecycle, without a hook: `-headlessViews live` keeps the views mounted, so their own `.task` runs (README "Keep the views"). The clock stays the adopter's to substitute (README "Timers").
 
 A3-2. [README] [major] `.headless` also removes view-owned effects
 - Needed: delete and save to leave the app on the screen the UI would show.
@@ -433,7 +433,7 @@ A4-2. [README] [major] On-appear and launch-time loads have no documented home
 - Docs said: "Move them into the model, or have the adapter's handlers do the same", and "A generic per-screen lifecycle hook, a headless `.task`, is not part of 1.0.0."
 - What it took: about 3 minutes of design. The launch-time load starts in the adapter's `init` (inside `application`), with a wait condition for scenarios; `open-country` and `open-deep-link` each await the details load; `reload-details` repeats the view's Retry. The loading and failed screens cannot be observed, so the adapter derives `detailsLoaded` from the database.
 - Suggested fix: a worked example of a view-owned load (where the launch-time load starts, what a handler awaits, what stays unobservable). Later, a per-screen hook so an arrival's load is declared once.
-- Status: partly fixed in 1.1.0 (README "Loads on appear, on disappear and at launch": where the launch-time load starts, what a handler awaits, what stays unobservable); the per-screen hook is open, as A3-1.
+- Status: partly fixed in 1.1.0 (README "Loads on appear, on disappear and at launch": where the launch-time load starts, what a handler awaits, what stays unobservable); the per-screen hook was refused; `-headlessViews live` (1.2.0) runs the views' own callbacks instead, as A3-1.
 
 A4-3. [README] [minor] Install describes the Xcode GUI only
 - Needed: add the package to an `.xcodeproj` from the command line.
@@ -633,7 +633,7 @@ A6-1. [API] [major] View lifecycle effects are re-enacted by hand, and nothing c
 - Docs said: README "What `.headless` replaces": move view-owned effects into the model, "or have the adapter's handlers do the same"; "A generic per-screen lifecycle hook, a headless `.task`, is not part of 1.0.0."
 - What it took: the handlers call the bodies: `start-meeting` awaits the `.task` body, `tick` and `back` call the `.onDisappear` body after the pop, and `back` from detail calls the list's load. That SwiftUI runs `.onAppear` on a pop and `.onDisappear` after a self-dismiss is my reading; a headless run cannot confirm it. It decides real results here: a finished meeting is recorded twice, and going back to the list drops the unsaved history. About 10 minutes, plus the residual risk.
 - Suggested fix: a "lifecycle parity" section listing the callbacks an adapter usually re-enacts, with the advice to cover each by one UI test; later, enter and leave hooks per route so those bodies have one home the session calls.
-- Status: open (the same gap as A3-1: 1.x has no lifecycle hook. README "Loads on appear, on disappear and at launch" documents the pattern and says the kit cannot verify the copy).
+- Status: fixed in 1.2.0 (`-headlessViews live`: the views stay mounted and run their own callbacks, so the handlers call none. Run on this app: a pop ran `.onDisappear` once, a pop to the list ran its `.onAppear`, and a meeting that ran out dismissed itself and ran `.onDisappear` once. The default mode still needs the hand-called copy).
 
 A6-2. [README] [major] The README at tag `v1.0.0` still installs `1.0.0-rc.3`
 - Needed: the version to pin and the tag to clone.

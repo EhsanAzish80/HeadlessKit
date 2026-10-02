@@ -1,0 +1,24 @@
+{
+	"schemaVersion": 1,
+	"name": "live-views",
+	"installations": { "a": { "launch": { "arguments": ["-headlessViews", "live"] } } },
+	"steps": [
+		{ "name": "the main view's .onAppear ran", "on": "a",
+			"expect": [ { "route": "counter" }, { "equals": { "pointer": "/state/views/appeared", "value": true } } ] },
+		{ "name": "the sheet's .task ran once", "on": "a", "perform": { "action": "open-settings" },
+			"expect": [ { "route": "settings" }, { "equals": { "pointer": "/state/views/settingsShown", "value": 1 } },
+				{ "equals": { "pointer": "/state/views/settingsHidden", "value": 0 } } ] },
+		{ "on": "a", "perform": { "action": "set-step", "arguments": { "value": 3 } },
+			"expect": [ { "equals": { "pointer": "/state/step", "value": 3 } } ] },
+		{ "name": "the sheet's .onDisappear ran before the response", "on": "a", "perform": { "action": "done" },
+			"expect": [ { "route": "counter" }, { "equals": { "pointer": "/state/views/settingsHidden", "value": 1 } } ] },
+		{ "name": "once per appearance", "on": "a", "perform": { "action": "open-settings" },
+			"expect": [ { "equals": { "pointer": "/state/views/settingsShown", "value": 2 } } ] },
+		{ "on": "a", "perform": { "action": "done" },
+			"expect": [ { "equals": { "pointer": "/state/views/settingsShown", "value": 2 } },
+				{ "equals": { "pointer": "/state/views/settingsHidden", "value": 2 } } ] },
+		{ "name": "a deep link raises the real sheet", "on": "a", "openURL": "counter://settings?step=4" },
+		{ "on": "a", "wait": { "condition": "route", "arguments": { "route": "settings" } },
+			"expect": [ { "equals": { "pointer": "/state/step", "value": 4 } } ] }
+	]
+}

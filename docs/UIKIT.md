@@ -5,7 +5,8 @@ controllers, and the adapter drives them through what their controls call. Nothi
 so no navigation state has to move into a model: the adapter reads the route from the controllers
 on screen.
 
-This differs from SwiftUI's `.headless`, which removes the views. The README's "views do not run"
+This differs from SwiftUI's `.headless`, which removes the views unless the launch passes
+`-headlessViews live` (README, "Keep the views"). The README's "views do not run"
 rule, and its advice to move navigation into a model, are for `.headless` only.
 
 `Examples/UIKitCounterApp` is the worked example: a navigation stack, a pushed screen, an alert, a

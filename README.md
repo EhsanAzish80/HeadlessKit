@@ -20,7 +20,9 @@ iOS 17 and macOS 14 or later, for the whole app target ([Install](#install)); Sw
 (Xcode 16.3 or later).
 
 The two kinds of app are driven differently. In a SwiftUI app, `.headless` replaces the views with
-one status line, so the views do not run and the adapter drives the model. A UIKit app keeps its
+one status line, so the views do not run and the adapter drives the model; launched with
+`-headlessViews live`, it keeps them and their lifecycle callbacks run
+([Keep the views](#keep-the-views--headlessviews-live)). A UIKit app keeps its
 views on screen, and the adapter drives the live view controllers: see
 [docs/UIKIT.md](docs/UIKIT.md).
 
@@ -556,8 +558,60 @@ HeadlessAction("back") { [library] _ in
   error), so `state()` can report how it ended.
 - **What the kit cannot check.** Nothing verifies that the adapter calls the same methods, in the
   same order, as the views do: which pops run `.onAppear`, whether `.onDisappear` runs after a
-  self-dismiss. The copy is yours to keep true; cover each such callback with one UI test. 1.x has
-  no per-screen lifecycle hook, a headless `.task`, yet.
+  self-dismiss. The copy is yours to keep true; cover each such callback with one UI test, or
+  run the views themselves: [Keep the views](#keep-the-views--headlessviews-live).
+
+### Keep the views: `-headlessViews live`
+
+Everything above is the default mode, `replaced`. A launch that also passes
+`-headlessViews live` keeps the views `.headless` is applied to and serves beside them. The
+server view sits behind them, hidden, and the screen shows the app's real UI. SwiftUI then mounts
+each destination as the model navigates, and the views' own `.task`, `.onAppear` and
+`.onDisappear` run: for a push, a pop, a sheet coming up and going away, and a view that dismisses
+itself. The adapter no longer re-enacts them.
+
+The call site does not change. The mode is a launch argument, so it goes in a launch block: the
+project's, in [headless.json](#headlessjson), or one scenario's:
+
+```json
+{ "app": "…", "launch": { "arguments": ["-headlessViews", "live"] } }
+```
+
+`-headlessViews replaced`, or no argument, is the default. Any other value stops the launch with
+the reason. Examples/CounterApp's `live-views` scenario runs this way, and asserts on counters
+that only its sheet's `.task` and `.onDisappear` write.
+
+What holds in this mode, and what it costs:
+
+- **An adapter is written for one mode.** With live views, a handler changes the model and stops:
+  it must not call a lifecycle body, and the `application` closure must not start the root view's
+  load, or that work runs twice. With replaced views they must, as above. An adapter that serves
+  both branches on `HeadlessLaunch.current.views`.
+- **The session waits for the transition.** `.onAppear` and `.task` of a destination run within
+  milliseconds of the model change, but `.onDisappear` of a popped or dismissed view runs when
+  the transition ends, about half a second later. So without a `settle:` of your own, a live
+  session awaits `HeadlessUIKit.settle()` after each handler: the response of a pop already
+  shows what `.onDisappear` wrote. Each navigating command costs that transition, about 0.5 s.
+  A `settle:` you pass replaces it; `HeadlessWait.mainQueueDrained()` alone is not enough here,
+  and commands sent faster than the transitions then coalesce (25 sheet flips showed one sheet).
+- **View `@State` stays unreadable.** The kit still reads only what the adapter reads. State may
+  now stay in a view when no scenario asserts on it and no action sets it (a running meeting's
+  timer, say); a form's fields, or anything `state()` reports, still move to a model
+  ([When the state is in the views](#when-the-state-is-in-the-views)). Navigation still lives in
+  a model: the handler pushes by changing it.
+- **A covered screen runs again.** A screen under a pushed one gets `.onDisappear`, and its
+  `.task` is cancelled, when the push ends; on the pop back it gets `.onAppear` and a new
+  `.task`. That is what a person's taps cause too, and a load written for one appearance runs
+  again.
+- **Work a `.task` starts and does not finish** before the transition ends (a network load) is
+  not waited for. Give it a wait condition, or have the handler use `HeadlessWait.untilChanged`.
+- **The app must be frontmost.** Transitions do not run in a backgrounded scene.
+- **Not tested.** `@Query` and SwiftData, `@FocusState` and the keyboard, alerts and confirmation
+  dialogs, `fullScreenCover`, `TabView`, `NavigationSplitView`, more than one window, a runtime
+  other than iOS 27 in the Simulator (a device, macOS), and a transition longer than the
+  settle's 10 s timeout. It was run on a `NavigationStack` with a path in a model,
+  `.sheet(item:)` and `.sheet(isPresented:)`.
+
 
 ### When the state is in the views
 
@@ -885,7 +939,7 @@ version, so they hold at both. CI runs it again on the pushed tag.
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 502 tests, none skipped
+scripts/test.sh                     # swift test, at least 512 tests, none skipped
 scripts/check-example.sh            # builds CounterApp and runs its scenarios in the Simulator
 scripts/check-example.sh UIKitCounterApp             # the same for the UIKit example
 scripts/check-example-footprint.sh                   # builds CounterApp in Debug and Release; checks the Release footprint
