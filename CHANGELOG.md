@@ -20,6 +20,15 @@ any unknown key is.
   `"stage": {}` opts a scenario out of the fixtures. The block is checked when `headless.json`
   is read, before a build. `up` prints the block the launch used as `launch`, with `environment`
   as the variables' names only.
+- **`HeadlessWait.untilChanged(timeout:pollInterval:_:after:until:)`**: reads a value, runs a
+  trigger, and waits until the value differs and a completion holds. For a control that starts a
+  `Task`: a condition that already held from the last attempt no longer passes. The value must
+  be specific to the operation and stay changed (an attempt counter, not `isLoading`). Waiting
+  for "the tasks this action started" stays refused: it needs Task introspection.
+- **`settle:` on the SwiftUI entries.** `.headless(when:endpointFile:onStatus:settle:application:)`
+  and `HeadlessServerView(appMoves:endpointFile:onStatus:settle:application:)` make a session
+  that awaits `settle` after each action's handler, as `HeadlessUIKit.serve` always did. The
+  overloads without it are unchanged.
 
 ## 1.1.0 (2026-10-02)
 

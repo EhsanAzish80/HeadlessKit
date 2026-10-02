@@ -263,7 +263,7 @@ rather than waited out.
 
 ## HeadlessWait
 
-Two waits for a handler whose effect is not something it can `await`.
+Three waits for a handler whose effect is not something it can `await`.
 
 ```swift
 public enum HeadlessWait {
@@ -272,6 +272,15 @@ public enum HeadlessWait {
 		timeout: Duration,
 		pollInterval: Duration = .milliseconds(50),
 		_ condition: @MainActor () throws -> Bool
+	) async throws -> Bool
+
+	@MainActor
+	public static func untilChanged<V: Equatable>(
+		timeout: Duration,
+		pollInterval: Duration = .milliseconds(50),
+		_ read: @MainActor () -> V,
+		after trigger: @MainActor () throws -> Void,
+		until done: @MainActor () throws -> Bool = { true }
 	) async throws -> Bool
 
 	@MainActor
@@ -321,11 +330,41 @@ To drain after every handler without writing it in each, give the session a `set
 
 **Work started in a `Task`.** Neither `mainQueueDrained()` nor a session's `settle` waits for
 Swift concurrency: a handler that triggers `Task { await model.save() }` returns before the save.
-Await the model's async method directly when the handler can call it; otherwise wait with
-`until` for a condition this attempt changes. A condition that already held before the trigger
-("not loading, and an error is shown", true since the last attempt) returns at once with the old
-result: read a count or a value before the trigger and wait until it differs.
-[UIKIT.md](UIKIT.md#settling) has the pattern for a control.
+Await the model's async method directly when the handler can call it. Otherwise the handler
+waits for a condition, and `until` alone has a trap: a condition that already held before the
+trigger ("not loading, and an error is shown", true since the last attempt) returns at once with
+the old result.
+
+`untilChanged` closes it. It reads a value, runs `trigger`, and polls until the value differs
+from what it read **and** `done` holds; the changed value proves this attempt started, `done`
+that it ended. It returns `false` on timeout, like `until`, and throws what `trigger` or `done`
+throws.
+
+```swift
+HeadlessAction("save") { [model] _ in
+	guard try await HeadlessWait.untilChanged(
+		timeout: .seconds(10),
+		{ model.saveAttempts },                  // raised once per save, never lowered
+		after: { model.saveTapped() },           // starts a Task and returns
+		until: { model.isSaving == false }
+	) else { throw HeadlessError(.timeout, "the save did not finish within 10 s") }
+	return nil
+}
+```
+
+It works the same for an `@Observable` model, a `@Published` property and a UIKit outlet: it
+only compares what `read` returns. What `read` returns is the whole contract:
+
+- **Specific to the operation.** An attempt counter, the identity of a result, a revision. A
+  value something else also changes (a clock, a shared `lastUpdated`) satisfies the wait without
+  this trigger having done anything.
+- **It stays changed.** A flag that flips `false → true → false` between two polls is never seen
+  to differ: do not read `isLoading`; put it in `until`.
+- An idempotent action, which leaves every value as it was, has nothing to read: add a counter
+  to the model, or await the method.
+
+The kit does not wait for "the tasks this action started": that needs Task introspection or
+swizzling, and it uses neither. [UIKIT.md](UIKIT.md#settling) has the pattern for a control.
 
 ## Responses and execution
 
@@ -377,12 +416,28 @@ extension View {
 		onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
 		application: @escaping @MainActor () throws -> any HeadlessApplication
 	) -> some View
+
+	func headless(
+		when requested: Bool = HeadlessLaunch.isRequested,
+		endpointFile: URL = HeadlessEndpoint.defaultFile,
+		onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
+		settle: @escaping @MainActor () async throws -> Void,
+		application: @escaping @MainActor () throws -> any HeadlessApplication
+	) -> some View
 }
 
 HeadlessServerView(
 	appMoves: AppMoves = HeadlessLaunch.current.appMoves,
 	endpointFile: URL = HeadlessEndpoint.defaultFile,
 	onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
+	application: @escaping @MainActor () throws -> any HeadlessApplication
+)
+
+HeadlessServerView(
+	appMoves: AppMoves = HeadlessLaunch.current.appMoves,
+	endpointFile: URL = HeadlessEndpoint.defaultFile,
+	onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
+	settle: @escaping @MainActor () async throws -> Void,
 	application: @escaping @MainActor () throws -> any HeadlessApplication
 )
 ```
@@ -415,9 +470,19 @@ RootView(container: container)
   process ends. A second window shows the same status. The first view's arguments are the ones
   used.
 
-The session these two make has no `settle`: a response is read as soon as the handler returns.
-A handler whose effect is dispatched to the main queue ends with
-`await HeadlessWait.mainQueueDrained()` ([HeadlessWait](#headlesswait)).
+Without `settle`, the session reads a response as soon as the handler returns, and a handler
+whose effect is dispatched to the main queue ends with `await HeadlessWait.mainQueueDrained()`
+([HeadlessWait](#headlesswait)). The overloads that take `settle` make a session that awaits it
+after every action's handler, before it reads the landing and the screen, so the drain is
+written once:
+
+```swift
+ContentView(model: model)
+	.headless(settle: { await HeadlessWait.mainQueueDrained() }) { AppHeadless(model: model) }
+```
+
+A `settle` that throws fails the action with `actionFailed`. It does not wait for a `Task` a
+handler started; that is `HeadlessWait.untilChanged`, in the handler.
 
 `HeadlessStatus` is what the view shows, one line. It is one type for both in-app products,
 declared in `HeadlessKitTransport`; `HeadlessKitUI.HeadlessStatus` and

@@ -847,7 +847,7 @@ S2-1. [UIKit] [major] `settle` does not cover a control whose target starts a Sw
 - Suggested fix: a UIKIT.md section "A control that starts a Task", naming the stale-condition trap,
   with the pattern; ideally a kit helper, such as a `HeadlessWait` that takes a publisher or an
   "after the next change of" form.
-Status: partly fixed in 1.1.0 (docs/UIKIT.md "A control that starts a Task" and docs/API.md name the stale-condition trap and the `HeadlessWait.until` pattern). Open, design: a kit wait for Swift `Task`s or "the next change".
+Status: partly fixed in 1.1.0 (docs/UIKIT.md "A control that starts a Task" and docs/API.md name the stale-condition trap and the `HeadlessWait.until` pattern). A kit wait for "the next change": fixed in 1.2.0 (`HeadlessWait.untilChanged(timeout:pollInterval:_:after:until:)` snapshots a value, runs the trigger and waits until it differs and the work is over; `settle:` on `.headless` and `HeadlessServerView`). Finding the `Task`s an action started is refused: it needs Task introspection.
 
 S2-2. [UIKit] [minor] The root view controller does not exist yet when `serve` runs in a coordinator app with a scene delegate
 - Needed: where to call `serve` and what the adapter may assume. Here the window exists in

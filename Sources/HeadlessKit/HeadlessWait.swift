@@ -32,6 +32,40 @@ public enum HeadlessWait {
 		}
 	}
 
+	/// Runs `trigger`, then waits until the value `read` returns differs from what it returned just
+	/// before the trigger and `done` holds.
+	///
+	/// For a trigger whose work is not awaited — a control that starts a `Task`, a publisher that
+	/// delivers later — and whose finished state looks like the state before it: "not loading, and
+	/// an error shown" is as true of the last attempt as of this one, so ``until(timeout:pollInterval:_:)``
+	/// on it returns at once with the old result. The changed value proves this attempt started;
+	/// `done` proves it ended.
+	///
+	/// `read` must return something only this operation changes, and keeps changed: an attempt
+	/// counter, a result's identity, a list's revision. A flag that goes `false → true → false`
+	/// between two polls is never seen, and a value something else also changes proves nothing
+	/// about this trigger. `read` is evaluated once before the trigger and on every poll, `done`
+	/// only once the value differs.
+	///
+	/// - Returns: `true` when the value differed and `done` held, `false` on timeout.
+	/// - Throws: whatever `trigger` or `done` throws, and `CancellationError` when the task is
+	///   cancelled. When `trigger` throws, nothing is waited for.
+	@MainActor
+	public static func untilChanged<V: Equatable>(
+		timeout: Duration,
+		pollInterval: Duration = .milliseconds(50),
+		_ read: @MainActor () -> V,
+		after trigger: @MainActor () throws -> Void,
+		until done: @MainActor () throws -> Bool = { true }
+	) async throws -> Bool {
+		let before = read()
+		try trigger()
+		return try await until(timeout: timeout, pollInterval: pollInterval) {
+			guard read() != before else { return false }
+			return try done()
+		}
+	}
+
 	/// One turn of the main queue: returns once everything already enqueued on it has run.
 	///
 	/// For a handler, or a session's `settle`, whose effect is dispatched to the main queue rather

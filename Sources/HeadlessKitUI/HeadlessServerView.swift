@@ -37,7 +37,7 @@ public typealias HeadlessStatus = HeadlessKitTransport.HeadlessStatus
 public struct HeadlessServerView: View {
 
 	private let controller: HeadlessController
-	private let configuration: HeadlessController.Configuration
+	let configuration: HeadlessController.Configuration
 
 	/// - Parameters:
 	///   - appMoves: the session's rule for the app's own moves, by default the launch's
@@ -54,6 +54,23 @@ public struct HeadlessServerView: View {
 		self.init(
 			controller: .shared,
 			configuration: .init(appMoves: appMoves, endpointFile: endpointFile, onStatus: onStatus, application: application)
+		)
+	}
+
+	/// The same, for a session that awaits `settle` after each action's handler, before it reads the
+	/// landing and the screen (`HeadlessSession.settle`): `{ await HeadlessWait.mainQueueDrained() }`
+	/// for an app whose effects are dispatched to the main queue. It does not wait for a `Task` a
+	/// handler started; see ``HeadlessWait/untilChanged(timeout:pollInterval:_:after:until:)``.
+	public init(
+		appMoves: AppMoves = HeadlessLaunch.current.appMoves,
+		endpointFile: URL = HeadlessEndpoint.defaultFile,
+		onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
+		settle: @escaping @MainActor () async throws -> Void,
+		application: @escaping @MainActor () throws -> any HeadlessApplication
+	) {
+		self.init(
+			controller: .shared,
+			configuration: .init(appMoves: appMoves, endpointFile: endpointFile, onStatus: onStatus, settle: settle, application: application)
 		)
 	}
 
@@ -86,6 +103,23 @@ extension View {
 	) -> some View {
 		if requested {
 			HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, application: application)
+		} else {
+			self
+		}
+	}
+
+	/// ``headless(when:endpointFile:onStatus:application:)`` for a session that awaits `settle` after
+	/// each action's handler, as ``HeadlessServerView/init(appMoves:endpointFile:onStatus:settle:application:)``.
+	@ViewBuilder
+	public func headless(
+		when requested: Bool = HeadlessLaunch.isRequested,
+		endpointFile: URL = HeadlessEndpoint.defaultFile,
+		onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
+		settle: @escaping @MainActor () async throws -> Void,
+		application: @escaping @MainActor () throws -> any HeadlessApplication
+	) -> some View {
+		if requested {
+			HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, settle: settle, application: application)
 		} else {
 			self
 		}

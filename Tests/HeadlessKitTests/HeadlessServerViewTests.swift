@@ -9,6 +9,7 @@ import HeadlessKit
 @testable import HeadlessKitTransport
 @testable import HeadlessKitUI
 import Network
+import SwiftUI
 import XCTest
 
 /// The controller behind `HeadlessServerView`: one server per process, started once.
@@ -65,6 +66,36 @@ final class HeadlessServerViewTests: XCTestCase {
 		XCTAssertFalse(controller.status.description.contains(endpoint.token), "the status line never shows the token")
 		let hello = try await HeadlessClient(endpoint: endpoint).connect()
 		XCTAssertEqual(hello.metadata["app"], "counter")
+	}
+
+	// MARK: - settle
+
+	/// The `settle` given to the view is the session's: awaited after an action's handler, before
+	/// the response is read.
+	func testAViewsSettleIsAwaitedAfterEachHandler() async throws {
+		var settled = 0
+		let view = HeadlessServerView(endpointFile: endpointFile, settle: { settled += 1 }, application: counter)
+		XCTAssertNotNil(view.configuration.settle)
+		XCTAssertNil(HeadlessServerView(endpointFile: endpointFile, application: counter).configuration.settle, "the 1.0.0 initializer reads at once")
+		await controller.start(view.configuration)
+		guard case .listening(let endpoint) = controller.status else {
+			return XCTFail("expected listening, got \(controller.status)")
+		}
+		let client = HeadlessClient(endpoint: endpoint)
+		_ = try await client.send(.state)
+		XCTAssertEqual(settled, 0, "reading the screen runs no handler")
+		let response = try await client.send(.perform(action: "increment", arguments: [:]))
+		XCTAssertTrue(response.ok, "\(response)")
+		XCTAssertEqual(settled, 1)
+		await client.close()
+	}
+
+	/// Both spellings compile beside the 1.0.0 ones, which `SourceCompatibility100Tests` holds.
+	func testTheModifierTakesASettle() {
+		let application = counter
+		_ = Text(verbatim: "content").headless(when: false, settle: { await HeadlessWait.mainQueueDrained() }) { application() }
+		_ = Text(verbatim: "content").headless(when: false, endpointFile: endpointFile, onStatus: { _ in }, settle: {}, application: application)
+		XCTAssertEqual(made, 0, "not requested: the application is never made")
 	}
 
 	func testARefusalIsReportedAndPublishesNothing() async {
