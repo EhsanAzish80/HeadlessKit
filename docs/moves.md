@@ -337,6 +337,11 @@ Adapter action coverage: 40 of 42 declared pairs executed.
   attempted but not declared there: meeting/past frob (unknownAction), syncUp cancel (skipped)
 ```
 
+Two more lines are not about pairs: `expected errors refused before a handler ran` lists the
+steps that passed on an error the session's own check produced, by check (`StepReport.rejectedBy`),
+and `app moves never observed` lists the map's app moves no run showed
+([SCENARIOS.md](SCENARIOS.md#--coverage)).
+
 `StepReport` gains two optional fields, `action` (a `perform`'s action name) and `errorCode` (the
 response's error code), so coverage needs no stored response. It is adapter action coverage: it
 says which declared actions the scenarios drove, not which UI controls exist.

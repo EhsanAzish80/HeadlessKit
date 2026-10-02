@@ -219,6 +219,100 @@ final class AdapterActionCoverageTests: XCTestCase {
 		  never executed: home refresh
 		  rejected only: home count (invalidArgument)
 		  skipped only: drawer close
+		  expected errors refused before a handler ran: minimum/maximum (s steps[0]) (the session's check answered, not the app: such a step is no evidence about the app)
 		""")
+	}
+
+	// MARK: - Refused before a handler, and app moves (aiarcheology#1025)
+
+	/// An expected error that the session's own check produced is recorded with the check that
+	/// refused it; one a handler threw is not, whatever its code.
+	func testAStepRecordsWhichCheckRefusedItBeforeAHandlerRan() async throws {
+		let rejecting: @MainActor () -> MoveApp = {
+			let app = self.app()
+			app.screens["home"]?.removeAll { $0.name == "refresh" }
+			app.screens["home"]?.append(HeadlessAction("refresh") { _ in throw HeadlessError(.invalidArgument, "the app said no") })
+			return app
+		}
+		let report = try await run(#"""
+		[ { "perform": { "action": "count", "arguments": { "by": 9 } }, "expect": [ { "error": "invalidArgument" } ] },
+		  { "perform": { "action": "count", "arguments": { "by": "two" } }, "expect": [ { "error": "invalidArgument" } ] },
+		  { "perform": { "action": "count", "arguments": { "times": 2 } }, "expect": [ { "error": "invalidArgument" } ] },
+		  { "perform": { "action": "count" }, "expect": [ { "error": "invalidArgument" } ] },
+		  { "perform": { "action": "pin" }, "expect": [ { "error": "unknownAction" } ] },
+		  { "wait": { "condition": "nope" }, "expect": [ { "error": "unknownCondition" } ] },
+		  { "perform": { "action": "refresh" }, "expect": [ { "error": "invalidArgument" } ] },
+		  { "perform": { "action": "count", "arguments": { "by": 2 } } } ]
+		"""#, make: rejecting)
+		XCTAssertEqual(report.steps.map(\.rejectedBy), [
+			"minimum/maximum", "the type", "an undeclared name", "a missing required value", "unknownAction", "unknownCondition", nil, nil
+		], report.failures.joined(separator: "\n"))
+		XCTAssertNotNil(report.steps[6].execution, "the handler ran: its refusal is the app's")
+		let text = AdapterActionCoverage(map: Self.map, reports: [report]).report()
+		XCTAssertTrue(text.contains("""
+			  expected errors refused before a handler ran: minimum/maximum (s steps[0]), the type (s steps[1]), an undeclared name (s steps[2]), \
+			a missing required value (s steps[3]), unknownAction (s steps[4]), unknownCondition (s steps[5]) (the session's check answered
+			"""), text)
+		XCTAssertFalse(text.contains("steps[6]"), text)
+	}
+
+	/// A refused step that failed its scenario is a failure to fix, not an expected error: it is
+	/// not listed. Neither is a skipped one.
+	func testOnlyExpectedErrorsAreListedAsRefused() {
+		let failed = StepReport(
+			phase: "steps", index: 0, name: nil, installation: "a", command: "perform", route: "home",
+			failures: ["the app answered with an error"], action: "count", errorCode: "invalidArgument",
+			rejectedBy: "allowed", durationSeconds: 0
+		)
+		let coverage = AdapterActionCoverage(map: Self.map, reports: [report([failed])])
+		XCTAssertEqual(coverage.refusedBeforeHandler, [])
+		XCTAssertFalse(coverage.report().contains("refused before"), coverage.report())
+	}
+
+	/// A declared app move is observed when the app is on its origin in one answer and on its
+	/// target when the next command starts, or when an action lands one move past its outcomes.
+	func testDeclaredAppMovesNeverObservedAreListed() {
+		let map = NavigationMap(routes: [
+			RouteDeclaration(route: "launching", summary: "", actions: [], appMoves: [.route("home"), .route("locked")]),
+			RouteDeclaration(route: "home", summary: "", actions: [
+				ActionSpec("save", summary: "", outcomes: [.route("saving")]),
+				ActionSpec("refresh", summary: "")
+			], appMoves: [.route("prompt")]),
+			RouteDeclaration(route: "saving", summary: "", actions: [], appMoves: [.route("saved")]),
+			RouteDeclaration(route: "saved", summary: "", actions: []),
+			RouteDeclaration(route: "prompt", summary: "", actions: []),
+			RouteDeclaration(route: "locked", summary: "", actions: [])
+		])
+		func coverage(_ steps: [StepReport]) -> AdapterActionCoverage {
+			AdapterActionCoverage(map: map, reports: [report(steps)])
+		}
+		let none = coverage([step("wait", route: "home")])
+		XCTAssertEqual(none.observedAppMoves, [], "the first answer has nothing before it")
+		XCTAssertTrue(none.report().hasSuffix("""
+			  app moves never observed: launching → home, launching → locked, home → prompt, saving → saved \
+			(a move is seen between two answers of one installation; one before the first answer is not)
+			"""), none.report())
+
+		let seen = coverage([
+			step("state", route: "launching"),
+			step("wait", route: "home"),
+			// Past its own outcome: `save` ends on `saving`, and the app moved on to `saved`.
+			step("perform", action: "save", route: "saved", execution: ("save", "home"))
+		])
+		XCTAssertEqual(seen.observedAppMoves.map(\.description).sorted(), ["launching → home", "saving → saved"])
+
+		// The handler started on `prompt` though the last answer was on `home`.
+		let between = coverage([step("state", route: "home"), step("perform", action: "x", route: "prompt", execution: ("x", "prompt"))])
+		XCTAssertEqual(between.observedAppMoves.map(\.description), ["home → prompt"])
+
+		// A relaunch starts again: where the app was before it says nothing.
+		let relaunched = coverage([step("state", route: "launching"), step("relaunch", route: "home")])
+		XCTAssertEqual(relaunched.observedAppMoves, [])
+		// A move the map does not declare is not an app move, and an action's own landing is not one.
+		let own = coverage([step("state", route: "home"), step("perform", action: "save", route: "saving", execution: ("save", "home"))])
+		XCTAssertEqual(own.observedAppMoves, [])
+
+		let all = AdapterActionCoverage(map: Self.map, reports: [report([step("state", route: "home")])])
+		XCTAssertFalse(all.report().contains("app moves"), "a map without app moves says nothing about them")
 	}
 }
