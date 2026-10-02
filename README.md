@@ -626,14 +626,15 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
 | Command | What it does |
 |-|-|
 | `build` | Runs the project's build for installation `a`'s device. |
-| `up` | Installs and launches the headless app on an installation's device, keeping its data. Prints one JSON object: `device`, `endpoint` (`host:port`, never the token), `protocolVersion`, `routes` (how many the app declares) and `metadata` (the app's handshake metadata). |
-| `exec <command>` | Sends one command to a running app and prints the JSON response on one line: `help`, `state`, `actions`, `map`, `goto <route>`, `perform <action> [k=v…]`, `wait <condition> [k=v…] [timeout=s]`. `perform` takes only an action the current screen offers (`state` lists them); `goto` first. |
+| `up` | Installs and launches the headless app on an installation's device, keeping its data. Prints one JSON object: `device`, `endpoint` (`host:port`, never the token), `protocolVersion`, `routes` (how many the app declares) and `metadata` (the app's handshake metadata). With a `headless.json` whose launch block is not empty, also `launch`: the block the launch used, with `environment` as the variables' names only. |
+| `exec <command>` | Sends one command to a running app and prints the JSON response on one line: `help`, `state`, `actions`, `map`, `goto <route>`, `perform <action> [k=v…]`, `wait <condition> [k=v…] [timeout=s]`; `wait route <name>` is short for `wait route route=<name>`. `perform` takes only an action the current screen offers (`state` lists them); `goto` first. |
+| `open <url>` | Opens a URL in the running app, as a deep link arrives (`simctl openurl` on the installation's device). Prints nothing; follow with `exec wait route <name>`. |
 | `down` | Quits the app and shuts the device down, keeping its data. |
 | `reset` | Erases the device: the next launch is a fresh install. |
 | `test [file…]` | Builds, then runs each scenario on freshly erased devices. With no files, every `*.json` in the scenarios directory, sorted by name. |
 | `help` | Prints the commands and options; so do `-h` and `--help`. |
 
-- `--state <name>` (`up`, `exec`, `down`, `reset`) names the installation; default `a`. Names are
+- `--state <name>` (`up`, `exec`, `open`, `down`, `reset`) names the installation; default `a`. Names are
   1 to 40 lowercase letters, digits or `-`.
 - `--app-moves oneHop|off` (`up`, `test`): `off` accepts only declared transitions, to audit the
   navigation map. The default run is the gate.
@@ -641,11 +642,25 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
   app the scenarios test: `up --launch HeadlessScenarios/counter.json`. The file, relative to the
   working directory, is one of two things. A scenario: `up` takes the `launch` block of the
   installation that `--state` names (default `a`), and `{}` when it has none. Or a JSON object
-  that is the launch block itself: `arguments`, `environment`, `stage`. `stage` sources in it
+  that is the launch block itself: `arguments`, `environment`, `privacy`, `stage`. `stage` sources in it
   resolve against the `headless.json` directory, as a scenario's do. Without `--launch`, `up`
-  launches with no arguments, no environment and nothing staged.
+  launches with the project-wide block, `launch` in [headless.json](#headlessjson), and without
+  one, with no arguments, no environment and nothing staged. A field the file's block has
+  replaces the project's; a field it leaves out is the project's.
 - `up` keeps the device's data, so after a `test` it serves what the last scenario left. Run
   `reset` first for a fresh install.
+- **Deep links.** `open` hands a URL to the device, and the app receives it in its own
+  `onOpenURL` or scene delegate: `headless open 'counter://settings?step=3'`, then
+  `headless exec wait route settings`. The adapter needs no action for it. `open` works only on
+  an app that `up` is serving and answers: a link that starts the app is refused, since the
+  device would launch it without headless mode. For a custom scheme the tool first records the
+  scheme's approval on the device, so the Simulator's "Open in “App”?" alert does not hold the
+  link: a Simulator preference written on the tool's own device, verified on iOS 27.0 only.
+  `open` asks the app again after the delivery, and fails, terminating the app, when the
+  process that answered before is gone. Errors name the link with its query values
+  replaced by `…`. In a scenario the same thing is the step `openURL`; see
+  [docs/SCENARIOS.md](docs/SCENARIOS.md#openurl), which also says where `onOpenURL` must go in a
+  SwiftUI app.
 - **A launch that exits.** When the app exits before it listens, `up` and `test` say why: the last
   20 lines of the app's standard error (a dyld error and a `fatalError`'s text land there), then
   the path of the newest crash report for the app's executable (the launched process's, when the
@@ -716,13 +731,30 @@ Relative paths resolve against the file's directory; an unknown key is an error.
 | `bundleIdentifier` | `CFBundleIdentifier` from the app's Info.plist | The app to launch. |
 | `devicePrefix` | `headless-` | Names every device the tool uses; must end with `-`. |
 | `scenarios` | `HeadlessScenarios` | The directory `test` reads. |
+| `launch` | none: a launch uses only its own block | The project-wide launch block, the same shape as a scenario's: `arguments`, `environment`, `privacy`, `stage`. Every launch starts from it: `up`, `up --launch`, each scenario's installations, relaunches. See below. |
 | `map` | none: the route checks before a run are skipped | A checked-in copy of the navigation map the app declares (`{"routes": […]}`), written with `exec --format declaration map > HeadlessMap.json`. `test` and `test --lint` check every route the scenarios name against it before anything is built, and, when it has a catalog, every `perform`'s action and arguments. Regenerate it when the adapter's map changes. |
 
-The keys are those of 1.0.0; `headless.json` has no `launch` key. A launch block belongs to a
-scenario's installation, or to the file `up --launch` names. It takes `arguments` for the app,
-`environment`, variables for the app's process, and `stage`, fixture files or whole directories
-copied into the app's data container before every launch, relaunches included; see
-[docs/SCENARIOS.md](docs/SCENARIOS.md#installations-and-launch).
+A launch block takes `arguments` for the app, `environment`, variables for the app's process,
+`privacy`, the services granted with `simctl privacy` so no permission prompt appears
+(`["location"]`), and `stage`, fixture files or whole directories copied into the app's data
+container before every launch, relaunches included; see
+[docs/SCENARIOS.md](docs/SCENARIOS.md#installations-and-launch). A block belongs to a scenario's
+installation, to the file `up --launch` names, or, as `launch` here, to the whole project:
+
+```json
+{ "app": ".build/Debug-iphonesimulator/Countries.app",
+  "launch": { "arguments": ["-countriesBackend", "fixture"],
+              "stage": { "Documents/fixtures": "Fixtures/countries" } } }
+```
+
+One rule joins the two. **A field the scenario's block leaves out is the project's; a field it
+has replaces the project's whole**, `[]` and `{}` included. Nothing is merged inside a field and
+there is no syntax to delete one entry: a scenario that adds one staged file restates the
+project's entries, and a scenario that wants none of them writes `"stage": {}`. An empty `stage`
+stops the copying; it does not erase what an earlier launch staged on a device that kept its
+data. The project's block is checked when `headless.json` is read, before anything is built.
+`up` prints the block a launch used as `launch` in its JSON, with `environment` as the
+variables' names, never their values.
 
 Two things a `build` argv may need. A build with a build-tool plugin (the SwiftLint plugin, say)
 fails at "Validate plug-in" in a non-interactive build without `-skipPackagePluginValidation`. And
@@ -737,8 +769,8 @@ every other requirement has the default `headless.json` uses. `upOptions` adds `
 fill the launch block, on top of the block `--launch <file>` gave. A project option named
 `launch` replaces the tool's `--launch`: the tool's is then hidden, and `up` and `help` say so.
 `prepareLaunch` turns that block, or a scenario's `launch`, into a `HeadlessLaunchPreparation`:
-the app's `arguments`, its `environment`, and a `stage` closure that writes into the app's data
-container before every launch.
+the app's `arguments`, its `environment`, the `privacy` services to grant it, and a `stage`
+closure that writes into the app's data container before every launch.
 `accept` checks the handshake; throw to refuse, and the tool closes the connection and terminates
 the app. `build(destination:)` runs your build; call `destination()` only when you need the
 device, since it may create one. `willInstall` runs before every install,
@@ -853,7 +885,7 @@ version, so they hold at both. CI runs it again on the pushed tag.
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 420 tests, none skipped
+scripts/test.sh                     # swift test, at least 502 tests, none skipped
 scripts/check-example.sh            # builds CounterApp and runs its scenarios in the Simulator
 scripts/check-example.sh UIKitCounterApp             # the same for the UIKit example
 scripts/check-example-footprint.sh                   # builds CounterApp in Debug and Release; checks the Release footprint

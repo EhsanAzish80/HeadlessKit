@@ -368,5 +368,24 @@ final class ActionLintTests: XCTestCase {
 		let loose = parameter.replacingOccurrences(of: #""summary": """#, with: #""summary": "", "allowed": "x""#)
 		XCTAssertEqual(try load(#"{ "name": "a", "summary": "", "parameters": [\#(loose)], "outcomes": [ { "stays": true } ] }"#),
 			"routes[0].actions[0].parameters[0]: 'allowed' could not be read")
+		let short = parameter.replacingOccurrences(of: #""summary": """#, with: #""summary": "", "minLength": "one""#)
+		XCTAssertEqual(try load(#"{ "name": "a", "summary": "", "parameters": [\#(short)], "outcomes": [ { "stays": true } ] }"#),
+			"routes[0].actions[0].parameters[0]: 'minLength' could not be read")
+	}
+
+	/// A literal the declared `minLength` refuses fails the check; a value filled in at run time
+	/// is the run's to judge, and still counts as present.
+	func testALiteralShorterThanMinLengthFails() throws {
+		let map = NavigationMap(routes: [
+			RouteDeclaration(route: "list", summary: "", actions: [
+				ActionSpec("add", summary: "", parameters: [ParameterSpec("title", .string, minLength: 1)], outcomes: [.stays])
+			])
+		])
+		XCTAssertEqual(try failures(#"[ { "perform": { "action": "add", "arguments": { "title": "" } } } ]"#, map: map),
+			["steps[0]: 'add': 'title' must be at least 1 character long, got 0: ''"])
+		XCTAssertEqual(try failures(#"[ { "perform": { "action": "add", "arguments": { "title": "Standup" } } } ]"#, map: map), [])
+		XCTAssertEqual(try failures(#"""
+			[ { "capture": { "t": "/state/title" } }, { "perform": { "action": "add", "arguments": { "title": "${t}" } } } ]
+			"""#, map: map), [])
 	}
 }

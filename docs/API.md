@@ -138,10 +138,13 @@ never the handler; see [ActionSpec](#actionspec).
 ```swift
 ParameterSpec(_ name: String, _ kind: Kind, required: Bool = true, summary: String = "",
 	allowed: [String]? = nil, minimum: Double? = nil, maximum: Double? = nil)
+
+ParameterSpec(_ name: String, _ kind: Kind, required: Bool = true, summary: String = "",
+	allowed: [String]? = nil, minLength: Int)
 ```
 
 On the wire a parameter is `{"name", "type", "required", "summary"}`, plus `"allowed"`,
-`"minimum"` and `"maximum"` when they are set. The session checks every argument against the
+`"minLength"`, `"minimum"` and `"maximum"` when they are set. The session checks every argument against the
 action's effective parameters before the handler runs: an unknown name, a missing required value,
 a value of the wrong JSON type, or a value its constraints refuse fails with `invalidArgument`,
 and the handler never sees it. A JSON `null` counts as absent. Types are strict; nothing is
@@ -159,22 +162,27 @@ After the type, the constraints, each only on the kinds it applies to:
 | Constraint | Kinds | A refused value, as the client reads it |
 |-|-|-|
 | `allowed` | `.string` | `'set-theme': 'theme' must be one of: bubblegum, buttercup; got 'pink'` |
+| `minLength` | `.string` | `'add-scrum': 'title' must be at least 1 character long, got 0: ''` |
 | `minimum`, `maximum` | `.integer`, `.number` | `'set-step': 'value' must be 1 to 10, got 31` |
 
 The bounds are inclusive, and either may be set alone: `'value' must be at least 1, got 0`,
-`'value' must be at most 10, got 11`. A client reads the constraints from the action's spec, so
+`'value' must be at most 10, got 11`. `minLength` counts Swift `Character`s as given: nothing
+is trimmed, so `" "` meets `minLength: 1`, and a rule about blank text stays in the handler. With
+`allowed` too, `allowed` is checked first. A client reads the constraints from the action's spec, so
 it learns the valid values without failing; a client older than 1.0.0 ignores them, and
 the session still enforces them.
 
 A constraint that cannot apply is a declaration problem, not a refused value: `allowed` on
-another kind or empty, bounds on a string or boolean, a bound that is not finite, a `minimum`
+another kind or empty, `minLength` on another kind or negative, bounds on a string or boolean, a bound that is not finite, a `minimum`
 above the `maximum`, or a fractional bound on an integer. The session then refuses the action
 with `invalidDeclaration` (see [Problems](#problems-invaliddeclaration)).
 
 CounterApp's `set-step` declares `ParameterSpec("value", .integer, minimum: 1, maximum: 10)`
 (from its `1...10`), so the session refuses `value=0` and a client sees the range. Values
 that depend on the model (an order id, an index into today's list) and rules across parameters
-stay in the handler: throw `invalidArgument`.
+stay in the handler: throw `invalidArgument`. A title that must not be empty is
+`ParameterSpec("title", .string, minLength: 1)`: the session refuses `""` before the handler, and
+with a catalog in the map file `test --lint` refuses a scenario that writes it.
 
 `headless exec perform set-step value=3` reads the current screen's parameters first and converts
 `3` to the declared kind, so the command line can type text; a scenario writes JSON values.
@@ -256,14 +264,14 @@ response is `timeout`. Its arguments are checked like an action's. A wait runs n
 response has no `execution`.
 
 The built-in condition `route`, with one string parameter `route`, holds when the current screen
-has that route: `wait route route=settings` on the command line,
+has that route: `wait route settings` on the command line (short for `wait route route=settings`),
 `{"wait": {"condition": "route", "arguments": {"route": "settings"}}}` in a scenario. With a
 navigation map, a route the map does not declare is refused at once with `invalidArgument`
 rather than waited out.
 
 ## HeadlessWait
 
-Two waits for a handler whose effect is not something it can `await`.
+Three waits for a handler whose effect is not something it can `await`.
 
 ```swift
 public enum HeadlessWait {
@@ -272,6 +280,15 @@ public enum HeadlessWait {
 		timeout: Duration,
 		pollInterval: Duration = .milliseconds(50),
 		_ condition: @MainActor () throws -> Bool
+	) async throws -> Bool
+
+	@MainActor
+	public static func untilChanged<V: Equatable>(
+		timeout: Duration,
+		pollInterval: Duration = .milliseconds(50),
+		_ read: @MainActor () -> V,
+		after trigger: @MainActor () throws -> Void,
+		until done: @MainActor () throws -> Bool = { true }
 	) async throws -> Bool
 
 	@MainActor
@@ -321,11 +338,42 @@ To drain after every handler without writing it in each, give the session a `set
 
 **Work started in a `Task`.** Neither `mainQueueDrained()` nor a session's `settle` waits for
 Swift concurrency: a handler that triggers `Task { await model.save() }` returns before the save.
-Await the model's async method directly when the handler can call it; otherwise wait with
-`until` for a condition this attempt changes. A condition that already held before the trigger
-("not loading, and an error is shown", true since the last attempt) returns at once with the old
-result: read a count or a value before the trigger and wait until it differs.
-[UIKIT.md](UIKIT.md#settling) has the pattern for a control.
+Await the model's async method directly when the handler can call it. Otherwise the handler
+waits for a condition, and `until` alone has a trap: a condition that already held before the
+trigger ("not loading, and an error is shown", true since the last attempt) returns at once with
+the old result.
+
+`untilChanged` closes it. It reads a value, runs `trigger`, and polls until the value differs
+from what it read **and** `done` holds; the changed value proves this attempt started, `done`
+that it ended. It returns `false` on timeout, like `until`, and throws what `trigger` or `done`
+throws. A cancelled task throws `CancellationError`: one cancelled before the call does not run
+`trigger`, and one cancelled later never gets `true`, even when the value has changed.
+
+```swift
+HeadlessAction("save") { [model] _ in
+	guard try await HeadlessWait.untilChanged(
+		timeout: .seconds(10),
+		{ model.saveAttempts },                  // raised once per save, never lowered
+		after: { model.saveTapped() },           // starts a Task and returns
+		until: { model.isSaving == false }
+	) else { throw HeadlessError(.timeout, "the save did not finish within 10 s") }
+	return nil
+}
+```
+
+It works the same for an `@Observable` model, a `@Published` property and a UIKit outlet: it
+only compares what `read` returns. What `read` returns is the whole contract:
+
+- **Specific to the operation.** An attempt counter, the identity of a result, a revision. A
+  value something else also changes (a clock, a shared `lastUpdated`) satisfies the wait without
+  this trigger having done anything.
+- **It stays changed.** A flag that flips `false → true → false` between two polls is never seen
+  to differ: do not read `isLoading`; put it in `until`.
+- An idempotent action, which leaves every value as it was, has nothing to read: add a counter
+  to the model, or await the method.
+
+The kit does not wait for "the tasks this action started": that needs Task introspection or
+swizzling, and it uses neither. [UIKIT.md](UIKIT.md#settling) has the pattern for a control.
 
 ## Responses and execution
 
@@ -377,12 +425,28 @@ extension View {
 		onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
 		application: @escaping @MainActor () throws -> any HeadlessApplication
 	) -> some View
+
+	func headless(
+		when requested: Bool = HeadlessLaunch.isRequested,
+		endpointFile: URL = HeadlessEndpoint.defaultFile,
+		onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
+		settle: @escaping @MainActor () async throws -> Void,
+		application: @escaping @MainActor () throws -> any HeadlessApplication
+	) -> some View
 }
 
 HeadlessServerView(
 	appMoves: AppMoves = HeadlessLaunch.current.appMoves,
 	endpointFile: URL = HeadlessEndpoint.defaultFile,
 	onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
+	application: @escaping @MainActor () throws -> any HeadlessApplication
+)
+
+HeadlessServerView(
+	appMoves: AppMoves = HeadlessLaunch.current.appMoves,
+	endpointFile: URL = HeadlessEndpoint.defaultFile,
+	onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
+	settle: @escaping @MainActor () async throws -> Void,
 	application: @escaping @MainActor () throws -> any HeadlessApplication
 )
 ```
@@ -415,9 +479,21 @@ RootView(container: container)
   process ends. A second window shows the same status. The first view's arguments are the ones
   used.
 
-The session these two make has no `settle`: a response is read as soon as the handler returns.
-A handler whose effect is dispatched to the main queue ends with
-`await HeadlessWait.mainQueueDrained()` ([HeadlessWait](#headlesswait)).
+Without `settle`, the session reads a response as soon as the handler returns, and a handler
+whose effect is dispatched to the main queue ends with `await HeadlessWait.mainQueueDrained()`
+([HeadlessWait](#headlesswait)). The overloads that take `settle` make a session that awaits it
+after every action's handler, before it reads the landing and the screen, so the drain is
+written once:
+
+```swift
+ContentView(model: model)
+	.headless(settle: { await HeadlessWait.mainQueueDrained() }) { AppHeadless(model: model) }
+```
+
+A `HeadlessError` that `settle` throws is the action's error as it is, its code kept (a
+`timeout`, say); any other error fails the action with `actionFailed` and the text
+`settle failed: …`. It does not wait for a `Task` a
+handler started; that is `HeadlessWait.untilChanged`, in the handler.
 
 `HeadlessStatus` is what the view shows, one line. It is one type for both in-app products,
 declared in `HeadlessKitTransport`; `HeadlessKitUI.HeadlessStatus` and

@@ -9,6 +9,7 @@
 
 import Foundation
 import HeadlessKit
+import HeadlessScenario
 
 /// One `headless` command line, read: the subcommand and its options.
 ///
@@ -27,6 +28,8 @@ enum HeadlessToolCommand: Equatable {
 	case exec(installation: String, format: HeadlessExecFormat, noActions: Bool, command: Command)
 	case down(installation: String)
 	case reset(installation: String)
+	/// `url` is already read: a URL with a scheme.
+	case open(installation: String, url: URL)
 	/// `report` is the file `--report` names, relative to the working directory. `coverage` prints
 	/// the adapter action coverage after the run.
 	case test(noBuild: Bool, lint: Bool, coverage: Bool, appMoves: AppMoves, report: String?, files: [String])
@@ -74,6 +77,16 @@ enum HeadlessToolCommand: Equatable {
 			let scanned = try scan(rest, options: [.state], positionals: .none)
 			if scanned.isHelp { return .help }
 			return verb == "down" ? .down(installation: scanned.state) : .reset(installation: scanned.state)
+		case "open":
+			let scanned = try scan(rest, options: [.state], positionals: .interleaved)
+			if scanned.isHelp { return .help }
+			guard scanned.positionals.count == 1 else {
+				throw HeadlessUsageError("usage: open <url> [--state <name>]")
+			}
+			guard let url = HeadlessOpenURL.url(scanned.positionals[0]) else {
+				throw HeadlessUsageError("open expects a URL with a scheme, such as myapp://settings; got '\(HeadlessOpenURL.redacted(scanned.positionals[0]))'")
+			}
+			return .open(installation: scanned.state, url: url)
 		case "test":
 			let scanned = try scan(rest, options: [.noBuild, .lint, .coverage, .appMoves, .report], positionals: .interleaved)
 			if scanned.isHelp { return .help }
@@ -95,7 +108,7 @@ enum HeadlessToolCommand: Equatable {
 				files: scanned.positionals
 			)
 		default:
-			throw HeadlessUsageError("unknown command '\(verb)'; use build, up, exec, down, reset, test or help")
+			throw HeadlessUsageError("unknown command '\(verb)'; use build, up, exec, open, down, reset, test or help")
 		}
 	}
 
@@ -157,15 +170,17 @@ enum HeadlessToolCommand: Equatable {
 			"COMMANDS:",
 			"  build   Build the app for installation a's simulator.",
 			"  up      Install and launch the headless app on an installation's own simulator, keeping its data.",
-			"  exec    Send one command: help, state, actions, map, goto <route>, perform <action> [k=v…], wait <condition> [k=v…] [timeout=s].",
+			"  exec    Send one command: help, state, actions, map, goto <route>, perform <action> [k=v…], wait <condition> [k=v…] [timeout=s]",
+			"          (wait route <name> is short for wait route route=<name>).",
 			"          Options go before the command: everything after it is passed to the app, e.g. exec --format dot map.",
+			"  open    Open a URL in the running app, as a deep link arrives: open <url>. Follow with exec wait.",
 			"  down    Quit the app and shut the installation's simulator down, keeping its data.",
 			"  reset   Erase the installation's simulator: the next launch is a fresh install.",
 			"  test    Run scenarios (default: every *.json in the scenarios directory), each on fresh installations.",
 			"  help    Show this text.",
 			"",
 			"OPTIONS:",
-			"  up, exec, down, reset:",
+			"  up, exec, open, down, reset:",
 			"    --state <name>        Installation name; its device is the device prefix + name. (default: a)",
 			"  up, test:",
 			"    --app-moves <mode>    oneHop (default) or off: off accepts only declared transitions, to audit the navigation map.",

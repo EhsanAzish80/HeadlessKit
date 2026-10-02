@@ -144,6 +144,7 @@ struct HeadlessSimulator: Sendable {
 		// Here too: a project's own `prepareLaunch` may fill the arguments and the environment.
 		try HeadlessProjectDefaults.checkArguments(preparation.arguments)
 		try HeadlessProjectDefaults.checkEnvironment(preparation.environment)
+		try HeadlessProjectDefaults.checkPrivacy(preparation.privacy)
 		let device = try ensureDevice()
 		let udid = device.udid
 		if fresh {
@@ -162,6 +163,18 @@ struct HeadlessSimulator: Sendable {
 			try project.willInstall()
 			try await settling("install") {
 				try simctl(["install", udid, project.app.path])
+			}
+		}
+		// After the install, which is what the grant is recorded against, and on every launch, as the
+		// staging below: a relaunch re-sends the same options. Not retried as a settling step is: a
+		// service `simctl` does not know fails the same way every time. Its words are quoted, and
+		// they do not say that (iOS 27.0: "Failed to create TCC authorization record"), so the
+		// likely cause is named beside them.
+		for service in preparation.privacy {
+			do {
+				try simctl(["privacy", udid, "grant", service, bundleIdentifier])
+			} catch {
+				throw Failure(description: "launch privacy: granting \"\(service)\" to \(bundleIdentifier) on \(deviceName) failed (is it a service `xcrun simctl privacy` lists?): \(error)")
 			}
 		}
 		// On every launch, relaunches included: a relaunch re-sends the same options, so the staged
@@ -369,6 +382,43 @@ struct HeadlessSimulator: Sendable {
 		}
 		return try HeadlessEndpoint.read(from: file)
 	}
+
+	/// Hands `url` to the device, which opens it in the app that claims its scheme: `simctl openurl`.
+	/// For a running app only, which the caller has checked: a stopped one would be started by the
+	/// link, without headless mode. A failure names the link with its query values and fragment
+	/// left out, in `simctl`'s own words too.
+	///
+	/// A custom scheme is approved for the project's app first. The Simulator holds such a link
+	/// behind an "Open in “App”?" alert until someone taps Open (seen on the iOS 27.0 runtime), and
+	/// nothing here can tap it; the tap's answer is what this writes, in the device's own
+	/// preferences, on a device only the tool uses. It is a Simulator preference, not an API: a
+	/// runtime that stops reading it shows the alert again, and the `wait` after the link times out.
+	func openURL(_ url: URL) throws {
+		guard let udid = try existingDevice() else {
+			throw HeadlessUsageError("\(deviceName) does not exist; run `\(project.invocation) up` first")
+		}
+		do {
+			// Lowercased: a scheme is case-insensitive, and the preference is keyed by its text.
+			if let scheme = url.scheme?.lowercased(), Self.webSchemes.contains(scheme) == false {
+				try simctl([
+					"spawn", udid, "defaults", "write", Self.schemeApprovalDomain,
+					"\(Self.schemeApprovalOpener)-->\(scheme)", try project.bundleIdentifier
+				])
+			}
+			try simctl(["openurl", udid, url.absoluteString])
+		} catch {
+			let display = HeadlessOpenURL.redacted(url.absoluteString)
+			throw Failure(description: "\(deviceName) could not open \(display): \(HeadlessOpenURL.sanitized("\(error)", url: url, display: display))")
+		}
+	}
+
+	/// The schemes no app claims as its own: a link with one goes to the browser, or to the app its
+	/// domain is associated with, and no approval is asked for.
+	static let webSchemes: Set<String> = ["http", "https"]
+	/// Where a device keeps which app may open a custom scheme, and on whose request.
+	static let schemeApprovalDomain = "com.apple.launchservices.schemeapproval"
+	/// The process `simctl openurl` opens a link from.
+	static let schemeApprovalOpener = "com.apple.CoreSimulator.CoreSimulatorBridge"
 
 	func terminate() throws {
 		guard let udid = try existingDevice() else { return }
@@ -584,6 +634,10 @@ struct SimulatorLauncher: InstallationLauncher {
 
 	func terminate(installation: String) async throws {
 		try HeadlessSimulator(installation: installation, project: project, environment: environment).terminate()
+	}
+
+	func openURL(_ url: URL, installation: String) async throws {
+		try HeadlessSimulator(installation: installation, project: project, environment: environment).openURL(url)
 	}
 }
 

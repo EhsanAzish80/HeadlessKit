@@ -1,0 +1,12 @@
+{
+	"schemaVersion": 1,
+	"name": "links",
+	"installations": { "a": {} },
+	"steps": [
+		{ "on": "a", "perform": { "action": "increment" } },
+		{ "on": "a", "perform": { "action": "increment" }, "capture": { "count": "/state/count" } },
+		{ "name": "a link opens the settings with a step", "on": "a", "openURL": "counter://settings?step=${count}" },
+		{ "on": "a", "wait": { "condition": "route", "arguments": { "route": "settings" } },
+			"expect": [ { "route": "settings" }, { "equals": { "pointer": "/state/step", "value": 2 } } ] }
+	]
+}

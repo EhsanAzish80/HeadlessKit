@@ -307,21 +307,26 @@ anything. The handler waits for the model's own condition with `HeadlessWait.unt
 The trap is a condition that is already true. Right after the tap nothing has started, so "not
 loading, and an error is shown" still holds from the previous attempt, and the handler returns
 the old result. Wait for something this attempt changes: read a counter or a value before the
-tap, and wait until it differs and the work is over.
+tap, and wait until it differs and the work is over. `HeadlessWait.untilChanged` is that, in one
+call: it reads the value, runs the trigger, and waits until the value differs and `until` holds.
 
 ```swift
 HeadlessAction("sign-in") { [login] _ in
-	let before = login.viewModel.attempts          // a count the view model raises per attempt
-	login.signInButton.sendActions(for: .touchUpInside)
-	guard try await HeadlessWait.until(timeout: .seconds(10), {
-		login.viewModel.attempts > before && login.viewModel.isLoading == false
-	}) else { throw HeadlessError(.timeout, "sign-in did not finish") }
+	guard try await HeadlessWait.untilChanged(
+		timeout: .seconds(10),
+		{ login.viewModel.attempts },          // a count the view model raises per attempt
+		after: { login.signInButton.sendActions(for: .touchUpInside) },
+		until: { login.viewModel.isLoading == false }
+	) else { throw HeadlessError(.timeout, "sign-in did not finish") }
 	return nil
 }
 ```
 
-When the model has no such count, add one, or await the model's own async method from the
-handler instead of pressing the button. The kit has no wait for "the next change" yet.
+The value read must belong to this operation and stay changed: a count per attempt, not
+`isLoading`, which may go `false → true → false` between two polls and is then never seen to
+change. When the model has no such value, add one, or await the model's own async method from
+the handler instead of pressing the button. The kit does not find "the tasks this action
+started": that would need Task introspection.
 
 **In the middle of a handler.** Call `try await HeadlessUIKit.settle()` yourself when a handler
 needs UIKit to finish one step before it takes the next, as `confirm` does above between the
@@ -331,9 +336,12 @@ dismissal and the reset.
 `UIView.setAnimationsEnabled(false)` makes every transition end sooner, so a run is faster. It is
 optional, and it does not remove the need to settle.
 
-**System permission prompts** (location, notifications, speech) are not handled: they belong to
-the system, the adapter cannot see or answer them, and the kit has no option to grant a permission
-beforehand. Substitute the service that asks, so a headless launch never raises the prompt.
+**System permission prompts** belong to the system: the adapter cannot see or answer one. For a
+service `simctl privacy` knows (location, photos, contacts, calendar, microphone, …), grant it
+before the launch with `"privacy": ["location"]` in the launch block, per scenario or for the
+whole project ([SCENARIOS.md](SCENARIOS.md#installations-and-launch)), and the prompt never
+appears. For one it does not know (notifications, speech), substitute the service that asks, so
+a headless launch never raises the prompt.
 
 ## Substitute dependencies
 

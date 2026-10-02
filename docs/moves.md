@@ -289,7 +289,9 @@ a step that expects an `error` (a scenario may test `unknownAction` on purpose):
 The candidate starts are a set C per installation, in file order, closed under the app's own moves
 (`appMoves`, transitively: between two requests the app may move on its own any number of times):
 
-- the start of a scenario, after `relaunch`, the teardown, and after any step that expects an
+- the start of a scenario, after `relaunch`, after `openURL` (the app acts on the link after the
+  step has answered, so not even that step's `expect route` says where it ends up, and its
+  `expect route` is not judged either), the teardown, and after any step that expects an
   `error`, has `unless`, is `bestEffort` or fails the lint: every route (start-dependent checks then
   reduce to the catalog-wide ones; a failing step cannot pass, so its impossible expectation must
   not report every later step again);

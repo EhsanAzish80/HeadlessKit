@@ -98,6 +98,23 @@ final class MoveModelTests: XCTestCase {
 		XCTAssertNil(garbled.allowed)
 	}
 
+	func testMinLengthIsOmittedWhenAbsentAndDroppedWhenUnreadable() throws {
+		let name = ParameterSpec("name", .string, minLength: 1)
+		XCTAssertEqual(name.minLength, 1)
+		XCTAssertEqual(try encode(name), #"{"minLength":1,"name":"name","required":true,"summary":"","type":"string"}"#)
+		XCTAssertEqual(try decode(ParameterSpec.self, try encode(name)), name)
+		XCTAssertNil(ParameterSpec("name", .string).minLength)
+		XCTAssertNotEqual(name, ParameterSpec("name", .string), "the constraint is part of the declaration")
+		for unreadable in [#""one""#, "1.5", "[1]"] {
+			let garbled = try decode(ParameterSpec.self, #"{"name":"n","type":"string","required":true,"summary":"","minLength":\#(unreadable)}"#)
+			XCTAssertEqual(garbled, ParameterSpec("n", .string), "still offered, unconstrained: \(unreadable)")
+		}
+		let both = ParameterSpec("code", .string, required: false, summary: "A code.", allowed: ["ab", "abc"], minLength: 2)
+		XCTAssertEqual(both.optional, both, "already optional")
+		XCTAssertEqual(name.optional.minLength, 1)
+		XCTAssertFalse(name.optional.isRequired)
+	}
+
 	func testANonFiniteBoundIsOmittedSoTheResponseStillEncodes() throws {
 		let spec = ParameterSpec("n", .number, minimum: -.infinity, maximum: 3)
 		XCTAssertEqual(try encode(spec), #"{"maximum":3,"name":"n","required":true,"summary":"","type":"number"}"#)
@@ -264,6 +281,10 @@ final class MoveModelTests: XCTestCase {
 		XCTAssertEqual(ParameterSpec("i", .integer, minimum: 1.5).problems, ["minimum 1.5 is not an integer"])
 		XCTAssertEqual(ParameterSpec("n", .number, minimum: 1.5, maximum: 2.5).problems, [])
 		XCTAssertEqual(ParameterSpec("s", .string, allowed: ["a"]).problems, [])
+		XCTAssertEqual(ParameterSpec("n", .integer, minLength: 1).problems, ["minLength applies only to a string parameter, not integer"])
+		XCTAssertEqual(ParameterSpec("s", .string, minLength: -1).problems, ["minLength -1 is negative"])
+		XCTAssertEqual(ParameterSpec("s", .string, minLength: 0).problems, [])
+		XCTAssertEqual(ParameterSpec("s", .string, minLength: 3).problems, [])
 	}
 
 	// MARK: - Resolution
@@ -421,6 +442,30 @@ final class MoveModelTests: XCTestCase {
 		XCTAssertEqual(Arguments.problem(with: 0, for: ParameterSpec("n", .integer, minimum: 1)), "'n' must be at least 1, got 0")
 		XCTAssertEqual(Arguments.problem(with: 10, for: ParameterSpec("n", .integer, maximum: 9)), "'n' must be at most 9, got 10")
 		XCTAssertEqual(Arguments.problem(with: 0.25, for: ParameterSpec("x", .number, minimum: 0.5)), "'x' must be at least 0.5, got 0.25")
+	}
+
+	/// Swift `Character`s, nothing trimmed: an emoji with a modifier is one, and a space counts.
+	func testMinLengthCountsCharactersWithoutTrimming() throws {
+		let name = ParameterSpec("name", .string, minLength: 1)
+		XCTAssertEqual(Arguments.problem(with: "", for: name), "'name' must be at least 1 character long, got 0: ''")
+		XCTAssertNil(Arguments.problem(with: " ", for: name), "a space is a character: blank is the app's rule")
+		XCTAssertNil(Arguments.problem(with: "a", for: name))
+		XCTAssertEqual(Arguments.problem(with: 3, for: name), "'name' must be string, got 3", "the type first")
+
+		let code = ParameterSpec("code", .string, minLength: 3)
+		XCTAssertEqual(Arguments.problem(with: "ab", for: code), "'code' must be at least 3 characters long, got 2: 'ab'")
+		XCTAssertNil(Arguments.problem(with: "abc", for: code))
+		XCTAssertEqual(Arguments.problem(with: "👍🏽é", for: code), "'code' must be at least 3 characters long, got 2: '👍🏽é'", "characters, not scalars or bytes")
+		XCTAssertNil(Arguments.problem(with: "👍🏽éx", for: code))
+
+		let listed = ParameterSpec("code", .string, allowed: ["ab", "abc"], minLength: 3)
+		XCTAssertEqual(Arguments.problem(with: "zz", for: listed), "'code' must be one of: ab, abc; got 'zz'", "allowed first")
+		XCTAssertEqual(Arguments.problem(with: "ab", for: listed), "'code' must be at least 3 characters long, got 2: 'ab'")
+
+		XCTAssertThrowsError(try Arguments.validated(["name": ""], against: [name], subject: "'add'")) { error in
+			XCTAssertEqual(error as? HeadlessError, HeadlessError(.invalidArgument, "'add': 'name' must be at least 1 character long, got 0: ''"))
+		}
+		XCTAssertEqual(try Arguments.validated(["name": "x"], against: [name], subject: "'add'").string("name"), "x")
 	}
 
 	func testTheArgumentSetValidatorUsesThePerValueCheck() throws {

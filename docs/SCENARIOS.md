@@ -49,7 +49,7 @@ project's launcher does (`HeadlessProject.prepareLaunch`). Installation names ar
 lowercase letters, digits or `-`, starting with a letter or digit, since each names a device:
 `<devicePrefix><name>`.
 
-For a `headless.json` project, `launch` takes three optional keys, and any other is refused:
+For a `headless.json` project, `launch` takes four optional keys, and any other is refused:
 
 - `arguments`: an array of strings, passed to the app after the arguments that ask for headless
   mode. `-interface` and `-headlessAppMoves` are refused: the tool sets them. So is an argument
@@ -59,6 +59,18 @@ For a `headless.json` project, `launch` takes three optional keys, and any other
   hands them to that one `simctl launch` as `SIMCTL_CHILD_<name>`. A name must be non-empty and
   contain no `=`; a value must be a string; neither may contain a NUL character (`\u0000`). A
   launch block that breaks one of these rules is refused before any simulator is touched.
+- `privacy`: an array of privacy services to grant the app before it launches, so a headless
+  launch meets no system permission prompt: `"privacy": ["location"]`. Each is granted with
+  `xcrun simctl privacy <device> grant <service> <bundle identifier>`, in the order written,
+  after the install and before anything is staged or launched, on every launch, relaunches
+  included. The names are `simctl`'s own (`xcrun simctl privacy` lists them: `location`,
+  `location-always`, `photos`, `photos-add`, `contacts`, `calendar`, `microphone`, …), and the
+  tool keeps no list of them: a name `simctl` does not know fails the launch with `simctl`'s
+  error, which on the iOS 27.0 runtime reads "Failed to create TCC authorization record", not
+  "unknown service"; the tool's message names the service it was granting. Only the shape is checked when the block is read: a non-empty string that does not
+  start with `-`. A grant answers the prompt; it does not test it, and it does not supply the
+  usage-description key the app needs to ask at all. Notifications are not a `simctl privacy`
+  service.
 - `stage`: an object mapping a destination in the app's data container to a source, a file or a
   directory, copied before the app launches. The source is relative to the directory of
   `headless.json`, must exist, and must stay inside that directory once symlinks are resolved.
@@ -88,9 +100,35 @@ replace what the app wrote. With a staged directory that is the whole directory.
 scenario, whose installation `--state` names gives the block, or a JSON object that is the block
 itself.
 
+### The project-wide block
+
+`headless.json` may hold a `launch` of its own, the same shape, for what every launch shares:
+
+```json
+{ "app": "…", "launch": { "arguments": ["-backend", "fixture"],
+                           "stage": { "Documents/fixtures": "Fixtures/countries" } } }
+```
+
+Every launch starts from it: `up`, `up --launch`, each installation of each scenario, and every
+`relaunch`. An installation's own `launch` is laid over it field by field:
+
+- a field the installation leaves out (`arguments`, `environment`, `privacy`, `stage`) is the
+  project's;
+- a field it has replaces the project's **whole**, `[]` and `{}` included.
+
+So an installation with no `launch` runs on the project's block, and one that must not get the
+fixtures writes `"launch": { "stage": {} }` and keeps the project's arguments and environment.
+Nothing is merged inside a field: `"environment": { "MODE": "live" }` is the whole environment,
+not one more variable, and a scenario that adds one staged file restates the project's entries.
+An empty `stage` stops the copying; it does not erase files an earlier launch staged on a device
+that kept its data (a scenario's first launch erases the device, `up` does not).
+
+The project's block is checked when `headless.json` is read, so a missing fixture or a reserved
+argument fails `test` and `up` before anything is built or launched.
+
 ## Steps
 
-A step does at most one command (`goto`, `perform`, `wait` or `relaunch`), then checks its
+A step does at most one command (`goto`, `perform`, `wait`, `relaunch` or `openURL`), then checks its
 `expect` list against the response, then takes its `capture`s. A step with no command reads the
 current screen (a `state` command) and checks that.
 
@@ -102,6 +140,7 @@ current screen (a `state` command) and checks that.
 | `perform` | An object: `action`, the action's name; `arguments`, an object of argument values (optional). |
 | `wait` | An object: `condition`, the condition's name; `arguments`, an object (optional); `timeout`, in seconds (optional). |
 | `relaunch` | `true`: quit the installation's app and launch it again with its data. |
+| `openURL` | A URL to open in the running app, as a deep link arrives. |
 | `expect` | Expectations the response must meet; see below. |
 | `capture` | Variable name to JSON pointer: values to keep for later steps. |
 | `bestEffort` | Teardown only: a failure is a warning, not a failed run. |
@@ -150,6 +189,63 @@ at most 600; without it the app's default applies (30 s).
 
 The app is terminated and launched again, without reinstalling, with its data. Its response is
 the screen after the launch. See [The run](#the-run) for what the termination does not do.
+
+### openURL
+
+```json
+{ "on": "a", "openURL": "counter://settings?step=${count}" },
+{ "on": "a", "wait": { "condition": "route", "arguments": { "route": "settings" } },
+  "expect": [ { "equals": { "pointer": "/state/step", "value": 2 } } ] }
+```
+
+Hands the URL to the installation's device (`simctl openurl`), which opens it in the app that
+claims its scheme. The app receives it where it receives any link: SwiftUI's `onOpenURL`, or the
+scene delegate's `scene(_:openURLContexts:)`. The adapter needs no action for it, so the scenario
+tests the app's real link handling, not a copy of it. `${…}` is substituted, as in any string.
+
+- **Follow it with a `wait`.** The step returns once the link is handed over, and answers with
+  the screen as it is then, which is usually the screen before the app acted. Its own `expect`
+  is checked against that response; expect the landing on the `wait` after it.
+- **A running app only.** The step first reads the app's state, and fails without opening
+  anything when the app does not answer. A link that starts the app (a cold start) is not
+  supported: `openurl` on a stopped app launches it without the headless arguments, so nothing
+  would be serving. Launch first, then open. The check and the delivery are two steps, and a
+  cold start cannot be excluded between them: an app that exits just after it answered is
+  started by the link. The read after the link goes to the process that answered before, so the
+  step then fails ("stopped answering after the link was handed over") and the run ends by
+  terminating the installation; `headless open` asks again on the connection it kept, and
+  terminates the app when that fails.
+- **Custom schemes.** `myapp://…` needs only the scheme in the app's `CFBundleURLTypes`. A
+  universal link (`https://…`) depends on the domain association and is not promised to reach
+  the app.
+- **The "Open in “App”?" alert.** The Simulator holds a custom-scheme link behind that alert
+  until someone taps Open (seen on the iOS 27.0 runtime), and a scenario's first launch erases
+  the device, so the approval cannot be given beforehand by hand. The tool records it itself
+  before each link, as a tap on Open would: `simctl spawn <device> defaults write
+  com.apple.launchservices.schemeapproval "com.apple.CoreSimulator.CoreSimulatorBridge--><scheme>"
+  <bundle identifier>`, on the installation's own device and for the project's app. This is a
+  Simulator preference written on the tool's own device, never on the host or on another
+  device, and not a documented interface; it was verified on the iOS 27.0 runtime only. On a
+  runtime that stops reading it the
+  alert shows again, the link is not delivered, and the `wait` after the step times out. An
+  `http` or `https` link asks for no approval and none is written.
+- **In a SwiftUI app, attach `onOpenURL` after `.headless`**, or on a view that `.headless` does
+  not replace. A modifier inside the replaced view goes with it, and the link reaches nothing.
+- The URL must have a scheme and is opened as written: one that would need its characters
+  encoded first is refused, when the file is checked for a literal and when the step runs for
+  one with `${…}`.
+- **What is printed.** A link carries tokens, so the output, a failure and `--report` name it
+  as the scenario writes it, `${…}` unresolved, with every query value and the fragment replaced
+  by `…`: `openURL shell://reset/${env:TOKEN}?user=…`. What a placeholder filled in is therefore
+  never printed, in the path and the host either. A literal token outside the query is printed
+  as written: put it in a variable. The launcher's and `simctl`'s own error text is quoted with
+  the link in that same form, whether the text spells it as written or percent-decoded, and with
+  any hidden part it quotes alone replaced by `…` (parts under four characters cannot be told
+  from the rest of a message and are left). `headless open` has no placeholders: it names the
+  link as typed, less its query values and fragment.
+
+A launcher of your own delivers the link in `InstallationLauncher.openURL(_:installation:)`; the
+default implementation fails the step as unsupported. A launcher that wraps another forwards it.
 
 ### expect
 
@@ -235,7 +331,7 @@ pointer is the whole document. Array indices are canonical: `/actions/01` addres
 ## Variables
 
 Any string in a command (the `goto` route, the `perform` action and argument values, the `wait`
-condition and argument values) or in an expectation's `route`, `notRoute`, `equals` value or
+condition and argument values, the `openURL` link) or in an expectation's `route`, `notRoute`, `equals` value or
 `matches` pattern may use (an `error` code is compared as written):
 
 - `${name}`: a variable an earlier step captured. A string that is exactly `${name}` takes the
@@ -350,8 +446,8 @@ All 1 scenario(s) passed.
 Each step is one line: `<mark> <phase>[<index>] ["<name>"] <command>`, then
 `: <origin> → <route>` when a handler ran (from the response's `execution` and `route`),
 `→ <route>` when none did, or nothing when the app did not answer. The command is as the scenario
-writes it (`perform set-step`, `goto settings`, `wait route`, `relaunch`, `state`), with `${…}`
-unresolved; a `goto` adds `via <action>` when the action's name is not the route's. A step that
+writes it (`perform set-step`, `goto settings`, `wait route`, `relaunch`, `openURL counter://settings?step=…`,
+`state`), with `${…}` unresolved and a link's query values left out; a `goto` adds `via <action>` when the action's name is not the route's. A step that
 expected an error and got it ends with the code: `… → country (actionFailed, as expected)`. Marks: `✓`
 passed, `–` skipped because `unless` held, `⚠︎` a best-effort failure, `✗` a failure. A failed
 scenario prints `❌ <name>` and each failure indented beneath it. The last line counts the

@@ -23,6 +23,22 @@ final class HeadlessCommandLineTests: XCTestCase {
 		XCTAssertEqual(try HeadlessCommandLine.parse(["perform", "note", "text=a=b"]), .perform(action: "note", arguments: ["text": "a=b"]))
 	}
 
+	/// `wait route <name>` is `wait route route=<name>`: the built-in condition's one parameter needs
+	/// no name. Only for `route`, and only for a first word without `=`.
+	func testWaitRouteTakesTheRouteWithoutItsName() throws {
+		let named = Command.wait(condition: "route", arguments: ["route": "home"], timeout: nil)
+		XCTAssertEqual(try HeadlessCommandLine.parse(["wait", "route", "home"]), named)
+		XCTAssertEqual(try HeadlessCommandLine.parse(["wait", "route", "route=home"]), named, "the named form still reads")
+		XCTAssertEqual(
+			try HeadlessCommandLine.parse(["wait", "route", "home", "timeout=5"]),
+			.wait(condition: "route", arguments: ["route": "home"], timeout: 5)
+		)
+		XCTAssertEqual(try HeadlessCommandLine.parse(["wait", "route", "timeout=5"]), .wait(condition: "route", arguments: [:], timeout: 5), "no route: the app says so")
+		XCTAssertEqual(rejection(["wait", "route", "home", "route=drawer"]), "wait route: the route is given twice, as 'home' and as route=…")
+		XCTAssertEqual(rejection(["wait", "route", "home", "drawer"]), "expected name=value, got 'drawer'")
+		XCTAssertEqual(rejection(["wait", "loaded", "abc"]), "expected name=value, got 'abc'", "another condition's parameters keep their names")
+	}
+
 	/// `name=` is the empty string, as a scenario's `""`; a word without a name, or without `=`, is
 	/// still refused.
 	func testAnEmptyValueIsTheEmptyString() throws {

@@ -61,7 +61,7 @@ Full report: ../sample-food-truck/HEADLESS-SPIKE.md and aiarcheology#1004.
    Status: fixed in 1.0.0-rc.2 (README "Adopt in a SwiftUI app"; docs/API.md "HeadlessApplication").
 7. **Small CLI friction.** `up` prints `{}` when `metadata` is empty (looks like nothing
    happened); `exec wait route route=social-feed` repeats `route`.
-   Status: partly fixed in 1.0.0-rc.2 (`up` prints the device, the endpoint, the protocol version, the route count and the metadata); `exec wait route route=…` still repeats `route`: open.
+   Status: partly fixed in 1.0.0-rc.2 (`up` prints the device, the endpoint, the protocol version, the route count and the metadata); `exec wait route route=…` repeating `route`: fixed in 1.2.0 (`exec wait route <name>`).
 
 ### Kit bugs
 
@@ -184,7 +184,7 @@ A2-10. [CLI] [nit] `up` prints `{}` when the app gives no metadata
 - README said: `up` "prints the app's handshake metadata".
 - What it took: nothing, but `{}` confirms little.
 - Suggested fix: also print the device, protocol version and route count.
-- Status: fixed in 1.0.0-rc.2 (`up` prints the device, the endpoint, the protocol version, the route count and the metadata); A1-7's `exec wait route route=…` repetition is open.
+- Status: fixed in 1.0.0-rc.2 (`up` prints the device, the endpoint, the protocol version, the route count and the metadata); A1-7's `exec wait route route=…` repetition: fixed in 1.2.0 (`exec wait route <name>`).
 
 A2-11. [CLI] [nit] `goto` suggests a route that is not close
 - Needed: help after a typo.
@@ -426,7 +426,7 @@ A4-1. [CLI] [major] `headless up` cannot take a launch block
 - Docs said: a scenario installation's `launch` takes `arguments` and `stage`; `up` has `--state` and `--app-moves` only; "`upOptions` adds `up` options that fill the launch block" for a project that writes its own `HeadlessProject` tool.
 - What it took: about 4 minutes. The first `up` ran against the live backend, which answers 301, so every load failed. I changed the app so every headless launch uses the stub unless told otherwise, then copied the fixtures in with `xcrun simctl get_app_container … data`.
 - Suggested fix: `up --launch <scenario file>[:installation]`, or a default `launch` block in `headless.json` that `up` uses and scenarios inherit.
-- Status: fixed in 1.1.0 (`headless up --launch <file>`: a scenario, whose installation `--state` names gives the block, or a bare launch block; README "Drive it from the command line"). A default `launch` block in `headless.json` was not added.
+- Status: fixed in 1.1.0 (`headless up --launch <file>`: a scenario, whose installation `--state` names gives the block, or a bare launch block; README "Drive it from the command line"). A default `launch` block in `headless.json`: fixed in 1.2.0.
 
 A4-2. [README] [major] On-appear and launch-time loads have no documented home
 - Needed: the list loads in the first `.onAppear`, a country's details in `CountryDetails`' `.onAppear`, and both keep their status in a view's `@State Loadable`. Headless, nothing starts them and nothing holds their status.
@@ -468,7 +468,7 @@ A4-7. [scenario] [minor] `stage` is one file per entry, repeated in every scenar
 - Docs said: `stage` maps a destination to a source, and the source "must be a file"; `launch` belongs to a scenario's installation.
 - What it took: six `stage` lines and the arguments, written twice. A third scenario copies them again.
 - Suggested fix: a directory as a source, and a launch block shared through `headless.json` (see A4-1).
-- Status: partly fixed in 1.1.0 (a `stage` source may be a directory, replaced whole on each launch; `up --launch` reuses a scenario's block); a launch block shared between scenarios through `headless.json` is open.
+- Status: partly fixed in 1.1.0 (a `stage` source may be a directory, replaced whole on each launch; `up --launch` reuses a scenario's block); a launch block shared between scenarios through `headless.json`: fixed in 1.2.0 (`"launch"` in `headless.json`; a field a scenario leaves out is the project's, one it has replaces it whole).
 
 A4-8. [API] [minor] `actionFailed` carries `String(describing:)`, not the text a user sees
 - Needed: assert the error the app shows when the backend has no details.
@@ -696,7 +696,7 @@ A6-10. [API] [nit] A text field and its button as one action
 - Docs said: "An action the UI would disable is absent, not present and failing"; values that depend on the model "stay in the handler: throw `invalidArgument`".
 - What it took: one action `add-attendee name=…` that sets the field and throws `invalidArgument` for an empty name. The two rules pull apart here: the action cannot be absent, since its own argument enables it.
 - Suggested fix: one sentence and an example for an action whose argument is the enabling input; a `minLength` on string parameters would let the session refuse it.
-- Status: partly fixed in 1.1.0 (docs/API.md "HeadlessScreen": one action that takes the text and throws `invalidArgument`); a `minLength` on string parameters is open.
+- Status: partly fixed in 1.1.0 (docs/API.md "HeadlessScreen": one action that takes the text and throws `invalidArgument`); a `minLength` on string parameters: fixed in 1.2.0 (`ParameterSpec(…, minLength:)`, counted in characters with nothing trimmed, checked by the session and the lint).
 
 A6-11. [CLI] [nit] `up` after `test` serves the last scenario's data; `swift run` adds about 3 s per `exec`
 - Needed: a clean app for a few `exec` commands after a test run.
@@ -753,7 +753,7 @@ A7-4. [UIKit] [major] Serving without showing the view controllers is not possib
 - Docs said: "Operate a real app without its UI"; "`.headless` replaces the whole view subtree … Nothing in those views runs … What the app does in its views must move where the adapter reaches it"; "every navigation fact the adapter reads … must live in a model".
 - What it took: a decision the docs do not help with. In this app the calculator's state is a stream created in `viewDidLoad`, the numbers adder's state is three `UITextField`s, validation is bindings between outlets. There is no model to move anything to without rewriting each example. I kept the storyboard UI on screen and drove it; zero lines of behavior moved for the calculator, numbers, validation and both tables. Costs of that mode the docs never mention: animations must be disabled, transitions must be awaited (A7-3), alerts are real `UIAlertController`s, and a system permission prompt (this app asks for location at launch) appears over the app with no project hook to pre-grant it; it did not block serving.
 - Suggested fix: document "live UI" as the supported UIKit mode, with its checklist (disable animations, keep foreground, await transitions, substitute services in `didFinishLaunching`), and say plainly that the view-free mode needs a model layer the app may not have. Add a `headless.json` key for `simctl privacy` grants.
-- Status: partly fixed in 1.1.0 (docs/UIKIT.md documents the live UI as the UIKit mode, with its limits, and says the view-free mode needs a model layer); a `headless.json` key for `simctl privacy` grants is open.
+- Status: partly fixed in 1.1.0 (docs/UIKIT.md documents the live UI as the UIKit mode, with its limits, and says the view-free mode needs a model layer); `simctl privacy` grants: fixed in 1.2.0 (`"privacy": ["location"]` in a launch block, a scenario's or the project-wide one in `headless.json`).
 
 A7-5. [UIKit] [major] Nothing says how a route is derived from a `UINavigationController` stack and presented controllers
 - Needed: `currentScreen()` for a navigation stack built by storyboard segues, with alerts on top.
@@ -847,7 +847,7 @@ S2-1. [UIKit] [major] `settle` does not cover a control whose target starts a Sw
 - Suggested fix: a UIKIT.md section "A control that starts a Task", naming the stale-condition trap,
   with the pattern; ideally a kit helper, such as a `HeadlessWait` that takes a publisher or an
   "after the next change of" form.
-Status: partly fixed in 1.1.0 (docs/UIKIT.md "A control that starts a Task" and docs/API.md name the stale-condition trap and the `HeadlessWait.until` pattern). Open, design: a kit wait for Swift `Task`s or "the next change".
+Status: partly fixed in 1.1.0 (docs/UIKIT.md "A control that starts a Task" and docs/API.md name the stale-condition trap and the `HeadlessWait.until` pattern). A kit wait for "the next change": fixed in 1.2.0 (`HeadlessWait.untilChanged(timeout:pollInterval:_:after:until:)` snapshots a value, runs the trigger and waits until it differs and the work is over; `settle:` on `.headless` and `HeadlessServerView`). Finding the `Task`s an action started is refused: it needs Task introspection.
 
 S2-2. [UIKit] [minor] The root view controller does not exist yet when `serve` runs in a coordinator app with a scene delegate
 - Needed: where to call `serve` and what the adapter may assume. Here the window exists in
@@ -910,7 +910,7 @@ S2-7. [scenario] [minor] No way to deliver a deep link, and the UIKit doc does n
   internal), then waits for the presented controller.
 - Suggested fix: a recipe in UIKIT.md (call the scene delegate's handler from an action), or a host
   step that runs `simctl openurl` on the installation's device.
-Status: open, design (delivering a deep link in a scenario).
+Status: fixed in 1.2.0 (the scenario step `openURL` and `headless open <url>` deliver the link with `simctl openurl` to a running app; a link that starts the app is not supported).
 
 S2-8. [API] [minor] `Route` collides with an app type of the same name
 - Needed: `var route: Route` in a screen.
@@ -1056,7 +1056,7 @@ I2-8. [scenario] [minor] No project-wide launch block: an app that cannot serve 
 - What it took: the block in both scenarios plus `HeadlessLaunch.json`; a bare `up` hits I2-2.
 - Suggested fix: an optional default launch in `headless.json` that a scenario's block extends or replaces.
 - Docs at this tag: yes (as a decision).
-Status: open, design (a project-wide launch block; same as A4-7).
+Status: fixed in 1.2.0 (`"launch"` in `headless.json`, which a bare `up` launches with; same as A4-7).
 
 I2-9. [README] [minor] The kit linked through a shared package lands in every Debug target that links the package
 - Needed: nothing; seen in the footprint control (widget extension: 3110 symbols, 24 module strings).
@@ -1149,7 +1149,7 @@ Status: fixed in 1.1.0 (`name=` sends the empty string; `exec --no-actions`).
 - Docs said: "`headless.json` has no `launch` key. A launch block belongs to a scenario's installation, or to the file `up --launch` names" — deliberate, and `up --launch <scenario>` is a good answer for one session.
 - What it took: four copies of `{"stage": {"Documents/fixtures": …}}`; a plain `up` gives an app with nothing staged, which looks like a broken backend unless the stub says otherwise (mine answers 503).
 - Suggested fix: keep it as is but say in the README's network paragraph what the stub should do when nothing is staged, and give the 20-line `URLProtocol` the paragraph describes (I wrote 46 lines from the description). Docs covered the mechanism, not the sample.
-Status: partly fixed in 1.1.0 (README: a request with no fixture should fail and be recorded); open, design: a project-wide launch block (I2-8).
+Status: partly fixed in 1.1.0 (README: a request with no fixture should fail and be recorded); the project-wide launch block: fixed in 1.2.0 (`"launch"` in `headless.json`; a scenario opts out of the fixtures with `"stage": {}`).
 
 **C2-9. [scenario] [nit] Lint's impossible-expectation message names start routes the action is not offered on.**
 - Needed: understand `steps[4]: expect route 'country/flag' cannot hold: 'open-country' lands on country from countries, country, country/flag`.

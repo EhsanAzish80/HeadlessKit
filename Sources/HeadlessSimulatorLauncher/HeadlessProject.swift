@@ -39,8 +39,9 @@ public protocol HeadlessProject: Sendable {
 	/// Before every install. Default: nothing.
 	func willInstall() throws
 	/// A launch block (a scenario's `launch`, or what `up` options built) → the app's arguments and
-	/// staging. Default: accepts only `{"arguments": [String], "environment": {name: String}}`, both
-	/// optional; any other key throws (strict, like scenarios).
+	/// staging. Default: accepts only
+	/// `{"arguments": [String], "environment": {name: String}, "privacy": [String]}`, all optional;
+	/// any other key throws (strict, like scenarios).
 	func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation
 	/// Checks the app's handshake. Throw to refuse: the tool then closes the connection, terminates
 	/// the app, and rethrows. Default: nothing.
@@ -57,6 +58,12 @@ public struct HeadlessLaunchPreparation: Sendable {
 	/// relaunches included. A name is non-empty and has no "="; neither a name nor a value contains
 	/// a NUL character. Default: none.
 	public var environment: [String: String] = [:]
+	/// The privacy services granted to the app before every launch, relaunches included, so a
+	/// headless launch meets no system permission prompt: `simctl privacy <device> grant <service>
+	/// <bundle identifier>` for each, in order, after the install. The names are `simctl`'s
+	/// ("location", "photos", "contacts", …) and it is `simctl` that refuses one it does not know.
+	/// A name is non-empty, does not start with "-" and has no NUL character. Default: none.
+	public var privacy: [String] = []
 	/// Runs before every launch, relaunches included, with the app's data container (the directory
 	/// `simctl get_app_container … data` reports; it exists once the app is installed). Nil: nothing
 	/// to stage, and the container is not looked up.
@@ -165,24 +172,24 @@ enum HeadlessProjectDefaults {
 		return identifier
 	}
 
-	/// `{"arguments": [String], "environment": {name: String}}`, both optional; anything else is
-	/// refused, as the scenario format refuses an unknown key.
+	/// `{"arguments": [String], "environment": {name: String}, "privacy": [String]}`, all optional;
+	/// anything else is refused, as the scenario format refuses an unknown key.
 	static func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation {
 		guard let members = options.objectValue else {
 			throw Invalid(description: "launch options must be an object")
 		}
-		let unknown = Set(members.keys).subtracting(["arguments", "environment"])
+		let unknown = Set(members.keys).subtracting(["arguments", "environment", "privacy"])
 		guard unknown.isEmpty else {
-			throw Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\" and \"environment\" are accepted")
+			throw Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\", \"environment\" and \"privacy\" are accepted")
 		}
 		var preparation = HeadlessLaunchPreparation()
 		if let arguments = members["arguments"] {
 			guard let entries = arguments.arrayValue else {
-				throw Invalid(description: "arguments must be an array of strings")
+				throw Invalid(description: "arguments must be an array of strings, got \(kind(of: arguments))")
 			}
-			preparation.arguments = try entries.map { entry in
+			preparation.arguments = try entries.enumerated().map { index, entry in
 				guard let text = entry.stringValue else {
-					throw Invalid(description: "arguments must be strings, got \(entry.jsonString)")
+					throw Invalid(description: "arguments[\(index)] must be a string, got \(kind(of: entry))")
 				}
 				return text
 			}
@@ -190,24 +197,67 @@ enum HeadlessProjectDefaults {
 		}
 		if let environment = members["environment"] {
 			guard let variables = environment.objectValue else {
-				throw Invalid(description: "environment must be an object mapping a variable's name to its string value, got \(environment.jsonString)")
+				throw Invalid(description: "environment must be an object mapping a variable's name to its string value, got \(kind(of: environment))")
 			}
-			preparation.environment = try variables.mapValues { value in
-				guard let text = value.stringValue else {
-					throw Invalid(description: "environment values must be strings, got \(value.jsonString)")
+			// In name order, so the same file reports the same variable every time.
+			for name in variables.keys.sorted() {
+				guard let text = variables[name]?.stringValue else {
+					throw Invalid(description: "environment: the value of \(displayName(name)) must be a string, got \(variables[name].map(kind(of:)) ?? "nothing")")
 				}
-				return text
+				preparation.environment[name] = text
 			}
 			try checkEnvironment(preparation.environment)
 		}
+		if let privacy = members["privacy"] {
+			guard let entries = privacy.arrayValue else {
+				throw Invalid(description: "privacy must be an array of service names, such as [\"location\"], got \(kind(of: privacy))")
+			}
+			preparation.privacy = try entries.enumerated().map { index, entry in
+				guard let service = entry.stringValue else {
+					throw Invalid(description: "privacy[\(index)] must be a string, got \(kind(of: entry))")
+				}
+				return service
+			}
+			try checkPrivacy(preparation.privacy)
+		}
 		return preparation
+	}
+
+	/// What a JSON value is, for a message that says what was found where a type was expected. A
+	/// launch block holds an environment's values, so a message never quotes what it was given.
+	static func kind(of value: JSONValue) -> String {
+		switch value {
+		case .null: "null"
+		case .bool: "a boolean"
+		case .number: "a number"
+		case .string: "a string"
+		case .array: "an array"
+		case .object: "an object"
+		}
+	}
+
+	/// A variable's name as a message may show it. One with "=" is not shown: whoever wrote
+	/// `"TOKEN=abc": ""` put the value in the name.
+	static func displayName(_ name: String) -> String {
+		name.isEmpty || name.contains("=") || name.contains("\0") ? "a variable" : name
+	}
+
+	/// Refuses a service name `simctl privacy` could not take as one: empty, read as an option
+	/// (a leading "-"), or cut short by a NUL character. Whether the name is a service is `simctl`'s
+	/// to say, when the grant runs: the list is its own and grows with the system.
+	static func checkPrivacy(_ services: [String]) throws {
+		for (index, service) in services.enumerated() {
+			guard service.isEmpty == false, service.hasPrefix("-") == false, service.contains("\0") == false else {
+				throw Invalid(description: "privacy[\(index)] is not a service name (empty, starting with \"-\", or holding a NUL character); use the names `xcrun simctl privacy` lists, such as \"location\"")
+			}
+		}
 	}
 
 	/// Refuses an argument with a NUL character: a process's argument ends at the first one, so the
 	/// app would receive something other than what was written.
 	static func checkArguments(_ arguments: [String]) throws {
-		for argument in arguments where argument.contains("\0") {
-			throw Invalid(description: "arguments: \(JSONValue.string(argument).jsonString) must not contain a NUL character")
+		for (index, argument) in arguments.enumerated() where argument.contains("\0") {
+			throw Invalid(description: "arguments[\(index)] must not contain a NUL character")
 		}
 	}
 
@@ -216,7 +266,8 @@ enum HeadlessProjectDefaults {
 	static func checkEnvironment(_ environment: [String: String]) throws {
 		for name in environment.keys.sorted() {
 			guard name.isEmpty == false, name.contains("=") == false, name.contains("\0") == false else {
-				throw Invalid(description: "environment: the name \(JSONValue.string(name).jsonString) must be non-empty and must not contain \"=\" or a NUL character")
+				// The name is not quoted: with "=" in it, it holds what was meant as the value.
+				throw Invalid(description: "environment: a variable's name must be non-empty and must not contain \"=\" or a NUL character")
 			}
 			guard environment[name]?.contains("\0") != true else {
 				throw Invalid(description: "environment: the value of \(name) must not contain a NUL character")

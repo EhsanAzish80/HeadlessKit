@@ -4,6 +4,59 @@ This project follows [Semantic Versioning](https://semver.org). From 1.0.0 on, o
 version breaks the Swift API. The wire protocol has its own version, `HeadlessProtocol.version`:
 every 1.x release speaks version 1.
 
+## 1.2.0 (unreleased)
+
+Library support for the limits the adoptions kept meeting (aiarcheology#1022). No breaking
+change: every earlier signature is unchanged, and new parameters come as overloads. Wire protocol
+version 1. A `headless.json` or a scenario that uses a new key is refused by an older tool, as
+any unknown key is.
+
+**Added**
+
+- **A project-wide launch block.** `headless.json` takes `"launch"`, the same shape as a
+  scenario's block (`arguments`, `environment`, `stage`), and every launch starts from it: `up`,
+  `up --launch`, each scenario installation, relaunches. A field the scenario's block leaves out
+  is the project's; a field it has replaces the project's whole, `[]` and `{}` included, so
+  `"stage": {}` opts a scenario out of the fixtures. The block is checked when `headless.json`
+  is read, before a build. `up` prints the block the launch used as `launch`, with `environment`
+  as the variables' names only.
+- **`HeadlessWait.untilChanged(timeout:pollInterval:_:after:until:)`**: reads a value, runs a
+  trigger, and waits until the value differs and a completion holds. For a control that starts a
+  `Task`: a condition that already held from the last attempt no longer passes. The value must
+  be specific to the operation and stay changed (an attempt counter, not `isLoading`). Waiting
+  for "the tasks this action started" stays refused: it needs Task introspection.
+- **`settle:` on the SwiftUI entries.** `.headless(when:endpointFile:onStatus:settle:application:)`
+  and `HeadlessServerView(appMoves:endpointFile:onStatus:settle:application:)` make a session
+  that awaits `settle` after each action's handler, as `HeadlessUIKit.serve` always did. The
+  overloads without it are unchanged.
+- **`exec wait route <name>`**, short for `exec wait route route=<name>`, which still reads.
+- **`ParameterSpec(…, minLength:)`** for a `string` parameter: the fewest Swift `Character`s it
+  accepts, nothing trimmed. The session refuses a shorter value with `invalidArgument` before
+  the handler, and `test --lint` refuses a literal one when the map has a catalog. On the wire
+  it is `"minLength"`, dropped by a client that cannot read it; a map file must read it whole.
+  Regenerate a checked-in map after adding one, as after any declaration change.
+- **Deep links.** A scenario step `{"openURL": "shell://reset-password?token=${t}"}` and the
+  command `headless open <url>` hand a URL to the installation's device with `simctl openurl`,
+  so the app's own `onOpenURL` or scene delegate receives it and the adapter needs no action.
+  For a running app only: the step and the command first check that the app answers, and a link
+  that would start the app is refused. `InstallationLauncher` gains
+  `openURL(_:installation:)`, with a default implementation that fails the step as unsupported,
+  and `Step` an initializer that takes `openURL`. Every message names the link as written (`${…}`
+  unresolved) with its query values and fragment replaced by `…`, a launcher's or `simctl`'s
+  own error text included. The running check is not atomic with the delivery: the read after
+  the link fails the step when the app went away in between. Before a custom-scheme link the tool records the
+  scheme's approval in the device's preferences
+  (`com.apple.launchservices.schemeapproval`), because the Simulator otherwise holds the link
+  behind an "Open in “App”?" alert; that preference is written on the tool's own device, is not
+  a documented interface, and was verified on iOS 27.0 only. The lint checks the URL's `${…}` captures and takes the
+  app to be on any route after the step. `Examples/CounterApp` claims the `counter` scheme and
+  has a `links` scenario.
+- **Privacy grants.** `"privacy": ["location"]` in a launch block, a scenario's or the
+  project-wide one, grants each service with `simctl privacy <device> grant <service> <bundle
+  identifier>` after the install and before the launch, so no permission prompt appears. The
+  names are `simctl`'s; one it does not know fails the launch with its error.
+  `HeadlessLaunchPreparation.privacy`, for a `HeadlessProject` of your own.
+
 ## 1.1.0 (2026-10-02)
 
 Released as 1.1.0, not 1.0.1, because it adds public API. Its release candidates were tagged

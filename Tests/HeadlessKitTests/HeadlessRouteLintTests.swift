@@ -215,7 +215,7 @@ final class HeadlessRouteLintTests: XCTestCase {
 		  { "capture": { "id": "state/id" } } ],
 		  "teardown": [ { "unless": [ { "error": "unreachable" }, { "absent": "/state/${id}" } ], "capture": { "k": "/state/k" } } ] }
 		"""#), [
-			"steps[0]: a step does at most one of goto, perform, wait, relaunch",
+			"steps[0]: a step does at most one of goto, perform, wait, relaunch, openURL",
 			"steps[0]: unknown installation 'b'",
 			"steps[0]: invalid regular expression (",
 			"steps[1]: capture 'id': 'state/id' is not a JSON pointer (it must be empty or start with /)",
@@ -248,7 +248,7 @@ final class HeadlessRouteLintTests: XCTestCase {
 		let roots = "(\(ScenarioLint.responseKeys.joined(separator: ", ")))"
 		XCTAssertEqual(outcome.name, "lint-phase", "under the scenario's name, not the file's")
 		XCTAssertEqual(outcome.failures, [
-			"steps[0]: a step does at most one of goto, perform, wait, relaunch",
+			"steps[0]: a step does at most one of goto, perform, wait, relaunch, openURL",
 			"steps[1]: expect equals: pointer '/stat/count' starts with 'stat', which is not a key of the response \(roots)",
 			"steps[2]: '${id}' is never captured before this step",
 			"steps[3]: unknown installation 'b'",

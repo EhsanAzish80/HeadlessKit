@@ -11,7 +11,7 @@ import Foundation
 import HeadlessKit
 
 /// Reads `exec` arguments as a command: `state`, `goto settings`, `perform enable id=…`,
-/// `wait loaded id=… timeout=60`.
+/// `wait loaded id=… timeout=60`, `wait route settings`.
 enum HeadlessCommandLine {
 
 	struct Invalid: Error, CustomStringConvertible {
@@ -42,8 +42,21 @@ enum HeadlessCommandLine {
 			guard let action = rest.first else { throw Invalid(description: "usage: perform <action> [name=value …]") }
 			return .perform(action: action, arguments: try pairs(Array(rest.dropFirst())))
 		case "wait":
-			guard let condition = rest.first else { throw Invalid(description: "usage: wait <condition> [name=value …] [timeout=<seconds>]") }
-			var arguments = try pairs(Array(rest.dropFirst()))
+			guard let condition = rest.first else { throw Invalid(description: "usage: wait <condition> [name=value …] [timeout=<seconds>], or wait route <name> [timeout=<seconds>]") }
+			var words = Array(rest.dropFirst())
+			// `wait route settings`: the built-in condition's one parameter, without its name.
+			var route: String?
+			if condition == HeadlessSession.routeCondition, let word = words.first, word.contains("=") == false {
+				route = word
+				words.removeFirst()
+			}
+			var arguments = try pairs(words)
+			if let route {
+				guard arguments["route"] == nil else {
+					throw Invalid(description: "wait route: the route is given twice, as '\(route)' and as route=…")
+				}
+				arguments["route"] = .string(route)
+			}
 			var timeout: Double?
 			if let raw = arguments.removeValue(forKey: "timeout") {
 				guard let text = raw.stringValue, let seconds = Double(text), seconds.isFinite, seconds >= 0 else {

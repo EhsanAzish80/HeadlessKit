@@ -92,8 +92,8 @@ public struct Arguments: Sendable, Equatable {
 	}
 
 	/// The per-value half of the one validator: why `value` is not acceptable for `parameter`, or
-	/// `nil` when it is. The type first, then `allowed`, then the bounds — each only on the kind it
-	/// applies to; a constraint on another kind is a declaration problem, not the value's.
+	/// `nil` when it is. The type first, then `allowed`, then `minLength`, then the bounds — each
+	/// only on the kind it applies to; a constraint on another kind is a declaration problem, not the value's.
 	package static func problem(with value: JSONValue, for parameter: ParameterSpec) -> String? {
 		let name = parameter.name
 		guard convert(value, to: parameter.kind) != nil else {
@@ -102,6 +102,11 @@ public struct Arguments: Sendable, Equatable {
 		if parameter.kind == .string, let allowed = parameter.allowed, let text = value.stringValue,
 		   allowed.contains(text) == false {
 			return "'\(name)' must be one of: \(allowed.joined(separator: ", ")); got '\(text)'"
+		}
+		// Characters as a reader counts them, and nothing trimmed: what counts as blank is the app's rule.
+		if parameter.kind == .string, let minLength = parameter.minLength, let text = value.stringValue,
+		   text.count < minLength {
+			return "'\(name)' must be at least \(minLength) character\(minLength == 1 ? "" : "s") long, got \(text.count): '\(text)'"
 		}
 		guard parameter.kind == .integer || parameter.kind == .number, let number = value.numberValue else { return nil }
 		let got = ParameterSpec.format(number)

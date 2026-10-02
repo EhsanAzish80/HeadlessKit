@@ -50,6 +50,9 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 	public let summary: String
 	/// The only values a `string` parameter accepts, in the order a client should show them.
 	public let allowed: [String]?
+	/// The fewest characters a `string` parameter accepts: Swift `Character`s, counted as given,
+	/// with nothing trimmed, so `" "` has one.
+	public let minLength: Int?
 	/// The smallest value an `integer` or `number` parameter accepts, inclusive.
 	public let minimum: Double?
 	/// The largest value an `integer` or `number` parameter accepts, inclusive.
@@ -64,13 +67,42 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 		minimum: Double? = nil,
 		maximum: Double? = nil
 	) {
+		self.init(name: name, kind: kind, isRequired: isRequired, summary: summary, allowed: allowed, minLength: nil, minimum: minimum, maximum: maximum)
+	}
+
+	/// A `string` parameter that must be at least `minLength` characters long; see ``minLength``.
+	public init(
+		_ name: String,
+		_ kind: Kind,
+		required isRequired: Bool = true,
+		summary: String = "",
+		allowed: [String]? = nil,
+		minLength: Int
+	) {
+		self.init(name: name, kind: kind, isRequired: isRequired, summary: summary, allowed: allowed, minLength: minLength, minimum: nil, maximum: nil)
+	}
+
+	private init(
+		name: String, kind: Kind, isRequired: Bool, summary: String,
+		allowed: [String]?, minLength: Int?, minimum: Double?, maximum: Double?
+	) {
 		self.name = name
 		self.kind = kind
 		self.isRequired = isRequired
 		self.summary = summary
 		self.allowed = allowed
+		self.minLength = minLength
 		self.minimum = minimum
 		self.maximum = maximum
+	}
+
+	/// This parameter with every constraint kept and no value required: for a check that knows a
+	/// value is present without being able to read it.
+	package var optional: ParameterSpec {
+		ParameterSpec(
+			name: name, kind: kind, isRequired: false, summary: summary,
+			allowed: allowed, minLength: minLength, minimum: minimum, maximum: maximum
+		)
 	}
 
 	private enum CodingKeys: String, CodingKey {
@@ -78,7 +110,7 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 		case kind = "type"
 		case isRequired = "required"
 		case summary
-		case allowed, minimum, maximum
+		case allowed, minLength, minimum, maximum
 	}
 
 	public init(from decoder: Decoder) throws {
@@ -90,6 +122,7 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 		// Constraints are optional and newer than protocol version 1's first release: a value this
 		// build cannot read is dropped, so the parameter is still offered, only unconstrained.
 		allowed = (try? container.decodeIfPresent([String].self, forKey: .allowed)) ?? nil
+		minLength = (try? container.decodeIfPresent(Int.self, forKey: .minLength)) ?? nil
 		minimum = (try? container.decodeIfPresent(Double.self, forKey: .minimum)) ?? nil
 		maximum = (try? container.decodeIfPresent(Double.self, forKey: .maximum)) ?? nil
 	}
@@ -101,6 +134,7 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 		try container.encode(isRequired, forKey: .isRequired)
 		try container.encode(summary, forKey: .summary)
 		try container.encodeIfPresent(allowed, forKey: .allowed)
+		try container.encodeIfPresent(minLength, forKey: .minLength)
 		// JSON cannot carry a non-finite number, and encoding one would fail the whole response. Such
 		// a bound is a declaration problem (``problems``), reported on the action that has it.
 		try container.encodeIfPresent(minimum.flatMap { $0.isFinite ? $0 : nil }, forKey: .minimum)
@@ -108,7 +142,8 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 	}
 
 	/// What is wrong with this declaration itself, never with a value: a constraint on a kind it
-	/// does not apply to, an empty `allowed`, or bounds that no value, or no integer, can meet.
+	/// does not apply to, an empty `allowed`, a negative `minLength`, or bounds that no value, or
+	/// no integer, can meet.
 	package var problems: [String] {
 		var problems: [String] = []
 		if let allowed {
@@ -116,6 +151,13 @@ public struct ParameterSpec: Codable, Hashable, Sendable {
 				problems.append("allowed applies only to a string parameter, not \(kind.rawValue)")
 			} else if allowed.isEmpty {
 				problems.append("allowed is empty, so no value is accepted")
+			}
+		}
+		if let minLength {
+			if kind != .string {
+				problems.append("minLength applies only to a string parameter, not \(kind.rawValue)")
+			} else if minLength < 0 {
+				problems.append("minLength \(minLength) is negative")
 			}
 		}
 		let bounds = [("minimum", minimum), ("maximum", maximum)].compactMap { name, bound in bound.map { (name, $0) } }

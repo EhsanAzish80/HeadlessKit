@@ -62,12 +62,14 @@ enum HeadlessReportText {
 		return described(step).prefix { $0 != " " } == report.command ? step : nil
 	}
 
-	/// `perform <action>`, `goto <route>`, `wait <condition>`, `relaunch`, or `state` for a step
-	/// that only observes: the command as the scenario writes it.
+	/// `perform <action>`, `goto <route>`, `wait <condition>`, `relaunch`, `openURL <url>` (its query
+	/// values and fragment left out), or `state` for a step that only observes: the command as the
+	/// scenario writes it.
 	private static func described(_ step: Step) -> String {
 		if let route = step.goto { return "goto \(route)" }
 		if let perform = step.perform { return "perform \(perform.action)" }
 		if let wait = step.wait { return "wait \(wait.condition)" }
+		if let url = step.openURL { return "openURL \(HeadlessOpenURL.redacted(url))" }
 		return step.relaunch ? "relaunch" : "state"
 	}
 

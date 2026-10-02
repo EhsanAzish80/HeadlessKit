@@ -134,17 +134,19 @@ package enum ActionLint {
 					"expect route '\($0)' cannot hold after wait route '\(target)'"
 				}
 			}
-			guard step.relaunch == false else { return [] }
+			// A relaunch starts anywhere, and an opened URL takes the app wherever the app decides.
+			guard step.relaunch == false, step.openURL == nil else { return [] }
 			return expectedRoutes(of: step).filter { starts.contains($0) == false }.map {
 				"expect route '\($0)' cannot hold: the app can only be on \(list(starts)) here"
 			}
 		}
 
 		/// Where the app can be after `step`, from `starts`, before its own moves are added. Every
-		/// route whenever the step's outcome is not known: a relaunch, an expected error, a doubt,
-		/// or anything filled in at run time.
+		/// route whenever the step's outcome is not known: a relaunch, an opened URL (the app acts on
+		/// it after the step has answered, so not even the step's own `expect route` says where it
+		/// ends up), an expected error, a doubt, or anything filled in at run time.
 		func after(_ step: Step, starts: Set<Route>) -> Set<Route> {
-			guard step.relaunch == false, ActionLint.isUnconditional(step) else { return everyRoute }
+			guard step.relaunch == false, step.openURL == nil, ActionLint.isUnconditional(step) else { return everyRoute }
 			if let expected = expectedRoutes(of: step).first {
 				return [expected]
 			}
@@ -282,10 +284,7 @@ package enum ActionLint {
 				// and the value left out. An undeclared name is unknown whatever its value, so it stays.
 				let checked = arguments.filter { symbolic.contains($0.key) == false || declared[$0.key] == nil }
 				let parameters = entry.parameters.map { parameter in
-					symbolic.contains(parameter.name)
-						? ParameterSpec(parameter.name, parameter.kind, required: false, summary: parameter.summary,
-										allowed: parameter.allowed, minimum: parameter.minimum, maximum: parameter.maximum)
-						: parameter
+					symbolic.contains(parameter.name) ? parameter.optional : parameter
 				}
 				let message: String
 				do {

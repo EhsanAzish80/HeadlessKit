@@ -156,7 +156,7 @@ private struct CatalogParameter: Decodable {
 	let spec: ParameterSpec
 
 	private enum CodingKeys: String, CodingKey {
-		case allowed, minimum, maximum
+		case allowed, minLength, minimum, maximum
 	}
 
 	init(from decoder: Decoder) throws {
@@ -175,6 +175,7 @@ private struct CatalogParameter: Decodable {
 			}
 		}
 		try require(.allowed) { _ = try container.decodeIfPresent([String].self, forKey: .allowed) }
+		try require(.minLength) { _ = try container.decodeIfPresent(Int.self, forKey: .minLength) }
 		try require(.minimum) { _ = try container.decodeIfPresent(Double.self, forKey: .minimum) }
 		try require(.maximum) { _ = try container.decodeIfPresent(Double.self, forKey: .maximum) }
 	}

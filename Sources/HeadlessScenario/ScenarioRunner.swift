@@ -17,6 +17,17 @@ public protocol InstallationLauncher: Sendable {
 	func launch(installation: String, options: JSONValue, relaunch: Bool) async throws -> any HeadlessDriving
 	/// Quits the running app of `installation`, keeping its data.
 	func terminate(installation: String) async throws
+	/// Hands `url` to the running app of `installation` the way the system delivers a deep link, for
+	/// a scenario's `openURL` step. It returns once the link is handed over, not once the app has
+	/// acted on it. Default: throws, for a launcher that has no way to deliver one.
+	func openURL(_ url: URL, installation: String) async throws
+}
+
+extension InstallationLauncher {
+
+	public func openURL(_ url: URL, installation: String) async throws {
+		throw ScenarioError("this launcher cannot open a URL in an installation: openURL is not supported")
+	}
 }
 
 /// Runs scenarios: launches the installations, performs the steps in order, stops at the first
@@ -174,7 +185,17 @@ public struct ScenarioRunner: Sendable {
 				substitution: substitution
 			)
 			guard undeclared.isEmpty else { throw UndeclaredRoutes(failures: undeclared) }
-			let sent = try await driver.send(request)
+			if let template = step.openURL {
+				try await open(template, installation: installation, driver: driver, substitution: substitution)
+			}
+			let sent: Response
+			do {
+				sent = try await driver.send(request)
+			} catch {
+				// The same driver that answered before the link: one that fails now lost its process.
+				guard let template = step.openURL else { throw error }
+				throw ScenarioError("openURL \(HeadlessOpenURL.redacted(template)): '\(installation)' stopped answering after the link was handed over; if the app had exited, the link started it again without headless mode: \(error)")
+			}
 			response = sent
 			failures = try Self.check(step.expect, against: sent, substitution: substitution)
 			// Whatever the step expects, an error included: an offered action the app cannot use is the
@@ -214,6 +235,32 @@ public struct ScenarioRunner: Sendable {
 		)
 	}
 
+	/// Hands a step's `openURL` to the launcher, once the app has answered: a link is delivered to
+	/// a running app only, since one that starts the app would start it without headless mode.
+	/// The check is not atomic with the delivery: an app that exits between the two is started by
+	/// the link, and the step then fails on the read after it, which goes to the process that
+	/// answered before.
+	///
+	/// Every failure names the link as the scenario writes it, `${…}` unresolved, with its query
+	/// values and fragment left out: what a placeholder filled in is never printed, wherever in
+	/// the link it stands. The launcher's own error is printed through `HeadlessOpenURL.sanitized`.
+	private func open(_ template: String, installation: String, driver: any HeadlessDriving, substitution: Substitution) async throws {
+		let shown = HeadlessOpenURL.redacted(template)
+		guard let url = HeadlessOpenURL.url(try substitution.apply(to: template)) else {
+			throw ScenarioError("openURL: \(shown) is not a URL with a scheme\(template.contains("${") ? " once its ${…} are filled in" : "")")
+		}
+		do {
+			_ = try await driver.send(.state)
+		} catch {
+			throw ScenarioError("openURL \(shown): '\(installation)' did not answer, and a link is opened only in a running app: \(error)")
+		}
+		do {
+			try await launcher.openURL(url, installation: installation)
+		} catch {
+			throw ScenarioError("openURL \(shown) failed: \(HeadlessOpenURL.sanitized("\(error)", url: url, display: shown))")
+		}
+	}
+
 	/// One failure per action `response` offers with a `problem`: its declaration does not resolve,
 	/// so the app refuses it.
 	static func undeclaredActions(in response: Response) -> [String] {
@@ -227,6 +274,7 @@ public struct ScenarioRunner: Sendable {
 		if step.perform != nil { return "perform" }
 		if step.wait != nil { return "wait" }
 		if step.relaunch { return "relaunch" }
+		if step.openURL != nil { return "openURL" }
 		return "state"
 	}
 
@@ -247,7 +295,7 @@ public struct ScenarioRunner: Sendable {
 				timeout: wait.timeout
 			)
 		}
-		// A relaunch or a bare observation: report the screen as it now is.
+		// A relaunch, an opened URL or a bare observation: report the screen as it now is.
 		return .state
 	}
 
