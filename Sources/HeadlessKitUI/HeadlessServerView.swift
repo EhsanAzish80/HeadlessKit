@@ -11,6 +11,9 @@ import Foundation
 import HeadlessKit
 import HeadlessKitTransport
 import SwiftUI
+#if canImport(UIKit)
+import HeadlessKitUIKit
+#endif
 
 /// Where a headless process is: shown by ``HeadlessServerView`` and handed to its `onStatus`.
 /// Declared beside the server, and named here so `import HeadlessKitUI` alone reaches it.
@@ -106,8 +109,7 @@ extension View {
 			case .replaced:
 				HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, application: application)
 			case .live:
-				// The views' effects reach the model through SwiftUI's updates on the main queue.
-				headlessBeside(HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, settle: { await HeadlessWait.mainQueueDrained() }, application: application))
+				headlessBeside(HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, settle: Self.liveSettle, application: application))
 			}
 		} else {
 			self
@@ -133,6 +135,18 @@ extension View {
 		} else {
 			self
 		}
+	}
+
+	/// The default `settle` of `-headlessViews live`. A drained main queue is enough for a push or a
+	/// presentation, whose `.onAppear` and `.task` run in the same update. A pop or a dismissal runs
+	/// `.onDisappear` when its transition ends, about half a second later, so on iOS the default
+	/// waits until no view controller is in transition (the spike measured both).
+	@MainActor private static func liveSettle() async throws {
+		#if canImport(UIKit)
+		try await HeadlessUIKit.settle()
+		#else
+		await HeadlessWait.mainQueueDrained()
+		#endif
 	}
 
 	/// `-headlessViews live`: this view, mounted, with the server view behind it and hidden. A hidden
