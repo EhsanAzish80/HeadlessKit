@@ -45,6 +45,11 @@ any unknown key is.
   values and fragment replaced by `…`. The lint checks the URL's `${…}` captures and takes the
   app to be on any route after the step. `Examples/CounterApp` claims the `counter` scheme and
   has a `links` scenario.
+- **Privacy grants.** `"privacy": ["location"]` in a launch block, a scenario's or the
+  project-wide one, grants each service with `simctl privacy <device> grant <service> <bundle
+  identifier>` after the install and before the launch, so no permission prompt appears. The
+  names are `simctl`'s; one it does not know fails the launch with its error.
+  `HeadlessLaunchPreparation.privacy`, for a `HeadlessProject` of your own.
 
 ## 1.1.0 (2026-10-02)
 

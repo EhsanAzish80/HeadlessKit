@@ -566,6 +566,19 @@ final class HeadlessProjectFileTests: XCTestCase {
 		XCTAssertEqual(project.printedLaunch(["environment": ["OTHER": "x"]]), ["arguments": ["-a"], "environment": ["OTHER"]])
 	}
 
+	/// `privacy` in the project's block is every launch's, and `[]` is how a scenario opts out.
+	func testAProjectWidePrivacyListIsInheritedAndReplacedWhole() throws {
+		try write(#"{ "app": "App.app", "launch": { "privacy": ["location", "photos"] } }"#)
+		let project = try HeadlessProjectFile.load(from: directory)
+		XCTAssertEqual(try project.prepareLaunch([:]).privacy, ["location", "photos"])
+		XCTAssertEqual(try project.prepareLaunch(["arguments": ["-a"]]).privacy, ["location", "photos"])
+		XCTAssertEqual(try project.prepareLaunch(["privacy": ["contacts"]]).privacy, ["contacts"], "whole, not one more")
+		XCTAssertEqual(try project.prepareLaunch(["privacy": []]).privacy, [])
+		XCTAssertEqual(project.printedLaunch([:]), ["privacy": ["location", "photos"]])
+		try write(#"{ "app": "App.app", "launch": { "privacy": ["-all"] } }"#)
+		assertUsageError(containing: #""launch": privacy: "-all" is not a service name"#)
+	}
+
 	/// The defaults are checked when the file is read: before a build, not at the first launch.
 	func testAProjectBlockThatCannotBeUsedIsAUsageErrorAtLoad() throws {
 		try write(#"{ "app": "App.app", "launch": ["-a"] }"#)
@@ -659,12 +672,33 @@ final class HeadlessProjectFileTests: XCTestCase {
 		assertRefused(["environment": ["A=B"]], containing: "environment must be an object")
 		assertRefused(["environment": ["": "x"]], containing: #"the name "" must be non-empty"#)
 		assertRefused(["environment": ["A=B": "x"]], containing: #"the name "A=B" must be non-empty and must not contain "=""#)
-		assertRefused(["flags": [:]], containing: #"only "arguments" and "environment" are accepted"#)
+		assertRefused(["flags": [:]], containing: #"only "arguments", "environment" and "privacy" are accepted"#)
 		// A NUL ends a name, a value and an argument where the process receives them.
 		assertRefused(["environment": ["A\0B": "x"]], containing: #"must not contain "=" or a NUL character"#)
 		assertRefused(["environment": ["A": "x\0y"]], containing: "environment: the value of A must not contain a NUL character")
 		assertRefused(["arguments": ["-a", "x\0y"]], containing: "arguments: ")
 		assertRefused(["arguments": ["x\0y"]], containing: "must not contain a NUL character")
+	}
+
+	/// `privacy` is a list of `simctl`'s service names; only its shape is judged here.
+	func testDefaultPrepareLaunchAcceptsPrivacyServicesByShape() throws {
+		let project = ToolTestDefaultProject(app: directory)
+		XCTAssertEqual(try project.prepareLaunch([:]).privacy, [])
+		XCTAssertEqual(try project.prepareLaunch(["privacy": ["location", "photos-add"]]).privacy, ["location", "photos-add"])
+		XCTAssertEqual(try project.prepareLaunch(["privacy": []]).privacy, [])
+		XCTAssertEqual(try project.prepareLaunch(["privacy": ["teleport"]]).privacy, ["teleport"], "whether it is a service is simctl's to say")
+		XCTAssertEqual(HeadlessLaunchPreparation(arguments: ["-a"]).privacy, [])
+		func assertRefused(_ options: JSONValue, containing text: String, line: UInt = #line) {
+			XCTAssertThrowsError(try project.prepareLaunch(options), line: line) { error in
+				XCTAssertTrue("\(error)".contains(text), "\(error)", line: line)
+			}
+		}
+		assertRefused(["privacy": "location"], containing: #"privacy must be an array of service names, such as ["location"], got "location""#)
+		assertRefused(["privacy": ["location": true]], containing: "privacy must be an array of service names")
+		assertRefused(["privacy": [1]], containing: "privacy services must be strings, got 1")
+		assertRefused(["privacy": [""]], containing: #"privacy: "" is not a service name"#)
+		assertRefused(["privacy": ["location", "--help"]], containing: #"privacy: "--help" is not a service name"#)
+		assertRefused(["privacy": ["loc\0ation"]], containing: "is not a service name")
 	}
 }
 
@@ -1035,6 +1069,82 @@ final class HeadlessSimulatorTests: XCTestCase {
 		try await HeadlessTool.run(["test", "--no-build", optOut], project: project, environment: environment)
 		XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path), "an empty stage copies nothing")
 		XCTAssertEqual(try launchArguments(processes), ["-backend", "fixture"], "the fields it leaves out are still the project's")
+	}
+
+	// MARK: Privacy grants
+
+	/// Each service is granted to the app on the installation's device, after the install and
+	/// before anything is staged or launched; a relaunch grants again and installs nothing.
+	func testPrivacyServicesAreGrantedAfterTheInstallAndBeforeTheLaunch() async throws {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		var project = ToolTestProject(app: app)
+		let staged = SimctlSnapshot()
+		project.stage = { _ in staged.set(processes.simctl) }
+		let launcher = ClosingLauncher(base: SimulatorLauncher(project: project, environment: environment(processes), appMoves: .oneHop))
+		let options: JSONValue = ["privacy": ["location", "photos"]]
+		let grants = [
+			["privacy", Self.udid, "grant", "location", ToolTestProject.bundle],
+			["privacy", Self.udid, "grant", "photos", ToolTestProject.bundle]
+		]
+
+		_ = try await launcher.launch(installation: "a", options: options, relaunch: false)
+		let first = processes.simctl
+		let install = try XCTUnwrap(first.firstIndex { $0.first == "install" })
+		let launch = try XCTUnwrap(first.firstIndex { $0.first == "launch" })
+		XCTAssertEqual(Array(first[(install + 1)...(install + 2)]), grants, "straight after the install, in the order written: \(first)")
+		XCTAssertLessThan(install + 2, launch)
+		XCTAssertEqual(staged.value?.filter { $0.first == "privacy" }, grants, "granted before anything is staged")
+		XCTAssertFalse(processes.calls.contains { $0.contains("OTHER") || $0.contains("UDID-B") }, "another device is never touched")
+
+		try await launcher.terminate(installation: "a")
+		_ = try await launcher.launch(installation: "a", options: options, relaunch: true)
+		let relaunch = Array(processes.simctl.dropFirst(first.count))
+		XCTAssertEqual(relaunch.filter { $0.first == "privacy" }, grants)
+		XCTAssertFalse(relaunch.contains { $0.first == "install" }, "\(relaunch)")
+		let granted = try XCTUnwrap(relaunch.lastIndex { $0.first == "privacy" })
+		XCTAssertLessThan(granted, try XCTUnwrap(relaunch.firstIndex { $0.first == "launch" }))
+
+		try await launcher.terminate(installation: "a")
+		_ = try await launcher.launch(installation: "a", options: [:], relaunch: false)
+		XCTAssertEqual(processes.simctl.filter { $0.first == "privacy" }.count, 4, "none without the key")
+	}
+
+	/// A service `simctl` does not know fails the launch with `simctl`'s own words, once, and the
+	/// app is not launched.
+	func testAnUnknownPrivacyServiceFailsTheLaunchWithSimctlsError() async throws {
+		let (launching, app) = try await launchingProcesses()
+		try makeApp(app)
+		let processes = FakeProcesses { arguments in
+			guard arguments.dropFirst().first == "privacy", arguments.contains("teleport") else {
+				return try launching.run(executable: "/usr/bin/xcrun", arguments: arguments)
+			}
+			throw SystemProcesses.Failed(description: "/usr/bin/xcrun \(arguments.joined(separator: " ")) failed: Invalid service name: teleport")
+		}
+		let file = try writeLaunchFile(#"{ "privacy": ["location", "teleport", "photos"] }"#)
+		do {
+			try await HeadlessTool.run(["up", "--launch", file], project: ToolTestProject(app: app), environment: environment(processes))
+			XCTFail("an unknown service launched")
+		} catch {
+			XCTAssertEqual("\(error)", #"launch privacy: granting "teleport" to \#(ToolTestProject.bundle) on headless-a failed (is it a service `xcrun simctl privacy` lists?): /usr/bin/xcrun simctl privacy UDID-A grant teleport \#(ToolTestProject.bundle) failed: Invalid service name: teleport"#)
+		}
+		XCTAssertEqual(processes.simctl.filter { $0.first == "privacy" }.map { $0[3] }, ["location", "teleport"], "not retried, and nothing after it")
+		XCTAssertFalse(processes.simctl.contains { $0.first == "launch" }, "\(processes.simctl)")
+	}
+
+	/// A malformed name is refused before any device is touched.
+	func testAMalformedPrivacyServiceIsRefusedBeforeTouchingADevice() async throws {
+		let processes = FakeProcesses()
+		let app = directory.appendingPathComponent("App.app")
+		try makeApp(app)
+		let file = try writeLaunchFile(#"{ "privacy": ["--help"] }"#)
+		do {
+			try await HeadlessTool.run(["up", "--launch", file], project: ToolTestProject(app: app), environment: environment(processes))
+			XCTFail("a malformed service launched")
+		} catch {
+			XCTAssertTrue("\(error)".contains(#"privacy: "--help" is not a service name"#), "\(error)")
+		}
+		XCTAssertEqual(processes.calls, [])
 	}
 
 	// MARK: Environment

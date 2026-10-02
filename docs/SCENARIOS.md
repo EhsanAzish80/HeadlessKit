@@ -49,7 +49,7 @@ project's launcher does (`HeadlessProject.prepareLaunch`). Installation names ar
 lowercase letters, digits or `-`, starting with a letter or digit, since each names a device:
 `<devicePrefix><name>`.
 
-For a `headless.json` project, `launch` takes three optional keys, and any other is refused:
+For a `headless.json` project, `launch` takes four optional keys, and any other is refused:
 
 - `arguments`: an array of strings, passed to the app after the arguments that ask for headless
   mode. `-interface` and `-headlessAppMoves` are refused: the tool sets them. So is an argument
@@ -59,6 +59,18 @@ For a `headless.json` project, `launch` takes three optional keys, and any other
   hands them to that one `simctl launch` as `SIMCTL_CHILD_<name>`. A name must be non-empty and
   contain no `=`; a value must be a string; neither may contain a NUL character (`\u0000`). A
   launch block that breaks one of these rules is refused before any simulator is touched.
+- `privacy`: an array of privacy services to grant the app before it launches, so a headless
+  launch meets no system permission prompt: `"privacy": ["location"]`. Each is granted with
+  `xcrun simctl privacy <device> grant <service> <bundle identifier>`, in the order written,
+  after the install and before anything is staged or launched, on every launch, relaunches
+  included. The names are `simctl`'s own (`xcrun simctl privacy` lists them: `location`,
+  `location-always`, `photos`, `photos-add`, `contacts`, `calendar`, `microphone`, …), and the
+  tool keeps no list of them: a name `simctl` does not know fails the launch with `simctl`'s
+  error, which on the iOS 27.0 runtime reads "Failed to create TCC authorization record", not
+  "unknown service"; the tool's message names the service it was granting. Only the shape is checked when the block is read: a non-empty string that does not
+  start with `-`. A grant answers the prompt; it does not test it, and it does not supply the
+  usage-description key the app needs to ask at all. Notifications are not a `simctl privacy`
+  service.
 - `stage`: an object mapping a destination in the app's data container to a source, a file or a
   directory, copied before the app launches. The source is relative to the directory of
   `headless.json`, must exist, and must stay inside that directory once symlinks are resolved.
@@ -100,7 +112,8 @@ itself.
 Every launch starts from it: `up`, `up --launch`, each installation of each scenario, and every
 `relaunch`. An installation's own `launch` is laid over it field by field:
 
-- a field the installation leaves out (`arguments`, `environment`, `stage`) is the project's;
+- a field the installation leaves out (`arguments`, `environment`, `privacy`, `stage`) is the
+  project's;
 - a field it has replaces the project's **whole**, `[]` and `{}` included.
 
 So an installation with no `launch` runs on the project's block, and one that must not get the

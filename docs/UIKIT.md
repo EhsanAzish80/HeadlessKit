@@ -336,9 +336,12 @@ dismissal and the reset.
 `UIView.setAnimationsEnabled(false)` makes every transition end sooner, so a run is faster. It is
 optional, and it does not remove the need to settle.
 
-**System permission prompts** (location, notifications, speech) are not handled: they belong to
-the system, the adapter cannot see or answer them, and the kit has no option to grant a permission
-beforehand. Substitute the service that asks, so a headless launch never raises the prompt.
+**System permission prompts** belong to the system: the adapter cannot see or answer one. For a
+service `simctl privacy` knows (location, photos, contacts, calendar, microphone, …), grant it
+before the launch with `"privacy": ["location"]` in the launch block, per scenario or for the
+whole project ([SCENARIOS.md](SCENARIOS.md#installations-and-launch)), and the prompt never
+appears. For one it does not know (notifications, speech), substitute the service that asks, so
+a headless launch never raises the prompt.
 
 ## Substitute dependencies
 

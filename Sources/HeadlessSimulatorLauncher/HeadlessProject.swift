@@ -39,8 +39,9 @@ public protocol HeadlessProject: Sendable {
 	/// Before every install. Default: nothing.
 	func willInstall() throws
 	/// A launch block (a scenario's `launch`, or what `up` options built) → the app's arguments and
-	/// staging. Default: accepts only `{"arguments": [String], "environment": {name: String}}`, both
-	/// optional; any other key throws (strict, like scenarios).
+	/// staging. Default: accepts only
+	/// `{"arguments": [String], "environment": {name: String}, "privacy": [String]}`, all optional;
+	/// any other key throws (strict, like scenarios).
 	func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation
 	/// Checks the app's handshake. Throw to refuse: the tool then closes the connection, terminates
 	/// the app, and rethrows. Default: nothing.
@@ -57,6 +58,12 @@ public struct HeadlessLaunchPreparation: Sendable {
 	/// relaunches included. A name is non-empty and has no "="; neither a name nor a value contains
 	/// a NUL character. Default: none.
 	public var environment: [String: String] = [:]
+	/// The privacy services granted to the app before every launch, relaunches included, so a
+	/// headless launch meets no system permission prompt: `simctl privacy <device> grant <service>
+	/// <bundle identifier>` for each, in order, after the install. The names are `simctl`'s
+	/// ("location", "photos", "contacts", …) and it is `simctl` that refuses one it does not know.
+	/// A name is non-empty, does not start with "-" and has no NUL character. Default: none.
+	public var privacy: [String] = []
 	/// Runs before every launch, relaunches included, with the app's data container (the directory
 	/// `simctl get_app_container … data` reports; it exists once the app is installed). Nil: nothing
 	/// to stage, and the container is not looked up.
@@ -165,15 +172,15 @@ enum HeadlessProjectDefaults {
 		return identifier
 	}
 
-	/// `{"arguments": [String], "environment": {name: String}}`, both optional; anything else is
-	/// refused, as the scenario format refuses an unknown key.
+	/// `{"arguments": [String], "environment": {name: String}, "privacy": [String]}`, all optional;
+	/// anything else is refused, as the scenario format refuses an unknown key.
 	static func prepareLaunch(_ options: JSONValue) throws -> HeadlessLaunchPreparation {
 		guard let members = options.objectValue else {
 			throw Invalid(description: "launch options must be an object")
 		}
-		let unknown = Set(members.keys).subtracting(["arguments", "environment"])
+		let unknown = Set(members.keys).subtracting(["arguments", "environment", "privacy"])
 		guard unknown.isEmpty else {
-			throw Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\" and \"environment\" are accepted")
+			throw Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\", \"environment\" and \"privacy\" are accepted")
 		}
 		var preparation = HeadlessLaunchPreparation()
 		if let arguments = members["arguments"] {
@@ -200,7 +207,30 @@ enum HeadlessProjectDefaults {
 			}
 			try checkEnvironment(preparation.environment)
 		}
+		if let privacy = members["privacy"] {
+			guard let entries = privacy.arrayValue else {
+				throw Invalid(description: "privacy must be an array of service names, such as [\"location\"], got \(privacy.jsonString)")
+			}
+			preparation.privacy = try entries.map { entry in
+				guard let service = entry.stringValue else {
+					throw Invalid(description: "privacy services must be strings, got \(entry.jsonString)")
+				}
+				return service
+			}
+			try checkPrivacy(preparation.privacy)
+		}
 		return preparation
+	}
+
+	/// Refuses a service name `simctl privacy` could not take as one: empty, read as an option
+	/// (a leading "-"), or cut short by a NUL character. Whether the name is a service is `simctl`'s
+	/// to say, when the grant runs: the list is its own and grows with the system.
+	static func checkPrivacy(_ services: [String]) throws {
+		for service in services {
+			guard service.isEmpty == false, service.hasPrefix("-") == false, service.contains("\0") == false else {
+				throw Invalid(description: "privacy: \(JSONValue.string(service).jsonString) is not a service name; use the names `xcrun simctl privacy` lists, such as \"location\"")
+			}
+		}
 	}
 
 	/// Refuses an argument with a NUL character: a process's argument ends at the first one, so the

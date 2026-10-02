@@ -174,8 +174,8 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 	// MARK: - Launch staging
 
 	/// The protocol's launch block plus "stage":
-	/// `{"arguments": [String], "environment": {name: String}, "stage": {destination: source}}`,
-	/// all optional; any other key is refused.
+	/// `{"arguments": [String], "environment": {name: String}, "privacy": [String],
+	/// "stage": {destination: source}}`, all optional; any other key is refused.
 	///
 	/// `options` is laid over the file's own "launch" (`effectiveLaunch(_:)`): a field `options`
 	/// leaves out is the project's, and a field it has replaces the project's whole.
@@ -199,9 +199,9 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 			throw HeadlessProjectDefaults.Invalid(description: "launch options must be an object")
 		}
 		var members = effectiveLaunch(given)
-		let unknown = Set(members.keys).subtracting(["arguments", "environment", "stage"])
+		let unknown = Set(members.keys).subtracting(["arguments", "environment", "privacy", "stage"])
 		guard unknown.isEmpty else {
-			throw HeadlessProjectDefaults.Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\", \"environment\" and \"stage\" are accepted")
+			throw HeadlessProjectDefaults.Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\", \"environment\", \"privacy\" and \"stage\" are accepted")
 		}
 		let stage = members.removeValue(forKey: "stage")
 		var preparation = try HeadlessProjectDefaults.prepareLaunch(.object(members))

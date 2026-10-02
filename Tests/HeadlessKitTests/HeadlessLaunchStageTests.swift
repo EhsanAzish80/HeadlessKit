@@ -264,7 +264,7 @@ final class HeadlessLaunchStageTests: XCTestCase {
 		XCTAssertEqual(preparation.arguments, ["-a"])
 		XCTAssertNotNil(preparation.stage)
 		XCTAssertEqual(try prepare([:]).environment, [:])
-		assertRefused(["bogus": 1], containing: #"only "arguments", "environment" and "stage" are accepted"#)
+		assertRefused(["bogus": 1], containing: #"only "arguments", "environment", "privacy" and "stage" are accepted"#)
 	}
 
 	// MARK: Refusals before any device work

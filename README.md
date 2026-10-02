@@ -642,7 +642,7 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
   app the scenarios test: `up --launch HeadlessScenarios/counter.json`. The file, relative to the
   working directory, is one of two things. A scenario: `up` takes the `launch` block of the
   installation that `--state` names (default `a`), and `{}` when it has none. Or a JSON object
-  that is the launch block itself: `arguments`, `environment`, `stage`. `stage` sources in it
+  that is the launch block itself: `arguments`, `environment`, `privacy`, `stage`. `stage` sources in it
   resolve against the `headless.json` directory, as a scenario's do. Without `--launch`, `up`
   launches with the project-wide block, `launch` in [headless.json](#headlessjson), and without
   one, with no arguments, no environment and nothing staged. A field the file's block has
@@ -727,12 +727,13 @@ Relative paths resolve against the file's directory; an unknown key is an error.
 | `bundleIdentifier` | `CFBundleIdentifier` from the app's Info.plist | The app to launch. |
 | `devicePrefix` | `headless-` | Names every device the tool uses; must end with `-`. |
 | `scenarios` | `HeadlessScenarios` | The directory `test` reads. |
-| `launch` | none: a launch uses only its own block | The project-wide launch block, the same shape as a scenario's: `arguments`, `environment`, `stage`. Every launch starts from it: `up`, `up --launch`, each scenario's installations, relaunches. See below. |
+| `launch` | none: a launch uses only its own block | The project-wide launch block, the same shape as a scenario's: `arguments`, `environment`, `privacy`, `stage`. Every launch starts from it: `up`, `up --launch`, each scenario's installations, relaunches. See below. |
 | `map` | none: the route checks before a run are skipped | A checked-in copy of the navigation map the app declares (`{"routes": […]}`), written with `exec --format declaration map > HeadlessMap.json`. `test` and `test --lint` check every route the scenarios name against it before anything is built, and, when it has a catalog, every `perform`'s action and arguments. Regenerate it when the adapter's map changes. |
 
 A launch block takes `arguments` for the app, `environment`, variables for the app's process,
-and `stage`, fixture files or whole directories copied into the app's data container before
-every launch, relaunches included; see
+`privacy`, the services granted with `simctl privacy` so no permission prompt appears
+(`["location"]`), and `stage`, fixture files or whole directories copied into the app's data
+container before every launch, relaunches included; see
 [docs/SCENARIOS.md](docs/SCENARIOS.md#installations-and-launch). A block belongs to a scenario's
 installation, to the file `up --launch` names, or, as `launch` here, to the whole project:
 
@@ -764,8 +765,8 @@ every other requirement has the default `headless.json` uses. `upOptions` adds `
 fill the launch block, on top of the block `--launch <file>` gave. A project option named
 `launch` replaces the tool's `--launch`: the tool's is then hidden, and `up` and `help` say so.
 `prepareLaunch` turns that block, or a scenario's `launch`, into a `HeadlessLaunchPreparation`:
-the app's `arguments`, its `environment`, and a `stage` closure that writes into the app's data
-container before every launch.
+the app's `arguments`, its `environment`, the `privacy` services to grant it, and a `stage`
+closure that writes into the app's data container before every launch.
 `accept` checks the handshake; throw to refuse, and the tool closes the connection and terminates
 the app. `build(destination:)` runs your build; call `destination()` only when you need the
 device, since it may create one. `willInstall` runs before every install,

@@ -144,6 +144,7 @@ struct HeadlessSimulator: Sendable {
 		// Here too: a project's own `prepareLaunch` may fill the arguments and the environment.
 		try HeadlessProjectDefaults.checkArguments(preparation.arguments)
 		try HeadlessProjectDefaults.checkEnvironment(preparation.environment)
+		try HeadlessProjectDefaults.checkPrivacy(preparation.privacy)
 		let device = try ensureDevice()
 		let udid = device.udid
 		if fresh {
@@ -162,6 +163,18 @@ struct HeadlessSimulator: Sendable {
 			try project.willInstall()
 			try await settling("install") {
 				try simctl(["install", udid, project.app.path])
+			}
+		}
+		// After the install, which is what the grant is recorded against, and on every launch, as the
+		// staging below: a relaunch re-sends the same options. Not retried as a settling step is: a
+		// service `simctl` does not know fails the same way every time. Its words are quoted, and
+		// they do not say that (iOS 27.0: "Failed to create TCC authorization record"), so the
+		// likely cause is named beside them.
+		for service in preparation.privacy {
+			do {
+				try simctl(["privacy", udid, "grant", service, bundleIdentifier])
+			} catch {
+				throw Failure(description: "launch privacy: granting \"\(service)\" to \(bundleIdentifier) on \(deviceName) failed (is it a service `xcrun simctl privacy` lists?): \(error)")
 			}
 		}
 		// On every launch, relaunches included: a relaunch re-sends the same options, so the staged
