@@ -57,6 +57,36 @@ package enum ScenarioLint {
 		return failures
 	}
 
+	/// What the check accepts and a reader should still look at, one line each with its step's
+	/// location: steps that assert nothing where an assertion was meant. Never a failure: a step
+	/// may be there only to move the app along, and the steps after it say what must hold.
+	///
+	/// - `"expect": []` written out: the list says an assertion was intended, and none is made.
+	///   `document` is the file as JSON, where a written-out empty list can be told from none;
+	///   without it this is not checked.
+	/// - a step with no command, no `expect` and no `capture`: it reads the screen and does nothing
+	///   with it.
+	/// - a last step that acts (`perform`, `openURL`) and neither expects nor captures: nothing
+	///   after it reads what it did.
+	package static func warnings(in scenario: Scenario, document: JSONValue? = nil) -> [String] {
+		var warnings: [String] = []
+		for (phase, steps) in [("steps", scenario.steps), ("teardown", scenario.teardown)] {
+			let written = document?.objectValue?[phase]?.arrayValue ?? []
+			for (index, step) in steps.enumerated() {
+				let location = StepReport.location(phase: phase, index: index, name: step.name)
+				let assertsNothing = step.expect.isEmpty && step.capture.isEmpty
+				if written.indices.contains(index), written[index].objectValue?["expect"]?.arrayValue?.isEmpty == true {
+					warnings.append("\(location): expect is empty, so the step asserts nothing: say what must hold, or leave expect out")
+				} else if assertsNothing, step.actionCount == 0 {
+					warnings.append("\(location): the step has no command, no expect and no capture: it does nothing")
+				} else if assertsNothing, phase == "steps", index == steps.count - 1, step.perform != nil || step.openURL != nil {
+					warnings.append("\(location): the scenario ends on a step that nothing checks: add an expect, or a step that reads what it did")
+				}
+			}
+		}
+		return warnings
+	}
+
 	/// Why `pointer` cannot address the response document, or `nil` when it can.
 	static func problem(pointer: String) -> String? {
 		// Pointers are never substituted, so a placeholder in one addresses a literal key.
