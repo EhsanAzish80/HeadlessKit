@@ -566,6 +566,51 @@ final class HeadlessProjectFileTests: XCTestCase {
 		XCTAssertEqual(project.printedLaunch(["environment": ["OTHER": "x"]]), ["arguments": ["-a"], "environment": ["OTHER"]])
 	}
 
+	/// A launch block holds an environment's values, so no message about a malformed one quotes
+	/// what it was given: it names the field and what was found there.
+	func testAMalformedLaunchBlockIsReportedWithoutItsValues() throws {
+		try FileManager.default.createDirectory(at: directory.appendingPathComponent("Fixtures"), withIntermediateDirectories: true)
+		let blocks = [
+			#"[ { "environment": { "API_TOKEN": "s3cret" } } ]"#,
+			#""s3cret""#,
+			#"{ "environment": [ "API_TOKEN=s3cret" ] }"#,
+			#"{ "environment": "API_TOKEN=s3cret" }"#,
+			#"{ "environment": { "API_TOKEN": [ "s3cret" ] } }"#,
+			#"{ "environment": { "API_TOKEN": { "value": "s3cret" } } }"#,
+			#"{ "environment": { "API_TOKEN=s3cret": "" } }"#,
+			#"{ "environment": { "API_TOKEN": "s3cret\u0000" } }"#,
+			#"{ "arguments": "-token s3cret" }"#,
+			#"{ "arguments": [ "-token", [ "s3cret" ] ] }"#,
+			#"{ "arguments": [ "-token", "s3cret\u0000" ] }"#,
+			#"{ "privacy": "s3cret" }"#,
+			#"{ "privacy": [ { "s3cret": true } ] }"#,
+			#"{ "privacy": [ "-s3cret" ] }"#,
+			#"{ "stage": "s3cret" }"#,
+			#"{ "stage": [ "s3cret" ] }"#,
+			#"{ "stage": { "Documents/a.json": [ "s3cret" ] } }"#
+		]
+		for block in blocks {
+			try write(#"{ "app": "App.app", "launch": \#(block) }"#)
+			XCTAssertThrowsError(try HeadlessProjectFile.load(from: directory), block) { error in
+				XCTAssertTrue(error is HeadlessUsageError, "\(block): \(error)")
+				XCTAssertTrue("\(error)".contains(#""launch""#), "names the key: \(error)")
+				XCTAssertFalse("\(error)".contains("s3cret"), "\(block): \(error)")
+			}
+			// The same block as a scenario's, read at launch.
+			try write(#"{ "app": "App.app" }"#)
+			let options = try HeadlessCoding.makeDecoder().decode(JSONValue.self, from: Data(block.utf8))
+			XCTAssertThrowsError(try HeadlessProjectFile.load(from: directory).prepareLaunch(options), block) { error in
+				XCTAssertFalse("\(error)".contains("s3cret"), "\(block): \(error)")
+			}
+		}
+		try write(#"{ "app": "App.app", "launch": [ { "environment": { "API_TOKEN": "s3cret" } } ] }"#)
+		assertUsageError(containing: #""launch" must be an object: the launch block every launch starts from, got an array"#)
+		try write(#"{ "app": "App.app", "launch": { "environment": { "MODE": "x", "API_TOKEN": 5 } } }"#)
+		assertUsageError(containing: #""launch": environment: the value of API_TOKEN must be a string, got a number"#)
+		try write(#"{ "app": "App.app", "launch": { "stage": { "Documents/a.json": 5 } } }"#)
+		assertUsageError(containing: "the source must be a string")
+	}
+
 	/// `privacy` in the project's block is every launch's, and `[]` is how a scenario opts out.
 	func testAProjectWidePrivacyListIsInheritedAndReplacedWhole() throws {
 		try write(#"{ "app": "App.app", "launch": { "privacy": ["location", "photos"] } }"#)
@@ -576,7 +621,7 @@ final class HeadlessProjectFileTests: XCTestCase {
 		XCTAssertEqual(try project.prepareLaunch(["privacy": []]).privacy, [])
 		XCTAssertEqual(project.printedLaunch([:]), ["privacy": ["location", "photos"]])
 		try write(#"{ "app": "App.app", "launch": { "privacy": ["-all"] } }"#)
-		assertUsageError(containing: #""launch": privacy: "-all" is not a service name"#)
+		assertUsageError(containing: #""launch": privacy[0] is not a service name"#)
 	}
 
 	/// The defaults are checked when the file is read: before a build, not at the first launch.
@@ -588,7 +633,7 @@ final class HeadlessProjectFileTests: XCTestCase {
 		try write(#"{ "app": "App.app", "launch": { "arguments": "-a" } }"#)
 		assertUsageError(containing: #""launch": arguments must be an array of strings"#)
 		try write(#"{ "app": "App.app", "launch": { "environment": { "A=B": "x" } } }"#)
-		assertUsageError(containing: #""launch": environment: the name "A=B""#)
+		assertUsageError(containing: #""launch": environment: a variable's name must be non-empty"#)
 		try write(#"{ "app": "App.app", "launch": { "stage": { "Documents/items.json": "Fixtures/missing.json" } } }"#)
 		assertUsageError(containing: #""launch": launch stage: "Documents/items.json": the source"#)
 		try write(#"{ "app": "App.app", "launch": { "arguments": ["-interface", "gui"] } }"#)
@@ -667,16 +712,18 @@ final class HeadlessProjectFileTests: XCTestCase {
 				XCTAssertTrue("\(error)".contains(text), "\(error)", line: line)
 			}
 		}
-		assertRefused(["environment": ["A": 1]], containing: "environment values must be strings, got 1")
-		assertRefused(["environment": ["A": ["x"]]], containing: "environment values must be strings")
+		assertRefused(["environment": ["A": 1]], containing: "environment: the value of A must be a string, got a number")
+		assertRefused(["environment": ["A": ["x"]]], containing: "environment: the value of A must be a string, got an array")
 		assertRefused(["environment": ["A=B"]], containing: "environment must be an object")
-		assertRefused(["environment": ["": "x"]], containing: #"the name "" must be non-empty"#)
-		assertRefused(["environment": ["A=B": "x"]], containing: #"the name "A=B" must be non-empty and must not contain "=""#)
+		assertRefused(["environment": ["": "x"]], containing: "environment: a variable's name must be non-empty")
+		assertRefused(["environment": ["A=B": "x"]], containing: #"a variable's name must be non-empty and must not contain "=""#)
 		assertRefused(["flags": [:]], containing: #"only "arguments", "environment" and "privacy" are accepted"#)
 		// A NUL ends a name, a value and an argument where the process receives them.
 		assertRefused(["environment": ["A\0B": "x"]], containing: #"must not contain "=" or a NUL character"#)
 		assertRefused(["environment": ["A": "x\0y"]], containing: "environment: the value of A must not contain a NUL character")
-		assertRefused(["arguments": ["-a", "x\0y"]], containing: "arguments: ")
+		assertRefused(["arguments": ["-a", "x\0y"]], containing: "arguments[1] must not contain a NUL character")
+		assertRefused(["arguments": ["-a", 1]], containing: "arguments[1] must be a string, got a number")
+		assertRefused(["arguments": "-a"], containing: "arguments must be an array of strings, got a string")
 		assertRefused(["arguments": ["x\0y"]], containing: "must not contain a NUL character")
 	}
 
@@ -693,11 +740,11 @@ final class HeadlessProjectFileTests: XCTestCase {
 				XCTAssertTrue("\(error)".contains(text), "\(error)", line: line)
 			}
 		}
-		assertRefused(["privacy": "location"], containing: #"privacy must be an array of service names, such as ["location"], got "location""#)
+		assertRefused(["privacy": "location"], containing: #"privacy must be an array of service names, such as ["location"], got a string"#)
 		assertRefused(["privacy": ["location": true]], containing: "privacy must be an array of service names")
-		assertRefused(["privacy": [1]], containing: "privacy services must be strings, got 1")
-		assertRefused(["privacy": [""]], containing: #"privacy: "" is not a service name"#)
-		assertRefused(["privacy": ["location", "--help"]], containing: #"privacy: "--help" is not a service name"#)
+		assertRefused(["privacy": [1]], containing: "privacy[0] must be a string, got a number")
+		assertRefused(["privacy": [""]], containing: "privacy[0] is not a service name")
+		assertRefused(["privacy": ["location", "--help"]], containing: "privacy[1] is not a service name")
 		assertRefused(["privacy": ["loc\0ation"]], containing: "is not a service name")
 	}
 }
@@ -1142,7 +1189,7 @@ final class HeadlessSimulatorTests: XCTestCase {
 			try await HeadlessTool.run(["up", "--launch", file], project: ToolTestProject(app: app), environment: environment(processes))
 			XCTFail("a malformed service launched")
 		} catch {
-			XCTAssertTrue("\(error)".contains(#"privacy: "--help" is not a service name"#), "\(error)")
+			XCTAssertTrue("\(error)".contains("privacy[0] is not a service name"), "\(error)")
 		}
 		XCTAssertEqual(processes.calls, [])
 	}
@@ -2098,6 +2145,38 @@ final class HeadlessSimulatorTests: XCTestCase {
 		XCTAssertTrue(gone.hasPrefix("the app on headless-a did not answer ("), gone)
 		XCTAssertTrue(gone.hasSuffix("`open` delivers a URL only to a running headless app, and a link that starts the app is not supported: run `headless up` first"), gone)
 		XCTAssertFalse(gone.contains("s3cret"), gone)
+	}
+
+	/// The check and the delivery are two steps: an app that goes away between them is found by
+	/// asking again on the same connection, and what the link may have started is terminated.
+	func testAnAppThatStopsWhileTheLinkIsDeliveredFailsTheCommandAndIsTerminated() async throws {
+		let (launching, app) = try await launchingProcesses()
+		_ = try launching.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
+		let serving = try XCTUnwrap(server)
+		let processes = FakeProcesses { arguments in
+			if arguments.dropFirst().first == "openurl" {
+				// The server is the main actor's; the tool calls this from wherever it runs.
+				if Thread.isMainThread {
+					MainActor.assumeIsolated { serving.stop() }
+				} else {
+					DispatchQueue.main.sync { serving.stop() }
+				}
+			}
+			return try launching.run(executable: "/usr/bin/xcrun", arguments: arguments)
+		}
+		do {
+			try await HeadlessTool.run(["open", "counter://drawer?token=s3cret"], project: ToolTestProject(app: app), environment: environment(processes))
+			XCTFail("the link was reported as delivered to an app that is gone")
+		} catch {
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 1)
+			XCTAssertTrue("\(error)".hasPrefix("the app on headless-a stopped answering while the link was delivered ("), "\(error)")
+			XCTAssertTrue("\(error)".hasSuffix("so it was terminated: run `headless up` and open the link again"), "\(error)")
+			XCTAssertFalse("\(error)".contains("s3cret"), "\(error)")
+		}
+		XCTAssertEqual(Array(processes.simctl.filter { ["openurl", "terminate"].contains($0.first) }.suffix(2)), [
+			["openurl", Self.udid, "counter://drawer?token=s3cret"],
+			["terminate", Self.udid, ToolTestProject.bundle]
+		])
 	}
 
 	/// `simctl`'s failure names its whole command line, the link included: its query values are

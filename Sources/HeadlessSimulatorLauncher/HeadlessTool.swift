@@ -183,6 +183,11 @@ public enum HeadlessTool {
 		/// `open`: the link goes to a headless app that answers, and to no other. `simctl openurl`
 		/// starts a stopped app, and it would start without headless mode: a link that launches the
 		/// app is not supported, so one is refused here before the device sees it.
+		///
+		/// The check and the delivery are not one step: an app that exits between them is started by
+		/// the link. The connection is therefore kept through the delivery and asked again after it.
+		/// It belongs to the process that answered, so a failure means that process is gone; what
+		/// the link may have started is then terminated, and the command fails.
 		private func open(_ url: URL, installation: String) async throws {
 			let simulator = try simulator(installation)
 			let client = HeadlessClient(endpoint: try simulator.readEndpoint())
@@ -192,8 +197,20 @@ public enum HeadlessTool {
 				await client.close()
 				throw HeadlessUsageError("the app on \(simulator.deviceName) did not answer (\(error)); `open` delivers a URL only to a running headless app, and a link that starts the app is not supported: run `\(project.invocation) up` first")
 			}
+			do {
+				try simulator.openURL(url)
+			} catch {
+				await client.close()
+				throw error
+			}
+			do {
+				_ = try await client.send(.state)
+			} catch {
+				await client.close()
+				try? simulator.terminate() // Best effort: an app the link started is not serving anyone.
+				throw HeadlessSimulator.Failure(description: "the app on \(simulator.deviceName) stopped answering while the link was delivered (\(error)); if it had exited, the link started it without headless mode, so it was terminated: run `\(project.invocation) up` and open the link again")
+			}
 			await client.close()
-			try simulator.openURL(url)
 		}
 
 		private func test(

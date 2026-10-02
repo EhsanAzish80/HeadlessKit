@@ -41,11 +41,14 @@ any unknown key is.
   For a running app only: the step and the command first check that the app answers, and a link
   that would start the app is refused. `InstallationLauncher` gains
   `openURL(_:installation:)`, with a default implementation that fails the step as unsupported,
-  and `Step` an initializer that takes `openURL`. Every message names the link with its query
-  values and fragment replaced by `…`. Before a custom-scheme link the tool records the
+  and `Step` an initializer that takes `openURL`. Every message names the link as written (`${…}`
+  unresolved) with its query values and fragment replaced by `…`, a launcher's or `simctl`'s
+  own error text included. The running check is not atomic with the delivery: the read after
+  the link fails the step when the app went away in between. Before a custom-scheme link the tool records the
   scheme's approval in the device's preferences
   (`com.apple.launchservices.schemeapproval`), because the Simulator otherwise holds the link
-  behind an "Open in “App”?" alert; that preference is not a documented interface. The lint checks the URL's `${…}` captures and takes the
+  behind an "Open in “App”?" alert; that preference is written on the tool's own device, is not
+  a documented interface, and was verified on iOS 27.0 only. The lint checks the URL's `${…}` captures and takes the
   app to be on any route after the step. `Examples/CounterApp` claims the `counter` scheme and
   has a `links` scenario.
 - **Privacy grants.** `"privacy": ["location"]` in a launch block, a scenario's or the

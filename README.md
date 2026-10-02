@@ -655,7 +655,9 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
   an app that `up` is serving and answers: a link that starts the app is refused, since the
   device would launch it without headless mode. For a custom scheme the tool first records the
   scheme's approval on the device, so the Simulator's "Open in “App”?" alert does not hold the
-  link. Errors name the link with its query values
+  link: a Simulator preference written on the tool's own device, verified on iOS 27.0 only.
+  `open` asks the app again after the delivery, and fails, terminating the app, when the
+  process that answered before is gone. Errors name the link with its query values
   replaced by `…`. In a scenario the same thing is the step `openURL`; see
   [docs/SCENARIOS.md](docs/SCENARIOS.md#openurl), which also says where `onOpenURL` must go in a
   SwiftUI app.
@@ -883,7 +885,7 @@ version, so they hold at both. CI runs it again on the pushed tag.
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 420 tests, none skipped
+scripts/test.sh                     # swift test, at least 502 tests, none skipped
 scripts/check-example.sh            # builds CounterApp and runs its scenarios in the Simulator
 scripts/check-example.sh UIKitCounterApp             # the same for the UIKit example
 scripts/check-example-footprint.sh                   # builds CounterApp in Debug and Release; checks the Release footprint

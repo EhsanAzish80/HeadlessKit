@@ -49,7 +49,9 @@ public enum HeadlessWait {
 	///
 	/// - Returns: `true` when the value differed and `done` held, `false` on timeout.
 	/// - Throws: whatever `trigger` or `done` throws, and `CancellationError` when the task is
-	///   cancelled. When `trigger` throws, nothing is waited for.
+	///   cancelled. When `trigger` throws, nothing is waited for. A task already cancelled does not
+	///   run `trigger`; one cancelled later, by the trigger itself included, throws instead of
+	///   returning `true`, so a cancelled wait never reports the work as done.
 	@MainActor
 	public static func untilChanged<V: Equatable>(
 		timeout: Duration,
@@ -58,9 +60,13 @@ public enum HeadlessWait {
 		after trigger: @MainActor () throws -> Void,
 		until done: @MainActor () throws -> Bool = { true }
 	) async throws -> Bool {
+		// Before the side effect: a cancelled handler must not start work nobody will wait for.
+		try Task.checkCancellation()
 		let before = read()
 		try trigger()
 		return try await until(timeout: timeout, pollInterval: pollInterval) {
+			// `until` notices a cancellation only in its sleep, after a poll that did not hold.
+			try Task.checkCancellation()
 			guard read() != before else { return false }
 			return try done()
 		}

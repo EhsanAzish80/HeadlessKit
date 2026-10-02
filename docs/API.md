@@ -346,7 +346,8 @@ the old result.
 `untilChanged` closes it. It reads a value, runs `trigger`, and polls until the value differs
 from what it read **and** `done` holds; the changed value proves this attempt started, `done`
 that it ended. It returns `false` on timeout, like `until`, and throws what `trigger` or `done`
-throws.
+throws. A cancelled task throws `CancellationError`: one cancelled before the call does not run
+`trigger`, and one cancelled later never gets `true`, even when the value has changed.
 
 ```swift
 HeadlessAction("save") { [model] _ in
@@ -489,7 +490,9 @@ ContentView(model: model)
 	.headless(settle: { await HeadlessWait.mainQueueDrained() }) { AppHeadless(model: model) }
 ```
 
-A `settle` that throws fails the action with `actionFailed`. It does not wait for a `Task` a
+A `HeadlessError` that `settle` throws is the action's error as it is, its code kept (a
+`timeout`, say); any other error fails the action with `actionFailed` and the text
+`settle failed: …`. It does not wait for a `Task` a
 handler started; that is `HeadlessWait.untilChanged`, in the handler.
 
 `HeadlessStatus` is what the view shows, one line. It is one type for both in-app products,

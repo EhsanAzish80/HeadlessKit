@@ -188,7 +188,14 @@ public struct ScenarioRunner: Sendable {
 			if let template = step.openURL {
 				try await open(template, installation: installation, driver: driver, substitution: substitution)
 			}
-			let sent = try await driver.send(request)
+			let sent: Response
+			do {
+				sent = try await driver.send(request)
+			} catch {
+				// The same driver that answered before the link: one that fails now lost its process.
+				guard let template = step.openURL else { throw error }
+				throw ScenarioError("openURL \(HeadlessOpenURL.redacted(template)): '\(installation)' stopped answering after the link was handed over; if the app had exited, the link started it again without headless mode: \(error)")
+			}
 			response = sent
 			failures = try Self.check(step.expect, against: sent, substitution: substitution)
 			// Whatever the step expects, an error included: an offered action the app cannot use is the
@@ -230,13 +237,18 @@ public struct ScenarioRunner: Sendable {
 
 	/// Hands a step's `openURL` to the launcher, once the app has answered: a link is delivered to
 	/// a running app only, since one that starts the app would start it without headless mode.
-	/// Every failure names the link with its query values and fragment left out.
+	/// The check is not atomic with the delivery: an app that exits between the two is started by
+	/// the link, and the step then fails on the read after it, which goes to the process that
+	/// answered before.
+	///
+	/// Every failure names the link as the scenario writes it, `${…}` unresolved, with its query
+	/// values and fragment left out: what a placeholder filled in is never printed, wherever in
+	/// the link it stands. The launcher's own error is printed through `HeadlessOpenURL.sanitized`.
 	private func open(_ template: String, installation: String, driver: any HeadlessDriving, substitution: Substitution) async throws {
-		let text = try substitution.apply(to: template)
-		guard let url = HeadlessOpenURL.url(text) else {
-			throw ScenarioError("openURL: \(HeadlessOpenURL.redacted(text)) is not a URL with a scheme")
+		let shown = HeadlessOpenURL.redacted(template)
+		guard let url = HeadlessOpenURL.url(try substitution.apply(to: template)) else {
+			throw ScenarioError("openURL: \(shown) is not a URL with a scheme\(template.contains("${") ? " once its ${…} are filled in" : "")")
 		}
-		let shown = HeadlessOpenURL.redacted(url.absoluteString)
 		do {
 			_ = try await driver.send(.state)
 		} catch {
@@ -245,7 +257,7 @@ public struct ScenarioRunner: Sendable {
 		do {
 			try await launcher.openURL(url, installation: installation)
 		} catch {
-			throw ScenarioError("openURL \(shown) failed: \(HeadlessOpenURL.redacting(url, in: "\(error)"))")
+			throw ScenarioError("openURL \(shown) failed: \(HeadlessOpenURL.sanitized("\(error)", url: url, display: shown))")
 		}
 	}
 
