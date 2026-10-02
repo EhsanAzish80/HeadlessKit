@@ -235,8 +235,8 @@ these same events.
 | drags a row | `tableView.dataSource?.tableView?(tableView, moveRowAt: from, to: to)` |
 | taps a `UIButton` wired to `.primaryActionTriggered` (a `UIAction`, `UIButton(primaryAction:)`) | `button.sendActions(for: .touchUpInside)`, as for any button: it sends the primary action too. `.primaryActionTriggered` alone would skip a `.touchUpInside` action. (Run with closure actions on iOS 27.0.) |
 | types in a `UISearchBar` | set `searchBar.text`, then `searchBar.delegate?.searchBar?(searchBar, textDidChange: text)`; for the Search key, `searchBar.delegate?.searchBarSearchButtonClicked?(searchBar)`. Setting `text` calls no delegate. |
-| taps a tab | `tabs.selectedIndex = index`. Setting it calls no delegate: when the app has a `UITabBarControllerDelegate`, follow with `tabs.delegate?.tabBarController?(tabs, didSelect: controller)`. |
-| swipes a sheet down | Offered only while `sheet.isModalInPresentation == false`. Keep `sheet.presentationController` and its `delegate`, call `sheet.dismiss(animated: true)` and `try await HeadlessUIKit.settle()`, then `delegate?.presentationControllerDidDismiss?(presentation)`: a dismissal made in code does not call it. |
+| taps a tab | Ask the app's delegate first, in the handler, as a tap does: `if tabs.delegate?.tabBarController?(tabs, shouldSelect: controller) != false { tabs.selectedIndex = index; tabs.delegate?.tabBarController?(tabs, didSelect: controller) }`. Setting the index asks and tells no delegate; a refused tap changes nothing, so the action also declares `.stays`. |
+| swipes a sheet down | See [A sheet swiped down](#a-sheet-swiped-down): a dismissal made in code calls none of the swipe's delegate methods. |
 | uses a system controller (`EKEventEditViewController`, a calendar chooser) | Its controls are out of reach. The route is the cast, and an action calls the delegate method the app implements, as the controller would: `editor.editViewDelegate?.eventEditViewController(editor, didCompleteWith: .canceled)`. Offer only what the controller does nothing for itself, a cancel: its own save is not the adapter's to re-enact, and the system UI stays untested. |
 
 The bar button, as the example writes it:
@@ -286,6 +286,31 @@ HeadlessAction("confirm") { [alert, counter] _ in
 	return nil
 }
 ```
+
+#### A sheet swiped down
+
+`dismiss(animated:)` asks and tells the presentation's delegate nothing, so the adapter makes
+the calls a swipe makes. The action is absent while `isModalInPresentation` is set or the
+delegate refuses:
+
+```swift
+if let presentation = sheet.presentationController, sheet.isModalInPresentation == false {
+	let delegate = presentation.delegate
+	if delegate?.presentationControllerShouldDismiss?(presentation) != false {
+		actions.append(HeadlessAction("swipe-down") { [sheet] _ in
+			delegate?.presentationControllerWillDismiss?(presentation)
+			sheet.dismiss(animated: true)
+			try await HeadlessUIKit.settle()
+			delegate?.presentationControllerDidDismiss?(presentation)
+			return nil
+		})
+	}
+}
+```
+
+It is not a swipe: a drag that is let go, the transition coordinator's interactive callbacks
+and `presentationControllerDidAttemptToDismiss` are out of reach, and `actions()` asks
+`presentationControllerShouldDismiss` on every response, so it must only answer.
 
 **Several alerts of one class on one controller.** A cast to `UIAlertController` cannot tell
 them apart. Let the presenting code say which one it is, with a constant both sides use
