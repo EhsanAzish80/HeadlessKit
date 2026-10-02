@@ -1894,6 +1894,8 @@ final class HeadlessSimulatorTests: XCTestCase {
 		let message = await upFailure(app, environment)
 		XCTAssertEqual(message.components(separatedBy: "\n"), [
 			"the app on headless-a exited during launch:",
+			"  reason:",
+			"    Counter/App.swift:12: Fatal error: HeadlessLaunch refused",
 			"  its standard error ended (\(stderrFile.path)):"
 		] + (12...30).map { "    line \($0)" } + [
 			"    Counter/App.swift:12: Fatal error: HeadlessLaunch refused",
@@ -2037,7 +2039,15 @@ final class HeadlessSimulatorTests: XCTestCase {
 			// On stderr: `up` prints one JSON object on stdout.
 			XCTAssertEqual(notes.lines.filter { $0.contains("trying without") }.count, expected == [true, false] ? 1 : 0, "\(notes.lines)")
 			XCTAssertEqual(output.lines.filter { $0.contains("trying without") }.count, 0, "\(output.lines)")
-			XCTAssertEqual(output.lines.filter { $0.contains("retrying") }.count, expected == [true, true] ? 1 : 0, "\(output.lines)")
+			// A retry is one line, on stderr too, and it does not quote `simctl`'s paragraph.
+			XCTAssertEqual(output.lines.filter { $0.contains("retrying") }.count, 0, "\(output.lines)")
+			XCTAssertEqual(
+				notes.lines.filter { $0.contains("retrying") },
+				expected == [true, true] ? ["  launch on headless-a: attempt 1 failed (the device is still settling); retrying"] : [],
+				failure
+			)
+			// `up` keeps the data it finds: a retried launch reinstalls nothing.
+			XCTAssertFalse(processes.simctl.contains { $0.first == "uninstall" }, "\(processes.simctl)")
 		}
 	}
 
@@ -2606,7 +2616,7 @@ final class HeadlessSimulatorTests: XCTestCase {
 		environment.scenarioLauncher = ClosingLauncher(base: SimulatorLauncher(project: ToolTestProject(app: app), environment: environment, appMoves: .oneHop))
 		try await HeadlessTool.run(["test", "--no-build", file.path], project: ToolTestProject(app: app), environment: environment)
 		XCTAssertEqual(processes.simctl.filter { $0.first == "openurl" }, [["openurl", Self.udid, "counter://reset?token=s3cret"]])
-		XCTAssertEqual(output.lines.filter { $0.hasPrefix("  ") }, [#"  ✓ steps[0] "reset link" openURL counter://reset?token=… → home"#])
+		XCTAssertEqual(output.lines.filter { $0.hasPrefix("  ") && $0.hasPrefix("   time: ") == false }, [#"  ✓ steps[0] "reset link" openURL counter://reset?token=… → home"#])
 		XCTAssertFalse(output.lines.joined().contains("s3cret"), "\(output.lines)")
 	}
 
@@ -2814,7 +2824,7 @@ final class HeadlessSimulatorTests: XCTestCase {
 		environment.write = output.write
 		environment.scenarioLauncher = FakeLauncher()
 		try await HeadlessTool.run(["test", "--no-build", file.path], project: ToolTestProject(app: directory), environment: environment)
-		let steps = output.lines.filter { $0.hasPrefix("  ") }
+		let steps = output.lines.filter { $0.hasPrefix("  ") && $0.hasPrefix("   time: ") == false }
 		XCTAssertEqual(steps, [
 			"  ✓ steps[0] perform increment: home → home",
 			#"  ✓ steps[1] "open" goto drawer via open-drawer: home → drawer"#,
@@ -2950,14 +2960,19 @@ final class HeadlessSimulatorTests: XCTestCase {
 				+ "drawer settings-from-header, drawer settings-from-footer, drawer profile",
 			"  rejected only: home rename (invalidArgument)"
 		]
+		// The error the scenario expects never reached a handler: the step is named, with the check.
+		func refused(_ scenario: String) -> String {
+			"\n  expected errors refused before a handler ran: a missing required value (\(scenario) steps[1])"
+				+ " (the session's check answered, not the app: such a step is no evidence about the app)"
+		}
 		let passing = try await runTool(["test", "--no-build", "--coverage", try scenarioFile("pass", steps: steps)], map: CounterApp.declaredMap)
 		XCTAssertNil(passing.error)
-		XCTAssertEqual(Array(passing.lines.suffix(2)), ["All 1 scenario(s) passed.", coverage.joined(separator: "\n")], "\(passing.lines)")
+		XCTAssertEqual(Array(passing.lines.suffix(2)), ["All 1 scenario(s) passed.", coverage.joined(separator: "\n") + refused("pass")], "\(passing.lines)")
 
 		let failingSteps = steps.replacingOccurrences(of: #"{ "action": "close" } }"#, with: #"{ "action": "close" }, "expect": [ { "equals": { "pointer": "/state/count", "value": 99 } } ] }"#)
 		let failing = try await runTool(["test", "--no-build", "--coverage", try scenarioFile("fail", steps: failingSteps)], map: CounterApp.declaredMap)
 		XCTAssertEqual(failing.error.map(HeadlessTool.exitCode(for:)), 1)
-		XCTAssertEqual(Array(failing.lines.suffix(2)), ["1 of 1 scenario(s) failed: fail", coverage.joined(separator: "\n")], "\(failing.lines)")
+		XCTAssertEqual(Array(failing.lines.suffix(2)), ["1 of 1 scenario(s) failed: fail", coverage.joined(separator: "\n") + refused("fail")], "\(failing.lines)")
 
 		let without = try await runTool(["test", "--no-build", try scenarioFile("plain", steps: steps)], map: CounterApp.declaredMap)
 		XCTAssertNil(without.error)
@@ -3150,6 +3165,260 @@ private final class SimctlSnapshot: @unchecked Sendable {
 
 	func set(_ calls: [[String]]) { lock.withLock { stored = calls } }
 	var value: [[String]]? { lock.withLock { stored } }
+}
+
+// MARK: - What the blind adoptions found (aiarcheology#1025)
+
+extension HeadlessSimulatorTests {
+
+	/// A fake `simctl` whose first `launch` fails as a settling device's does, after the app has
+	/// (as on a real device) started: the app's once-only state is then in its containers.
+	private func settlingProcesses() async throws -> (FakeProcesses, URL) {
+		struct Settling: Error, CustomStringConvertible {
+			let description = """
+				/usr/bin/xcrun simctl launch failed: An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=3):
+				Simulator device failed to launch com.example.headless-test.
+				No such process
+				"""
+		}
+		let (launching, app) = try await launchingProcesses()
+		try makeApp(app)
+		let failed = SimctlSnapshot()
+		let processes = FakeProcesses { arguments in
+			if arguments.dropFirst().first == "launch", failed.value == nil {
+				failed.set([])
+				throw Settling()
+			}
+			return try launching.run(executable: "/usr/bin/xcrun", arguments: arguments)
+		}
+		return (processes, app)
+	}
+
+	/// The verbs of the `simctl` calls between the first `launch` and the second.
+	private func betweenLaunches(_ processes: FakeProcesses) -> [String] {
+		let verbs = processes.simctl.compactMap(\.first)
+		guard let first = verbs.firstIndex(of: "launch"), let second = verbs[(first + 1)...].firstIndex(of: "launch") else { return [] }
+		return Array(verbs[(first + 1)..<second])
+	}
+
+	/// A launch that `simctl` reports as failed may have started the app, which then wrote what it
+	/// writes once. On a fresh install the retry starts from a fresh install again: the app and
+	/// its containers go, the Keychain is reset, and the app is installed and staged once more.
+	func testARetriedFreshLaunchStartsFromAFreshInstallAgain() async throws {
+		let (processes, app) = try await settlingProcesses()
+		let staged = OutputLines()
+		var project = ToolTestProject(app: app)
+		project.stage = { _ in staged.write("staged") }
+		let notes = OutputLines()
+		let output = OutputLines()
+		var environment = environment(processes, output)
+		environment.writeError = notes.write
+		let launcher = SimulatorLauncher(project: project, environment: environment, appMoves: .oneHop)
+		let driver = try await launcher.launch(installation: "a", options: [:], relaunch: false)
+		let simulatorDriver = try XCTUnwrap(driver as? SimulatorAppDriver)
+		await simulatorDriver.client.close()
+
+		let between = betweenLaunches(processes)
+		XCTAssertEqual(between.filter { ["uninstall", "keychain", "install"].contains($0) }, ["uninstall", "keychain", "install"], "\(processes.simctl)")
+		XCTAssertTrue(processes.simctl.contains(["uninstall", Self.udid, ToolTestProject.bundle]))
+		XCTAssertEqual(staged.lines, ["staged", "staged"], "staged again into the new container")
+		XCTAssertEqual(processes.simctl.filter { $0.first == "erase" }.count, 1, "the device is not erased again: it would settle again")
+		XCTAssertEqual(notes.lines, ["  launch on headless-a: attempt 1 failed (the device is still settling); retrying"], "one quiet line")
+		XCTAssertEqual(output.lines, [], "and none of it on standard output")
+		XCTAssertEqual(simulatorDriver.launchRetries, 1)
+		XCTAssertEqual(simulatorDriver.launchPhases.map(\.name), ["boot", "install", "launch", "connect"])
+	}
+
+	/// A relaunch and `up` keep the data they find: a retried launch there removes nothing.
+	func testARetriedLaunchThatKeepsItsDataRemovesNothing() async throws {
+		let (relaunching, app) = try await settlingProcesses()
+		let launcher = SimulatorLauncher(project: ToolTestProject(app: app), environment: environment(relaunching), appMoves: .oneHop)
+		let driver = try await launcher.launch(installation: "a", options: [:], relaunch: true)
+		await (driver as? SimulatorAppDriver)?.client.close()
+		XCTAssertEqual(relaunching.simctl.filter { $0.first == "launch" }.count, 2, "it was retried")
+		XCTAssertFalse(relaunching.simctl.contains { ["uninstall", "erase", "install", "keychain"].contains($0.first ?? "") }, "\(relaunching.simctl)")
+		server?.stop()
+
+		let (processes, upApp) = try await settlingProcesses()
+		var environment = environment(processes)
+		environment.writeError = { _ in }
+		try await HeadlessTool.run(["up"], project: ToolTestProject(app: upApp), environment: environment)
+		XCTAssertEqual(processes.simctl.filter { $0.first == "launch" }.count, 2, "it was retried")
+		XCTAssertFalse(processes.simctl.contains { ["uninstall", "erase", "keychain"].contains($0.first ?? "") }, "\(processes.simctl)")
+		XCTAssertEqual(betweenLaunches(processes).filter { $0 == "install" }, [], "up installed once, before the first attempt")
+	}
+
+	/// An Objective-C exception's reason stands above its call stack, which fills the last lines of
+	/// standard error: the reason is printed first, from `*** Terminating app` to the stack.
+	func testALaunchThatRaisedSaysItsReasonAndNotOnlyItsLastFrames() async throws {
+		let app = directory.appendingPathComponent("App.app")
+		try makeApp(app)
+		let frames = (0..<40).map { "\t\($0)   CoreFoundation   0x00000001804b9c3c __exceptionPreprocess + 172\n" }.joined()
+		let stderr = "2026-10-02 10:10:10.123 Chess[4242:1] started\n"
+			+ "*** Terminating app due to uncaught exception 'NSInternalInconsistencyException', reason: 'Could not load NIB in bundle'\n"
+			+ "*** First throw call stack:\n(\n" + frames + ")\nlibc++abi: terminating due to uncaught exception of type NSException\n"
+		let message = await upFailure(app, exitedEnvironment(exitingProcesses(stderr: stderr)))
+		let lines = message.components(separatedBy: "\n")
+		XCTAssertEqual(Array(lines.prefix(3)), [
+			"the app on headless-a exited during launch:",
+			"  reason:",
+			"    *** Terminating app due to uncaught exception 'NSInternalInconsistencyException', reason: 'Could not load NIB in bundle'"
+		])
+		XCTAssertEqual(lines.filter { $0.contains("Terminating app") }.count, 1, "the tail is the last 20 lines, all frames: \(lines)")
+
+		let file = directory.appendingPathComponent("stderr.log")
+		try Data("noise\nApp/Model.swift:9: Fatal error: first\nmore\nApp/Model.swift:12: Fatal error: Unexpectedly found nil\nlast\n".utf8).write(to: file)
+		XCTAssertEqual(HeadlessCrashReport.terminationReason(in: file), ["App/Model.swift:12: Fatal error: Unexpectedly found nil"], "a Swift trap: its last line")
+		try Data(("*** Terminating app due to uncaught exception 'E', reason: '" + String(repeating: "x", count: 5_000) + "'\nsecond line\n*** First throw call stack:\n(\n").utf8).write(to: file)
+		let long = HeadlessCrashReport.terminationReason(in: file)
+		XCTAssertEqual(long.count, 2, "up to the call stack: \(long.map(\.count))")
+		XCTAssertEqual(long.first?.count, HeadlessCrashReport.reasonLineLength + 1, "a long line is cut")
+		try Data("nothing of the kind\n".utf8).write(to: file)
+		XCTAssertEqual(HeadlessCrashReport.terminationReason(in: file), [])
+	}
+
+	/// The shape a Simulator report has on iOS 27.0 (keys as written there, the rest left out): no
+	/// `asi`, so no reason; the exception's own backtrace, or the crashed thread, names the app's
+	/// source line.
+	func testACrashReportSaysWhereInTheAppsSourceItEnded() throws {
+		func report(_ body: String) throws -> URL {
+			let file = directory.appendingPathComponent("Counter-2026-10-02-214801.ips")
+			try Data(("{\"app_name\":\"Counter\",\"bug_type\":\"309\"}\n" + body).utf8).write(to: file)
+			return file
+		}
+		let system = #"{"imageOffset":1302296,"symbol":"__exceptionPreprocess","symbolLocation":160,"imageIndex":11}"#
+		let own = #"{"imageOffset":11620,"sourceLine":29,"sourceFile":"CounterApp.swift","symbol":"Counter.init()","symbolLocation":520,"imageIndex":1}"#
+		let raised = try report(#"""
+			{"pid":4242,"faultingThread":0,
+			 "exception":{"codes":"0x0000000000000000, 0x0000000000000000","rawCodes":[0,0],"type":"EXC_CRASH","signal":"SIGABRT"},
+			 "termination":{"flags":0,"code":6,"namespace":"SIGNAL","indicator":"Abort trap: 6","byProc":"Counter","byPid":4242},
+			 "lastExceptionBacktrace":[\#(system),\#(own)],
+			 "threads":[{"triggered":true,"frames":[\#(system)]}]}
+			"""#)
+		XCTAssertEqual(HeadlessCrashReport.summary(of: raised), [
+			"exception: EXC_CRASH (SIGABRT)",
+			"termination: SIGNAL, code 6, Abort trap: 6",
+			"raised at CounterApp.swift:29 in Counter.init()"
+		])
+		let trapped = try report(#"""
+			{"pid":4242,"faultingThread":1,
+			 "exception":{"type":"EXC_BREAKPOINT","signal":"SIGTRAP"},
+			 "threads":[{"frames":[\#(own)]},{"triggered":true,"frames":[\#(system),{"sourceFile":"Model.swift","symbol":"Model.load()"}]}]}
+			"""#)
+		XCTAssertEqual(HeadlessCrashReport.summary(of: trapped), ["exception: EXC_BREAKPOINT (SIGTRAP)", "crashed at Model.swift in Model.load()"], "the thread that crashed, not the first")
+		let nowhere = try report(#"{"pid":4242,"faultingThread":7,"exception":{"type":"EXC_BAD_ACCESS"},"threads":[{"frames":[\#(system)]}]}"#)
+		XCTAssertEqual(HeadlessCrashReport.summary(of: nowhere), ["exception: EXC_BAD_ACCESS"], "no frame of the app's: nothing is guessed")
+	}
+
+	/// A crash report is written seconds after the process ends: the wait for it is long enough,
+	/// and ends as soon as the report is there.
+	func testALaunchThatExitedWaitsForACrashReportThatComesLater() async throws {
+		XCTAssertGreaterThanOrEqual(HeadlessToolEnvironment.system.crashReportWait, .seconds(15), "reports were seen 11 s after the exit")
+		let app = directory.appendingPathComponent("App.app")
+		try makeApp(app)
+		try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "Counter"], format: .xml, options: 0)
+			.write(to: app.appendingPathComponent("Info.plist"))
+		var environment = exitedEnvironment(exitingProcesses(stderr: ""))
+		environment.crashReportWait = .seconds(20)
+		let reports = environment.diagnosticReports
+		try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+		let late = Task {
+			try await Task.sleep(for: .milliseconds(600))
+			try Data(#"""
+				{"app_name":"Counter"}
+				{"pid":4242,"exception":{"type":"EXC_CRASH","signal":"SIGABRT"}}
+				"""#.utf8).write(to: reports.appendingPathComponent("Counter-2026-10-02-101010.ips"))
+		}
+		let clock = ContinuousClock()
+		let started = clock.now
+		let message = await upFailure(app, environment)
+		try await late.value
+		XCTAssertTrue(message.contains("    exception: EXC_CRASH (SIGABRT)"), message)
+		XCTAssertLessThan(clock.now - started, .seconds(10), "it stops waiting once the report is there")
+	}
+
+	/// A command the app answers too late: the failure says where the app was when asked again.
+	func testAStepAnsweredTooLateSaysWhereTheAppIsAfterwards() async throws {
+		let application = HungApp()
+		hung = application
+		let (processes, app) = try await launchingProcesses(application)
+		try makeApp(app)
+		var project = ToolTestProject(app: app)
+		project.stepTimeout = .milliseconds(300)
+		let simulator = try HeadlessSimulator(installation: "a", project: project, environment: environment(processes))
+		_ = try processes.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
+		let driver = try simulator.runningApp()
+		// The handler is let go after the step timeout has passed, so the state read that follows is answered.
+		let release = Task { @MainActor in
+			try await Task.sleep(for: .milliseconds(450))
+			application.release()
+		}
+		do {
+			_ = try await driver.send(.perform(action: "hang", arguments: [:]))
+			XCTFail("an unanswered command returned")
+		} catch {
+			let lines = "\(error)".components(separatedBy: "\n")
+			XCTAssertTrue(lines[0].hasPrefix("the app on headless-a did not answer `perform hang` within 0.3 s"), "\(error)")
+			XCTAssertEqual(lines.last, "asked for its state after the timeout, the app answered: it was on 'home'; state: {}")
+		}
+		try await release.value
+		await driver.client.close()
+	}
+
+	/// `--lint` warns on a step that asserts nothing and still passes the file.
+	func testLintWarnsOnAnEmptyExpectWithoutFailing() async throws {
+		let file = directory.appendingPathComponent("empty.json")
+		try Data(#"""
+		{ "schemaVersion": 1, "name": "empty", "installations": { "a": {} },
+		  "steps": [ { "perform": { "action": "increment" }, "expect": [] }, { "expect": [ { "route": "home" } ] } ] }
+		"""#.utf8).write(to: file)
+		let output = OutputLines()
+		try await HeadlessTool.run(["test", "--lint", file.path], project: ToolTestProject(app: directory), environment: environment(FakeProcesses(), output))
+		XCTAssertEqual(output.lines, [
+			"✓ empty",
+			"   warning: steps[0]: expect is empty, so the step asserts nothing: say what must hold, or leave expect out",
+			#"Route and action checks skipped: no navigation map is configured (headless.json "map")."#,
+			"All 1 scenario(s) passed the check. 1 warning."
+		])
+	}
+
+	/// A run prints where each scenario's time went, and the report holds the same numbers.
+	func testARunSaysWhereItsTimeWent() async throws {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		let scenario = try writeScenario("timed", steps: #"[ { "perform": { "action": "increment" } }, { "relaunch": true, "expect": [ { "route": "home" } ] } ]"#)
+		let reportFile = directory.appendingPathComponent("report.json")
+		let output = OutputLines()
+		var environment = environment(processes, output)
+		environment.scenarioLauncher = ClosingLauncher(base: SimulatorLauncher(project: ToolTestProject(app: app), environment: environment, appMoves: .oneHop))
+		try await HeadlessTool.run(["test", "--no-build", "--report", reportFile.path, scenario], project: ToolTestProject(app: app), environment: environment)
+		let line = try XCTUnwrap(output.lines.first { $0.hasPrefix("   time: ") }, "\(output.lines)")
+		XCTAssertNotNil(line.range(of: #"^   time: launch a \d+\.\d s \(boot \d+\.\d, install \d+\.\d, launch \d+\.\d, connect \d+\.\d\); relaunch a \d+\.\d s \(.*\); steps \d+\.\d s$"#, options: .regularExpression), line)
+		XCTAssertEqual(output.lines.last { $0.hasPrefix("   time: ") || $0.hasPrefix("✅") }.map { String($0.prefix(1)) }, "✅", "the line stands above the verdict")
+
+		func step(_ index: Int, _ seconds: Double?) -> StepReport {
+			StepReport(phase: "steps", index: index, name: nil, installation: "a", command: "state", route: "home", failures: [], rejectedBy: nil, durationSeconds: seconds)
+		}
+		let slow = ScenarioReport(
+			scenario: "s", setupFailure: nil, steps: [step(0, 0.25), step(1, 12.04)], teardown: [step(0, 0.1)], completedAllSteps: true, durationSeconds: 40,
+			launches: [
+				LaunchReport(installation: "a", relaunch: false, seconds: 25.94, phases: [.init(name: "boot", seconds: 12.1), .init(name: "launch", seconds: 4.2)], retries: 2),
+				LaunchReport(installation: "b", relaunch: false, seconds: 3, phases: [.init(name: "launch", seconds: 1)], retries: 1)
+			]
+		)
+		XCTAssertEqual(HeadlessReportText.timing(for: slow),
+			"time: launch a 25.9 s (boot 12.1, launch 4.2 after 2 retries); launch b 3.0 s (launch 1.0 after 1 retry); steps 12.3 s; teardown 0.1 s; slowest steps[1] 12.0 s")
+		let untimed = ScenarioReport(scenario: "s", setupFailure: "not run", steps: [], teardown: [], completedAllSteps: false, durationSeconds: 0)
+		XCTAssertNil(HeadlessReportText.timing(for: untimed), "a report without timings prints no line")
+		let reports = try HeadlessCoding.makeDecoder().decode([ScenarioReport].self, from: Data(contentsOf: reportFile))
+		let report = try XCTUnwrap(reports.first)
+		XCTAssertEqual(report.launches?.map(\.relaunch), [false, true])
+		XCTAssertEqual(report.launches?.first?.phases.map(\.name), ["boot", "install", "launch", "connect"])
+		XCTAssertEqual(report.launches?.map(\.retries), [0, 0])
+		XCTAssertTrue(report.steps.allSatisfy { ($0.durationSeconds ?? -1) >= 0 }, "\(report.steps)")
+		let relaunch = try XCTUnwrap(report.steps.last?.durationSeconds)
+		XCTAssertGreaterThanOrEqual(relaunch, report.launches?.last?.seconds ?? .infinity, "a relaunch step's time includes its launch")
+	}
 }
 
 #endif

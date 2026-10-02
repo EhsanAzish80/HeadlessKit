@@ -890,10 +890,25 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
   replaced by `…`. In a scenario the same thing is the step `openURL`; see
   [docs/SCENARIOS.md](docs/SCENARIOS.md#openurl), which also says where `onOpenURL` must go in a
   SwiftUI app.
-- **A launch that exits.** When the app exits before it listens, `up` and `test` say why: the last
-  20 lines of the app's standard error (a dyld error and a `fatalError`'s text land there), then
+- **A launch that is retried.** On a device just erased, `simctl launch` can fail with
+  `NSPOSIXErrorDomain` 3 while the device settles, and the tool tries again, up to five times.
+  Each retry is one line on standard error: `  launch on headless-a: attempt 1 failed (the device
+  is still settling); retrying`. A failed attempt may have started the app all the same, and the
+  app then wrote what it writes once (a first-launch default, a Keychain item). So on a fresh
+  install (`test`'s first launch of an installation) the tool uninstalls the app, resets the
+  Keychain, and installs, grants and stages again before the next attempt: the scenario starts
+  on a first launch whichever attempt succeeds. `up` and a `relaunch` step keep the data they
+  find and only launch again. `--report` counts the retries (`launches[].retries`).
+- **A launch that exits.** When the app exits before it listens, `up` and `test` say why: first
+  the `reason:` its standard error gives (the `*** Terminating app due to uncaught exception …,
+  reason: …` line of an Objective-C exception up to its call stack, or the last `Fatal error:`
+  line), then the last
+  20 lines of the app's standard error (a dyld error lands there), then
   the path of the newest crash report for the app's executable (the launched process's, when the
-  report names its process) with its exception, termination and application-specific lines.
+  report names its process) with its exception, termination and application-specific lines, and
+  `raised at` or `crashed at <file>:<line> in <symbol>`: the first frame with a source file. The
+  tool waits up to 15 s for the report, which the system writes seconds after the exit, and
+  only for an app that exited.
   Neither is printed when there is nothing to read; the hint to check the launch arguments and
   the device log always is. The standard error of a headless launch goes to
   `tmp/headless-launch/stderr.log` in the device's data directory and is replaced on each launch.
@@ -1194,7 +1209,7 @@ version, so they hold at both. CI runs it again on the pushed tag.
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 536 tests, none skipped
+scripts/test.sh                     # swift test, at least 559 tests, none skipped
 scripts/check-example.sh            # builds CounterApp and runs its scenarios in the Simulator: view-free and -headlessViews live
 scripts/check-example.sh UIKitCounterApp             # the same for the UIKit example
 scripts/check-example-footprint.sh                   # builds CounterApp in Debug and Release; checks the Release footprint

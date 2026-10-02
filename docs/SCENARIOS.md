@@ -405,6 +405,14 @@ key on a step (`steps[6]: bestEffort is only allowed in teardown`). Only a file 
   `unless` is declared, with a "did you mean" suggestion;
 - actions and arguments, when the map has a catalog (below).
 
+`--lint` also prints **warnings**, which never fail the check, for a file that passes it: a step
+whose `expect` is written out and empty (`"expect": []`), a step with no command, no `expect` and
+no `capture`, and a last step that acts (`perform`, `openURL`) while nothing reads what it did.
+Each is `   warning: steps[0]: expect is empty, so the step asserts nothing: …` under its file,
+and the summary ends with their count: `All 3 scenario(s) passed the check. 1 warning.` A step
+that only moves the app along (a `perform` or a `goto` before the step that expects) is not
+warned about.
+
 Without a map it prints `Route and action checks skipped: no navigation map is configured (headless.json "map").`
 With a map that has no catalog it prints `Action checks skipped: the map has no catalog.` It
 cannot know the app's state keys: `/state/nope` passes, and fails only in a run. `headless test`
@@ -494,6 +502,7 @@ All 1 scenario(s) passed the check.
   ✓ steps[3] "the count lives in memory" relaunch → counter
   ✓ steps[4] goto settings via open-settings: counter → settings
   ✓ steps[5] perform set-step: settings → settings
+   time: launch a 28.4 s (boot 14.2, install 3.1, launch 4.0 after 1 retry, connect 7.1); relaunch a 1.9 s (boot 0.2, install 0.0, launch 0.6, connect 1.1); steps 2.3 s
 ✅ counter (30.9 s)
 All 1 scenario(s) passed.
 ```
@@ -507,6 +516,21 @@ expected an error and got it ends with the code: `… → country (actionFailed,
 passed, `–` skipped because `unless` held, `⚠︎` a best-effort failure, `✗` a failure. A failed
 scenario prints `❌ <name>` and each failure indented beneath it. The last line counts the
 scenarios that passed or failed.
+
+The `time:` line above the verdict says where the scenario's time went: each launch with its
+phases (`boot`: erase and boot; `install`: install, privacy grants and staged files; `launch`:
+`simctl launch`, its retries included and counted; `connect`: until the app answers the
+handshake), a `relaunch` step's launch among them, then the steps and the teardown, and
+`slowest steps[n] … s` when one step took a second or more. A relaunch's time is in its step's too.
+
+A failure prints what it expected beside what it got with what cannot be seen written out: a
+non-ASCII space or separator, a control or a format character is `\u{202F}`, so
+`expected "9:30 AM", got "9:30\u{202F}AM"` shows the narrow no-break space a locale puts before
+`AM`. A `wait` that times out adds where the app was: `when the wait timed out the app was on
+'home'; state: {…}` (the state cut at 1,000 characters; the report has the response whole). A
+step the app does not answer within the step timeout asks for its state once more, for at most
+5 s, and adds either `asked for its state after the timeout, the app answered: it was on …` or
+that it did not answer either.
 
 ### --report
 
@@ -544,9 +568,16 @@ report. `--report` and `--lint` cannot be combined.
 A step report has `phase`, `index`, `name`, `installation`, `command`, `route` (after the step),
 `failures`, `bestEffort`, `skipped`, `execution` when a handler ran, `action` for a `perform` (the
 action's name, substituted when its `${…}` resolved), `errorCode` when the app answered with an
-error, and, for a failed step only, the whole `response`. A scenario report has `scenario`,
-`setupFailure` (why it could not start), `steps`, `teardown`, `completedAllSteps` and
-`durationSeconds`. A report written before `action` and `errorCode` existed reads without them.
+error, `rejectedBy` when the session refused the step before any handler ran (the check that
+refused it: `unknownAction`, a parameter's `allowed`, `minLength`, `maxLength`, `minimum/maximum`,
+`the type`, `a missing required value`, `an undeclared name`, or else the error's code),
+`durationSeconds` (the step's wall time, a `relaunch`'s launch included), and, for a failed step
+only, the whole `response`. A scenario report has `scenario`,
+`setupFailure` (why it could not start), `steps`, `teardown`, `completedAllSteps`,
+`durationSeconds` and `launches`: one entry per launch that succeeded, in order, with
+`installation`, `relaunch`, `seconds`, `phases` (`name`, `seconds`: `boot`, `install`, `launch`,
+`connect`) and `retries` (launch attempts that failed first). A report written before `action`,
+`errorCode`, `rejectedBy`, `durationSeconds` or `launches` existed reads without them.
 
 ### --coverage
 
@@ -575,6 +606,8 @@ in this order, each pair once, in map order:
 | `offered but undeclared` | An action a response offered with a `problem`. |
 | `executed but not declared` | A handler ran for a pair the map file's catalog lacks: the map file is stale; regenerate it with `exec --format declaration map`. |
 | `unanswered` | A `perform` the app never answered, by action name. |
+| `expected errors refused before a handler ran` | Not pairs: steps that passed because the app answered with the error they expect, where no handler ran (`rejectedBy`), grouped by the check that refused them, each as `<scenario> steps[n]`. The session's check answered, not the app. |
+| `app moves never observed` | Not pairs: the map's app moves (`launching → home`) that no run showed. A move is seen when one answer has the app on its origin and the same installation's next command starts on its target, or when an action lands on its target though the action's own outcomes end on its origin. A move before an installation's first answer is not seen. |
 
 It is adapter action coverage: it says which declared actions the scenarios drove, not which
 controls the UI has. An entry the app no longer offers reads as never executed until the map file
