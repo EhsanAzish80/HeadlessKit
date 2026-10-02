@@ -132,6 +132,88 @@ final class TransportTests: XCTestCase {
 		await client.close()
 	}
 
+	// MARK: - A peer that goes silent
+
+	/// The limit covers the write as well: a peer that stopped reading takes what fits its
+	/// buffers and no more, and a request larger than that would otherwise wait for ever.
+	func testARequestAPeerDoesNotReadTimesOutWhileSending() async throws {
+		let peer = try await SilentPeer(.afterTheHello, hello: HeadlessSession(application: app).serverHello)
+		defer { peer.stop() }
+		let client = HeadlessClient(endpoint: peer.endpoint, requestTimeout: .seconds(30))
+		try await client.connect()
+		let clock = ContinuousClock()
+		let started = clock.now
+		do {
+			// Far more than a loopback socket buffers for a peer that reads nothing.
+			_ = try await client.send(.perform(action: "rename", arguments: ["name": .string(String(repeating: "x", count: 64 * 1024 * 1024))]), timeout: .milliseconds(300))
+			XCTFail("a request nobody read was answered")
+		} catch let error as HeadlessTransportError {
+			XCTAssertEqual(error.kind, .timeout, "\(error)")
+			XCTAssertEqual(error.phase, .sending, "the write itself was what did not end: \(error)")
+		}
+		XCTAssertLessThan(clock.now - started, .seconds(10), "its own limit, not the client's 30 s")
+		// A small request is written whole, and it is the response that does not come.
+		do {
+			_ = try await client.send(.state, timeout: .milliseconds(300))
+			XCTFail("a silent peer answered")
+		} catch let error as HeadlessTransportError {
+			XCTAssertEqual(error.phase, .response, "\(error)")
+		}
+		await client.close()
+	}
+
+	/// A peer that accepts and never answers the hello: `connect(timeout:)` and a command's own
+	/// limit both end the handshake, and say that is where it stopped.
+	func testAHelloNobodyAnswersTimesOutInTheHandshake() async throws {
+		let peer = try await SilentPeer(.atTheHello, hello: HeadlessSession(application: app).serverHello)
+		defer { peer.stop() }
+		let client = HeadlessClient(endpoint: peer.endpoint, requestTimeout: .seconds(30))
+		let clock = ContinuousClock()
+		let started = clock.now
+		for attempt in ["connect", "send"] {
+			do {
+				if attempt == "connect" {
+					try await client.connect(timeout: .milliseconds(300))
+				} else {
+					_ = try await client.send(.state, timeout: .milliseconds(300))
+				}
+				XCTFail("\(attempt): a hello nobody answered was answered")
+			} catch let error as HeadlessTransportError {
+				XCTAssertEqual(error.kind, .timeout, "\(attempt): \(error)")
+				XCTAssertEqual(error.phase, .handshake, "\(attempt): \(error)")
+			}
+		}
+		XCTAssertLessThan(clock.now - started, .seconds(10), "the limits given, not the client's 30 s")
+		await client.close()
+	}
+
+	/// A limit that is not above zero is refused before anything is sent, and other errors name
+	/// no phase.
+	func testALimitThatCannotBeMetSendsNothing() async throws {
+		let endpoint = try await server.start()
+		let client = HeadlessClient(endpoint: endpoint)
+		for limit in [Duration.zero, .seconds(-1)] {
+			do {
+				_ = try await client.send(.state, timeout: limit)
+				XCTFail("\(limit) was met")
+			} catch let error as HeadlessTransportError {
+				XCTAssertEqual(error.kind, .timeout)
+				XCTAssertTrue(error.message.contains("cannot be met; nothing was sent"), "\(error)")
+			}
+			do {
+				try await client.connect(timeout: limit)
+				XCTFail("\(limit) was met")
+			} catch let error as HeadlessTransportError {
+				XCTAssertEqual(error.kind, .timeout)
+			}
+		}
+		XCTAssertEqual(server.connectionCount, 0, "nothing connected")
+		XCTAssertNil(HeadlessTransportError(.closed, "gone").phase)
+		let answered = try await client.send(.state, timeout: .seconds(5))
+		XCTAssertEqual(answered.route, "home")
+		await client.close()
+	}
+
 	/// Strict wire types: text for a typed parameter is refused on the wire, before the
 	/// handler runs; converting `k=v` is the command line's job.
 	func testAStringForATypedParameterIsRejectedOnTheWire() async throws {

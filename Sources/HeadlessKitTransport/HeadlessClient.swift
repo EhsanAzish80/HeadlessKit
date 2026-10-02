@@ -42,17 +42,38 @@ public actor HeadlessClient: HeadlessDriving {
 		try await serialized { try await self.establish(within: self.requestTimeout) }
 	}
 
+	/// ``connect()`` with its own limit in place of ``requestTimeout``, for a caller with a deadline
+	/// of its own: a launcher waiting for an app to start. The limit bounds each wait of the
+	/// handshake: for the connection, for the hello to be written, and for its answer.
+	@discardableResult
+	public func connect(timeout: Duration) async throws -> ServerHello {
+		try Self.checkLimit(timeout, phase: .connecting)
+		return try await serialized { try await self.establish(within: timeout) }
+	}
+
 	public func send(_ command: Command) async throws -> Response {
 		try await serialized { try await self.exchange(command, within: self.requestTimeout) }
 	}
 
 	/// ``send(_:)`` with this command's own limit in place of ``requestTimeout``, for a caller that
 	/// knows how long one answer may take: a scenario step, say. The limit bounds the wait for the
-	/// response and, when the command has to reconnect first, each wait of that handshake. A
-	/// ``HeadlessTransportError/Kind/timeout`` means what it does for ``send(_:)``: nothing arrived
-	/// and the app did not close the connection.
+	/// response, the writing of the request and, when the command has to reconnect first, each wait
+	/// of that handshake. A ``HeadlessTransportError/Kind/timeout`` means what it does for
+	/// ``send(_:)``: the wait its ``HeadlessTransportError/phase`` names did not end, and the app did
+	/// not close the connection.
+	///
+	/// A `timeout` that is not above zero could never be met: it throws that timeout at once, and
+	/// nothing is sent.
 	public func send(_ command: Command, timeout: Duration) async throws -> Response {
-		try await serialized { try await self.exchange(command, within: timeout) }
+		try Self.checkLimit(timeout, phase: .sending)
+		return try await serialized { try await self.exchange(command, within: timeout) }
+	}
+
+	/// Refuses a limit no exchange could meet, before anything is sent.
+	private static func checkLimit(_ timeout: Duration, phase: HeadlessTransportError.Phase) throws {
+		guard timeout > .zero else {
+			throw HeadlessTransportError(timeoutWhile: phase, "a timeout of \(timeout) cannot be met; nothing was sent")
+		}
 	}
 
 	/// The routes from the last handshake; `nil` before `connect()` and after `close()`.
@@ -110,9 +131,10 @@ public actor HeadlessClient: HeadlessDriving {
 		let connection = NWConnection(host: NWEndpoint.Host(endpoint.host), port: port, using: .tcp)
 		self.connection = connection
 		do {
-			try await withTimeout(timeout) { try await Self.waitUntilReady(connection, queue: self.queue) }
-			try await write(LineBuffer.line(Envelope.ClientHelloLine(hello: ClientHello(token: endpoint.token))))
-			let line = try await withTimeout(timeout) { try await self.readLine() }
+			try await withTimeout(timeout, while: .connecting) { try await Self.waitUntilReady(connection, queue: self.queue) }
+			let hello = try LineBuffer.line(Envelope.ClientHelloLine(hello: ClientHello(token: endpoint.token)))
+			try await withTimeout(timeout, while: .handshake) { try await self.write(hello) }
+			let line = try await withTimeout(timeout, while: .handshake) { try await self.readLine() }
 			let decoder = HeadlessCoding.makeDecoder()
 			if let hello = try? decoder.decode(Envelope.ServerHelloLine.self, from: line).hello {
 				serverHello = hello
@@ -134,8 +156,11 @@ public actor HeadlessClient: HeadlessDriving {
 		_ = try await establish(within: timeout)
 		nextID += 1
 		let id = String(nextID)
-		try await write(LineBuffer.line(Request(id: id, command: command)))
-		let line = try await withTimeout(timeout) { try await self.readLine() }
+		// The write is bounded too: a peer that stops reading stalls it once the socket's buffers
+		// are full, and that must not outlast the limit any more than a missing response.
+		let request = try LineBuffer.line(Request(id: id, command: command))
+		try await withTimeout(timeout, while: .sending) { try await self.write(request) }
+		let line = try await withTimeout(timeout, while: .response) { try await self.readLine() }
 		let response: Response
 		do {
 			response = try HeadlessCoding.makeDecoder().decode(Response.self, from: line)
@@ -187,8 +212,11 @@ public actor HeadlessClient: HeadlessDriving {
 	}
 
 	/// Runs `operation`, cancelling the connection if it outlives `timeout` — which is also what
-	/// unblocks a read still waiting on the socket.
-	private func withTimeout<T: Sendable>(_ timeout: Duration, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+	/// unblocks a read or a write still waiting on the socket. `phase` is what the timeout's error
+	/// says was being waited for.
+	private func withTimeout<T: Sendable>(
+		_ timeout: Duration, while phase: HeadlessTransportError.Phase, _ operation: @escaping @Sendable () async throws -> T
+	) async throws -> T {
 		let expiry = Expiry()
 		do {
 			return try await withThrowingTaskGroup(of: T.self) { group in
@@ -199,7 +227,7 @@ public actor HeadlessClient: HeadlessDriving {
 					try Task.checkCancellation()
 					expiry.mark()
 					await self.drop()
-					throw HeadlessTransportError(.timeout, "no answer within \(timeout)")
+					throw HeadlessTransportError(timeoutWhile: phase, "no answer within \(timeout)")
 				}
 				defer { group.cancelAll() }
 				guard let first = try await group.next() else {
@@ -211,7 +239,7 @@ public actor HeadlessClient: HeadlessDriving {
 			// Closing the connection completes the pending read with "closed", which can reach the
 			// group before the timeout's own error does. The caller must still learn it timed out.
 			if expiry.hasExpired {
-				throw HeadlessTransportError(.timeout, "no answer within \(timeout)")
+				throw HeadlessTransportError(timeoutWhile: phase, "no answer within \(timeout)")
 			}
 			throw error
 		}
