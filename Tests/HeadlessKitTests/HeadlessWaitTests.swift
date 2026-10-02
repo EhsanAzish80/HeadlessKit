@@ -151,6 +151,50 @@ final class HeadlessWaitTests: XCTestCase {
 		XCTAssertFalse(unchanged)
 	}
 
+	/// A task already cancelled runs no trigger: the side effect is not started for nobody.
+	func testUntilChangedInACancelledTaskDoesNotRunTheTrigger() async {
+		var value = 0
+		var reads = 0
+		let task = Task { @MainActor in
+			withUnsafeCurrentTask { $0?.cancel() }
+			return try await HeadlessWait.untilChanged(timeout: .seconds(5), { reads += 1; return value }, after: { value += 1 })
+		}
+		do {
+			let changed = try await task.value
+			XCTFail("expected a cancellation, got \(changed)")
+		} catch {
+			XCTAssertTrue(error is CancellationError, "\(error)")
+		}
+		XCTAssertEqual(value, 0, "the trigger did not run")
+		XCTAssertEqual(reads, 0)
+	}
+
+	/// Cancelled while the trigger runs, with the value already changed and nothing left to wait
+	/// for: the wait throws, where the first poll would otherwise report success.
+	func testUntilChangedCancelledDuringTheTriggerThrowsInsteadOfReportingSuccess() async {
+		var value = 0
+		var asked = 0
+		let task = Task { @MainActor in
+			try await HeadlessWait.untilChanged(
+				timeout: .seconds(5),
+				{ value },
+				after: {
+					value += 1
+					withUnsafeCurrentTask { $0?.cancel() }
+				},
+				until: { asked += 1; return true }
+			)
+		}
+		do {
+			let changed = try await task.value
+			XCTFail("expected a cancellation, got \(changed)")
+		} catch {
+			XCTAssertTrue(error is CancellationError, "\(error)")
+		}
+		XCTAssertEqual(value, 1, "the trigger ran: it was not cancelled before it")
+		XCTAssertEqual(asked, 0, "the completion is not asked once the task is cancelled")
+	}
+
 	func testUntilChangedRethrowsTheTriggersErrorWithoutWaiting() async {
 		var reads = 0
 		do {
