@@ -14,25 +14,25 @@ import HeadlessKitTransport
 /// The tool's driver for one installation's app: its client, with the step timeout on every
 /// command, and a command the app does not answer reported as what it is.
 ///
-/// The transport's `timeout` says only that nothing arrived. Here more is known: the connection
-/// stayed open (an app that exits closes it, and the client then reports a closed or failed
-/// connection, at once), so the process is alive and silent, and where it runs. The failure says
-/// so, and how to look.
+/// The transport's `timeout` says only that a wait did not end. Here more is known: which wait it
+/// was, that the connection stayed open (an app that exits closes it, and the client then reports
+/// a closed or failed connection, at once), and where the process runs. The failure says so, and
+/// how to look.
 final class SimulatorAppDriver: HeadlessDriving {
 
 	let client: HeadlessClient
-	let unanswered: UnansweredCommand
+	let app: SilentApp
 
-	init(client: HeadlessClient, unanswered: UnansweredCommand) {
+	init(client: HeadlessClient, app: SilentApp) {
 		self.client = client
-		self.unanswered = unanswered
+		self.app = app
 	}
 
 	func send(_ command: Command) async throws -> Response {
 		do {
-			return try await client.send(command, timeout: unanswered.stepTimeout)
+			return try await client.send(command, timeout: app.stepTimeout)
 		} catch let error as HeadlessTransportError where error.kind == .timeout {
-			throw HeadlessSimulator.Failure(description: unanswered.description(of: command))
+			throw HeadlessSimulator.Failure(description: app.description(of: command, stoppedWhile: error.phase ?? .response))
 		}
 	}
 
@@ -41,8 +41,8 @@ final class SimulatorAppDriver: HeadlessDriving {
 	}
 }
 
-/// What the tool knows about an app that did not answer a command, for the failure's text.
-struct UnansweredCommand: Sendable {
+/// What the tool knows about an app that went silent, for the failure's text.
+struct SilentApp: Sendable {
 	let deviceName: String
 	let udid: String
 	/// The app's process, when the launch that started it reported one: `exec` did not launch it.
@@ -53,13 +53,19 @@ struct UnansweredCommand: Sendable {
 	/// How users run the tool, for the commands the text names.
 	let invocation: String
 
-	/// A simulator app is a process of the host, so the host's `sample` reads it. By its `pid` when
-	/// the tool launched it; otherwise found by its command line, which is the executable's path
-	/// and then the launch arguments. The path holds the device's UDID, so the same app on another
-	/// installation's device is not the one sampled.
-	var sampleCommand: String {
+	/// What may hold a main thread, for every text that names the possibility.
+	private static let blockers = "a deadlock, a synchronous wait, a loop that does not end"
+
+	/// The command that samples the app's process, when the process can be named without doubt:
+	/// by its `pid` when the tool launched it, else by its command line, which is the executable's
+	/// path, holding the device's UDID, and then the launch arguments. Nil when neither is known:
+	/// a pattern without the executable would match any app on the device.
+	///
+	/// A simulator app is a process of the host, so the host's `sample` reads it.
+	var sampleCommand: String? {
 		if let pid { return "sample \(pid) 3" }
-		return "sample $(pgrep -f '\(udid)/.*\\.app/\(executable.map { "\(Self.pattern(for: $0))( |$)" } ?? "")') 3"
+		guard let executable else { return nil }
+		return "sample $(pgrep -f '\(udid)/.*\\.app/\(Self.pattern(for: executable))( |$)') 3"
 	}
 
 	/// `name` as a regular expression that matches it, inside single quotes in a shell: what a
@@ -72,16 +78,50 @@ struct UnansweredCommand: Sendable {
 		}.joined()
 	}
 
-	func description(of command: Command) -> String {
-		var lines = [
-			"the app on \(deviceName) did not answer `\(Self.words(of: command))` within \(HeadlessProjectDefaults.seconds(stepTimeout)), and the connection stayed open: the app is still running, and its main thread is probably blocked (a deadlock, a synchronous wait, a loop that does not end), since the app answers every command on it",
-			"to see where, sample the process while it is still running: \(sampleCommand)",
-			"the main thread is `com.apple.main-thread`, the first in its call graph. `\(invocation) test` terminates the app when the scenario ends: to keep it, run `\(invocation) up`, send the command with `\(invocation) exec`, then sample"
+	/// How to see what a silent process is doing; none when `sampleCommand` is.
+	private var howToLook: [String] {
+		let keep = "`\(invocation) test` terminates the app when the scenario ends: to keep it, run `\(invocation) up`, send the command with `\(invocation) exec`, then sample"
+		guard let sampleCommand else {
+			return ["to see which, find the app's process on \(deviceName) (`pgrep -fl \(udid)` lists the device's) and run `sample <pid> 3` while it is still running; a blocked main thread shows in `com.apple.main-thread`, the first in the call graph. \(keep)"]
+		}
+		return [
+			"to see which, sample the process while it is still running: \(sampleCommand)",
+			"a blocked main thread shows in `com.apple.main-thread`, the first in the call graph; one that is idle there means something else is being waited for. \(keep)"
 		]
-		if case .wait(_, _, let timeout) = command, Self.mayOutlast(timeout, stepTimeout) {
+	}
+
+	/// Why `command` failed when the step timeout passed in `phase`: what did not happen, what
+	/// that may mean, and how to look.
+	func description(of command: Command, stoppedWhile phase: HeadlessTransportError.Phase) -> String {
+		let words = Self.words(of: command)
+		let limit = HeadlessProjectDefaults.seconds(stepTimeout)
+		var lines: [String]
+		switch phase {
+		case .connecting:
+			// Nothing is known about the process: no sampling advice.
+			return "no connection to the app on \(deviceName) was made within \(limit), so `\(words)` was not sent: nothing refused the connection and nothing accepted it; if the app is not running, `\(invocation) up` starts it"
+		case .handshake:
+			lines = ["the app on \(deviceName) accepted a connection but did not answer the hello within \(limit), so `\(words)` was not sent: the process is running, and its main thread may be blocked (\(Self.blockers)), since the app answers the hello there"]
+		case .sending:
+			lines = ["the app on \(deviceName) stopped reading: `\(words)` could not be sent whole within \(limit), and the connection stayed open: the process is running, and its main thread may be blocked (\(Self.blockers))"]
+		case .response:
+			lines = ["the app on \(deviceName) did not answer `\(words)` within \(limit), and the connection stayed open: the process is running. Either its main thread is blocked (\(Self.blockers)), or the command is still waiting in the app for something that has not happened (a handler's `await` that does not return)"]
+		}
+		lines += howToLook
+		if phase == .response, case .wait(_, _, let timeout) = command, Self.mayOutlast(timeout, stepTimeout) {
 			lines.append("a `wait` that lasts longer than the step timeout ends this way too: raise --step-timeout, or \"stepTimeout\" in \(HeadlessProjectFile.fileName), above its timeout")
 		}
 		return lines.joined(separator: "\n")
+	}
+
+	/// Why a launch failed when the app published its endpoint and accepted a connection, and the
+	/// launch's deadline passed before it answered the hello.
+	func launchDescription(within limit: Duration) -> String {
+		let summary = "the app on \(deviceName) published its endpoint and accepted a connection, but did not answer the hello within the \(HeadlessProjectDefaults.seconds(limit)) a launch has: the process is running, and its main thread may be blocked since it started (\(Self.blockers)), since the app answers the hello there"
+		// The failed launch leaves the app running, so it can still be sampled.
+		let look = sampleCommand.map { "to see where, sample the process, which the failed launch left running: \($0)" }
+			?? "to see where, find the app's process on \(deviceName) (`pgrep -fl \(udid)` lists the device's) and run `sample <pid> 3`"
+		return [summary, "  " + look, "  a blocked main thread shows in `com.apple.main-thread`, the first in the call graph"].joined(separator: "\n")
 	}
 
 	/// Whether a `wait` with `timeout` seconds may still be waiting, in an app that works, when the

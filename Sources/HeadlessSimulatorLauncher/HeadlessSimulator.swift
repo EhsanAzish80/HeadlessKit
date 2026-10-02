@@ -201,7 +201,8 @@ struct HeadlessSimulator: Sendable {
 		// was in none, so it is asked for.
 		let dataPath = device.dataPath ?? (try? self.dataPath(udid)).flatMap { $0 }
 		let launched = try await launchApp(udid: udid, dataPath: dataPath, bundleIdentifier: bundleIdentifier, arguments: arguments, environment: preparation.environment)
-		let (client, hello) = try await connectWhenListening(udid: udid, bundleIdentifier: bundleIdentifier, launched: launched)
+		let app = silentApp(udid: udid, pid: launched.pid)
+		let (client, hello) = try await connectWhenListening(udid: udid, bundleIdentifier: bundleIdentifier, launched: launched, app: app)
 		do {
 			try project.accept(hello, appMoves: appMoves)
 		} catch {
@@ -209,20 +210,19 @@ struct HeadlessSimulator: Sendable {
 			try? terminate() // Best effort: the refusal is what the user must see.
 			throw error
 		}
-		return (driver(client, udid: udid, pid: launched.pid), launched.logs?.appendingPathComponent(Self.stderrLog))
+		return (SimulatorAppDriver(client: client, app: app), launched.logs?.appendingPathComponent(Self.stderrLog))
 	}
 
-	/// `client` as the tool drives it: with the step timeout, and with what an unanswered command's
-	/// failure names.
-	private func driver(_ client: HeadlessClient, udid: String, pid: Int32?) -> SimulatorAppDriver {
-		SimulatorAppDriver(client: client, unanswered: UnansweredCommand(
+	/// What a failure names when the app on `udid` goes silent: at its launch, or on a command.
+	private func silentApp(udid: String, pid: Int32?) -> SilentApp {
+		SilentApp(
 			deviceName: deviceName,
 			udid: udid,
 			pid: pid,
 			executable: HeadlessCrashReport.executableName(of: project.app),
 			stepTimeout: stepTimeout,
 			invocation: project.invocation
-		))
+		)
 	}
 
 	/// `simctl launch`, retried while a freshly erased device is still settling: its first launch
@@ -393,7 +393,7 @@ struct HeadlessSimulator: Sendable {
 	/// connects.
 	func runningApp() throws -> SimulatorAppDriver {
 		let (endpoint, udid) = try runningEndpoint()
-		return driver(HeadlessClient(endpoint: endpoint), udid: udid, pid: nil)
+		return SimulatorAppDriver(client: HeadlessClient(endpoint: endpoint), app: silentApp(udid: udid, pid: nil))
 	}
 
 	/// The endpoint the running app published, and the device it runs on.
@@ -581,7 +581,12 @@ struct HeadlessSimulator: Sendable {
 	/// An app that will not serve says so in a status file beside the endpoint file
 	/// (`HeadlessEndpoint.statusFile(beside:)`): the wait ends at once, with the app's own reason,
 	/// and the app is terminated as after a refused handshake.
-	private func connectWhenListening(udid: String, bundleIdentifier: String, launched: Launched) async throws -> (HeadlessClient, ServerHello) {
+	///
+	/// The handshake has what is left of the same deadline, whatever the step timeout: an app that
+	/// accepted the connection and never answers the hello ends the launch when the deadline passes,
+	/// with what that means. The client is used again for the run's commands, which have the step
+	/// timeout, each its own (`SimulatorAppDriver`); its later `connect()` returns the hello it has.
+	private func connectWhenListening(udid: String, bundleIdentifier: String, launched: Launched, app: SilentApp) async throws -> (HeadlessClient, ServerHello) {
 		let file = try endpointFile(udid: udid, bundleIdentifier: bundleIdentifier)
 		let statusFile = HeadlessEndpoint.statusFile(beside: file)
 		let timeout = Double(environment.connectTimeout.components.seconds) + Double(environment.connectTimeout.components.attoseconds) / 1e18
@@ -611,10 +616,18 @@ struct HeadlessSimulator: Sendable {
 			if FileManager.default.fileExists(atPath: file.path) {
 				do {
 					let client = HeadlessClient(endpoint: try HeadlessEndpoint.read(from: file))
-					let hello = try await client.connect()
+					// Never zero: a file found as the deadline passes still gets one short attempt.
+					let remaining = max(deadline.timeIntervalSinceNow, 0.25)
+					let hello = try await client.connect(timeout: .milliseconds(Int64(remaining * 1000)))
 					return (client, hello)
 				} catch let error as HeadlessTransportError where error.kind == .notRunning {
 					lastError = error
+				} catch let error as HeadlessTransportError where error.kind == .timeout && error.phase == .handshake {
+					// The deadline passed with the connection open and the hello unanswered. Its reason,
+					// if it published one meanwhile, is the answer; else the process is alive and silent.
+					try refuseIfPublished()
+					throw Failure(description: ([app.launchDescription(within: environment.connectTimeout)]
+						+ standardErrorTail(launched, heading: "its standard error so far")).joined(separator: "\n"))
 				} catch let error as HeadlessTransportError where error.kind == .closed || error.kind == .connectionFailed {
 					// A server that stops while it is greeted closes its connections, removes its
 					// endpoint and then says why. Its reason, once published, is the answer; until then

@@ -79,6 +79,18 @@ public enum HeadlessTool {
 		}
 	}
 
+	/// One line per `wait` step of `scenario` whose own timeout is not below `stepTimeout`: the tool
+	/// stops waiting first, so in an app that works the step fails as unanswered.
+	static func waitsOutlasting(_ stepTimeout: Duration, in scenario: Scenario) -> [String] {
+		let limit = HeadlessProjectDefaults.secondsValue(stepTimeout)
+		return [("steps", scenario.steps), ("teardown", scenario.teardown)].flatMap { phase, steps in
+			steps.enumerated().compactMap { index, step in
+				guard let timeout = step.wait?.timeout, timeout >= limit else { return nil }
+				return "\(phase)[\(index)] waits up to \(timeout) s, and the step timeout is \(HeadlessProjectDefaults.seconds(stepTimeout)): the step fails as unanswered when that passes; raise --step-timeout above the wait"
+			}
+		}
+	}
+
 	private struct Runner {
 		let project: any HeadlessProject
 		let environment: HeadlessToolEnvironment
@@ -207,9 +219,15 @@ public enum HeadlessTool {
 		/// the link may have started is then terminated, and the command fails.
 		private func open(_ url: URL, installation: String) async throws {
 			let simulator = try simulator(installation)
-			let client = HeadlessClient(endpoint: try simulator.readEndpoint())
+			let app = try simulator.runningApp()
+			let client = app.client
 			do {
-				_ = try await client.send(.state, timeout: simulator.stepTimeout)
+				_ = try await app.send(.state)
+			} catch let silent as HeadlessSimulator.Failure {
+				// The driver's own failure: the app is there and did not answer in time. It says what
+				// that means; "run up first" would not help.
+				await client.close()
+				throw silent
 			} catch {
 				await client.close()
 				throw HeadlessUsageError("the app on \(simulator.deviceName) did not answer (\(error)); `open` delivers a URL only to a running headless app, and a link that starts the app is not supported: run `\(project.invocation) up` first")
@@ -221,7 +239,12 @@ public enum HeadlessTool {
 				throw error
 			}
 			do {
-				_ = try await client.send(.state, timeout: simulator.stepTimeout)
+				_ = try await app.send(.state)
+			} catch let silent as HeadlessSimulator.Failure {
+				// The connection is the one that answered before the link and it is still open, so the
+				// process is the same one, headless: not terminated, so it can be looked at.
+				await client.close()
+				throw silent
 			} catch {
 				await client.close()
 				try? simulator.terminate() // Best effort: an app the link started is not serving anyone.
@@ -338,6 +361,7 @@ public enum HeadlessTool {
 				write("▶︎ \(scenario.name)")
 				// Never silent: `--launch` does not reach a field an installation states itself.
 				HeadlessTool.shadowedLaunchFields(of: scenario, under: launchOverride).forEach { write("   note: \($0)") }
+				HeadlessTool.waitsOutlasting(stepTimeout ?? project.stepTimeout, in: scenario).forEach { write("   note: \($0)") }
 				let started = Date()
 				let report = await ScenarioRunner(launcher: launcher).run(scenario)
 				reports.append(report)

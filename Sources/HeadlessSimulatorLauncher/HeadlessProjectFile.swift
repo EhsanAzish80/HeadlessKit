@@ -105,8 +105,10 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		self.devicePrefix = try container.decodeIfPresent(String.self, forKey: Key(stringValue: "devicePrefix")) ?? "headless-"
 		self.scenariosDirectory = try path("scenarios") ?? directory.appendingPathComponent("HeadlessScenarios", isDirectory: true)
 		self.navigationMap = try path("map")
-		// Decoded as any JSON value first: a string or a boolean is then named as what it is.
-		if let given = try container.decodeIfPresent(JSONValue.self, forKey: Key(stringValue: "stepTimeout")) {
+		// Present is asked first, and the value decoded as any JSON value: `null` is then refused
+		// like a string or a boolean, not taken for an absent key and the default.
+		if container.contains(Key(stringValue: "stepTimeout")) {
+			let given = try container.decode(JSONValue.self, forKey: Key(stringValue: "stepTimeout"))
 			guard case .number(let seconds) = given, let timeout = HeadlessProjectDefaults.stepTimeout(seconds: seconds) else {
 				throw HeadlessUsageError("\"stepTimeout\" must be a number of seconds above 0 and at most \(Int(HeadlessProjectDefaults.longestStepTimeout)): how long the tool waits for the app to answer one command (default \(HeadlessProjectDefaults.seconds(HeadlessProjectDefaults.stepTimeout)))")
 			}

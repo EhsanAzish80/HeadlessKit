@@ -94,8 +94,8 @@ struct ToolTestProject: HeadlessProject {
 private struct Refused: Error, Equatable {}
 
 /// An app with one action and one wait condition that never answer: `hang`'s handler waits until
-/// the test lets it go, as a handler does behind a blocked main thread, and the connection stays
-/// open meanwhile.
+/// the test lets it go, so the command stays unanswered on an open connection. (A main thread that
+/// is really blocked cannot be staged in the test's own process; `SilentPeer` stands for one.)
 @MainActor
 private final class HungApp: HeadlessApplication {
 
@@ -619,7 +619,7 @@ final class HeadlessProjectFileTests: XCTestCase {
 		XCTAssertEqual(try HeadlessProjectFile.load(from: directory).stepTimeout, .seconds(45))
 		try write(#"{ "app": "App.app", "stepTimeout": 0.5 }"#)
 		XCTAssertEqual(try HeadlessProjectFile.load(from: directory).stepTimeout, .milliseconds(500))
-		for value in ["0", "-3", #""30""#, "true", "86401", "[30]"] {
+		for value in ["0", "-3", #""30""#, "true", "null", "86401", "[30]"] {
 			try write(#"{ "app": "App.app", "stepTimeout": \#(value) }"#)
 			assertUsageError(containing: #""stepTimeout" must be a number of seconds above 0 and at most 86400"#)
 		}
@@ -997,6 +997,8 @@ final class HeadlessSimulatorTests: XCTestCase {
 		// A handler still waiting must not outlive its test.
 		hung?.release()
 		hung = nil
+		peer?.stop()
+		peer = nil
 		server?.stop()
 		server = nil
 		try? FileManager.default.removeItem(at: directory) // Best-effort cleanup of a temp directory.
@@ -1354,9 +1356,9 @@ final class HeadlessSimulatorTests: XCTestCase {
 		XCTAssertTrue(lines.contains("  ✓ steps[0] state → home"), "an answered step is as before: \(lines)")
 		let failure = try XCTUnwrap(lines.firstIndex { $0.hasPrefix("   steps[1]: the app on headless-a did not answer") }, "\(lines)")
 		XCTAssertEqual(Array(lines[failure..<(failure + 3)]), [
-			"   steps[1]: the app on headless-a did not answer `perform hang` within 0.3 s, and the connection stayed open: the app is still running, and its main thread is probably blocked (a deadlock, a synchronous wait, a loop that does not end), since the app answers every command on it",
-			"     to see where, sample the process while it is still running: sample 4242 3",
-			"     the main thread is `com.apple.main-thread`, the first in its call graph. `headless test` terminates the app when the scenario ends: to keep it, run `headless up`, send the command with `headless exec`, then sample"
+			"   steps[1]: the app on headless-a did not answer `perform hang` within 0.3 s, and the connection stayed open: the process is running. Either its main thread is blocked (a deadlock, a synchronous wait, a loop that does not end), or the command is still waiting in the app for something that has not happened (a handler's `await` that does not return)",
+			"     to see which, sample the process while it is still running: sample 4242 3",
+			"     a blocked main thread shows in `com.apple.main-thread`, the first in the call graph; one that is idle there means something else is being waited for. `headless test` terminates the app when the scenario ends: to keep it, run `headless up`, send the command with `headless exec`, then sample"
 		])
 		XCTAssertFalse(lines.contains { $0.contains("a `wait` that lasts longer") }, "not a wait: \(lines)")
 		XCTAssertEqual(lines.last, "1 of 1 scenario(s) failed: hang")
@@ -1394,9 +1396,103 @@ final class HeadlessSimulatorTests: XCTestCase {
 			XCTAssertTrue(message.hasPrefix("the app on headless-a did not answer `perform hang` within 0.3 s, and the connection stayed open"), message)
 			XCTAssertTrue(message.contains(#"sample $(pgrep -f '\#(Self.udid)/.*\.app/Demo( |$)') 3"#), message)
 		}
-		XCTAssertEqual(UnansweredCommand.pattern(for: "My App+ (it's new).v2"), #"My App\+ \(it.s new\)\.v2"#)
+		XCTAssertEqual(SilentApp.pattern(for: "My App+ (it's new).v2"), #"My App\+ \(it.s new\)\.v2"#)
 		XCTAssertEqual(output.lines, [], "nothing was answered, so nothing is printed")
 		hung?.release()
+	}
+
+	// MARK: An app that is silent from the start
+
+	private var peer: SilentPeer?
+
+	/// A fake `simctl` whose launched app publishes the endpoint of a peer that accepts a
+	/// connection and never answers the hello: a process alive, its main thread blocked since launch.
+	private func silentFromTheStart() async throws -> FakeProcesses {
+		let peer = try await SilentPeer(.atTheHello, hello: HeadlessSession(application: CounterApp()).serverHello)
+		self.peer = peer
+		let published = try HeadlessCoding.makeEncoder().encode(peer.endpoint)
+		return runningProcesses { container in
+			let file = container.appendingPathComponent(HeadlessEndpoint.containerPath)
+			try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+			try published.write(to: file)
+		}
+	}
+
+	/// The hello has what is left of the launch's deadline, not the client's 660 s and not the step
+	/// timeout, and the failure says the process is there and how to look at it.
+	func testALaunchWhoseHelloIsNeverAnsweredEndsAtTheLaunchDeadline() async throws {
+		let app = directory.appendingPathComponent("App.app")
+		try makeApp(app)
+		var environment = environment(try await silentFromTheStart())
+		environment.connectTimeout = .seconds(1)
+		var project = ToolTestProject(app: app)
+		project.stepTimeout = .seconds(600) // Not the launch's limit: a step's.
+		let clock = ContinuousClock()
+		let started = clock.now
+		do {
+			try await HeadlessTool.run(["up"], project: project, environment: environment)
+			XCTFail("an app that never answered the hello launched")
+		} catch {
+			let lines = (HeadlessTool.message(for: error) ?? "").components(separatedBy: "\n")
+			XCTAssertEqual(lines.first, "the app on headless-a published its endpoint and accepted a connection, but did not answer the hello within the 1 s a launch has: the process is running, and its main thread may be blocked since it started (a deadlock, a synchronous wait, a loop that does not end), since the app answers the hello there")
+			XCTAssertEqual(lines.dropFirst().first, "  to see where, sample the process, which the failed launch left running: sample 4242 3", "\(lines)")
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 1)
+		}
+		XCTAssertLessThan(clock.now - started, .seconds(30), "the launch's deadline, not the client's default")
+	}
+
+	/// `exec` and `open` reach an app that accepts and never answers the hello: neither sent its
+	/// command, both say so, and with no executable to name they print no pattern that could
+	/// match another app on the device.
+	func testExecAndOpenSayTheHelloWasNotAnsweredAndNameNoProcessTheyCannotTell() async throws {
+		let app = directory.appendingPathComponent("App.app")
+		try makeApp(app)
+		let processes = try await silentFromTheStart()
+		_ = try processes.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
+		for words in [["exec", "--step-timeout", "0.3", "state"], ["open", "demo://x"]] {
+			var project = ToolTestProject(app: app)
+			project.stepTimeout = .milliseconds(300)
+			do {
+				try await HeadlessTool.run(words, project: project, environment: environment(processes))
+				XCTFail("\(words): a hello nobody answered was answered")
+			} catch {
+				let message = try XCTUnwrap(HeadlessTool.message(for: error), "\(words)")
+				XCTAssertEqual(HeadlessTool.exitCode(for: error), 1, "\(words): not a usage error: the app is there")
+				XCTAssertTrue(message.hasPrefix("the app on headless-a accepted a connection but did not answer the hello within 0.3 s, so `state` was not sent: the process is running, and its main thread may be blocked"), message)
+				XCTAssertTrue(message.contains("find the app's process on headless-a (`pgrep -fl UDID-A` lists the device's) and run `sample <pid> 3`"), message)
+				XCTAssertFalse(message.contains("$(pgrep"), "no pattern without the executable's name: \(message)")
+			}
+		}
+		XCTAssertFalse(processes.simctl.contains { $0.first == "openurl" }, "the link was not handed over")
+	}
+
+	/// Each wait the client can be stopped in has its own first line; only a wait for the response
+	/// says the command was not answered.
+	func testASilentAppIsDescribedByWhatWasBeingWaitedFor() {
+		let app = SilentApp(deviceName: "headless-a", udid: "U", pid: 7, executable: nil, stepTimeout: .seconds(5), invocation: "tool")
+		let connecting = app.description(of: .state, stoppedWhile: .connecting)
+		XCTAssertEqual(connecting, "no connection to the app on headless-a was made within 5 s, so `state` was not sent: nothing refused the connection and nothing accepted it; if the app is not running, `tool up` starts it")
+		let sending = app.description(of: .goto("settings"), stoppedWhile: .sending)
+		XCTAssertTrue(sending.hasPrefix("the app on headless-a stopped reading: `goto settings` could not be sent whole within 5 s"), sending)
+		XCTAssertTrue(sending.contains("sample 7 3"), sending)
+		for phase in [HeadlessTransportError.Phase.connecting, .handshake, .sending] {
+			XCTAssertFalse(app.description(of: .wait(condition: "never", arguments: [:], timeout: nil), stoppedWhile: phase).contains("a `wait` that lasts longer"), "\(phase)")
+		}
+		XCTAssertNil(SilentApp(deviceName: "d", udid: "U", pid: nil, executable: nil, stepTimeout: .seconds(5), invocation: "tool").sampleCommand)
+	}
+
+	/// A `wait` that is given longer than the step timeout is named before the scenario runs.
+	func testAWaitLongerThanTheStepTimeoutIsNotedBeforeTheRun() throws {
+		let scenario = try JSONDecoder().decode(Scenario.self, from: Data(#"""
+			{ "schemaVersion": 1, "name": "s", "installations": { "a": {} },
+			  "steps": [ { "wait": { "condition": "loaded", "timeout": 30 } }, { "wait": { "condition": "loaded" } }, { "wait": { "condition": "loaded", "timeout": 90 } } ],
+			  "teardown": [ { "wait": { "condition": "loaded", "timeout": 60 } } ] }
+			"""#.utf8))
+		XCTAssertEqual(HeadlessTool.waitsOutlasting(.seconds(60), in: scenario), [
+			"steps[2] waits up to 90.0 s, and the step timeout is 60 s: the step fails as unanswered when that passes; raise --step-timeout above the wait",
+			"teardown[0] waits up to 60.0 s, and the step timeout is 60 s: the step fails as unanswered when that passes; raise --step-timeout above the wait"
+		])
+		XCTAssertEqual(HeadlessTool.waitsOutlasting(.seconds(660), in: scenario), [])
 	}
 
 	/// A project of its own may return any duration: one that could never be met is refused.
