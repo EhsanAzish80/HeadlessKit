@@ -157,6 +157,13 @@ struct HeadlessSimulator: Sendable {
 		try HeadlessProjectDefaults.checkArguments(preparation.arguments)
 		try HeadlessProjectDefaults.checkEnvironment(preparation.environment)
 		try HeadlessProjectDefaults.checkPrivacy(preparation.privacy)
+		let clock = ContinuousClock()
+		var phases: [LaunchReport.Phase] = []
+		var phaseStart = clock.now
+		func endPhase(_ name: String) {
+			phases.append(LaunchReport.Phase(name: name, seconds: ScenarioRunner.seconds(clock.now - phaseStart)))
+			phaseStart = clock.now
+		}
 		let device = try ensureDevice()
 		let udid = device.udid
 		if fresh {
@@ -171,40 +178,67 @@ struct HeadlessSimulator: Sendable {
 				try simctl(["keychain", udid, "reset"])
 			}
 		}
-		if install {
-			try project.willInstall()
-			try await settling("install") {
-				try simctl(["install", udid, project.app.path])
+		endPhase("boot")
+		/// The app as the launch must find it: installed when `install`, granted, staged.
+		func prepareApp() async throws {
+			if install {
+				try project.willInstall()
+				try await settling("install") {
+					try simctl(["install", udid, project.app.path])
+				}
+			}
+			// After the install, which is what the grant is recorded against, and on every launch, as the
+			// staging below: a relaunch re-sends the same options. Not retried as a settling step is: a
+			// service `simctl` does not know fails the same way every time. Its words are quoted, and
+			// they do not say that (iOS 27.0: "Failed to create TCC authorization record"), so the
+			// likely cause is named beside them.
+			for service in preparation.privacy {
+				do {
+					try simctl(["privacy", udid, "grant", service, bundleIdentifier])
+				} catch {
+					throw Failure(description: "launch privacy: granting \"\(service)\" to \(bundleIdentifier) on \(deviceName) failed (is it a service `xcrun simctl privacy` lists?): \(error)")
+				}
+			}
+			// On every launch, relaunches included: a relaunch re-sends the same options, so the staged
+			// files must match the current ones.
+			if let stage = preparation.stage {
+				// An app still running from an earlier launch (`up` keeps it) could write over the staged
+				// files as it is terminated; stop it first. Not running is fine.
+				_ = try? simctl(["terminate", udid, bundleIdentifier])
+				let container = try await settling("get_app_container") { try dataContainer(udid: udid, bundleIdentifier: bundleIdentifier) }
+				try stage(container)
 			}
 		}
-		// After the install, which is what the grant is recorded against, and on every launch, as the
-		// staging below: a relaunch re-sends the same options. Not retried as a settling step is: a
-		// service `simctl` does not know fails the same way every time. Its words are quoted, and
-		// they do not say that (iOS 27.0: "Failed to create TCC authorization record"), so the
-		// likely cause is named beside them.
-		for service in preparation.privacy {
-			do {
-				try simctl(["privacy", udid, "grant", service, bundleIdentifier])
-			} catch {
-				throw Failure(description: "launch privacy: granting \"\(service)\" to \(bundleIdentifier) on \(deviceName) failed (is it a service `xcrun simctl privacy` lists?): \(error)")
+		try await prepareApp()
+		endPhase("install")
+		// A launch `simctl` reports as failed may have started the app all the same (`NSPOSIXErrorDomain`
+		// 3 on a device still settling: "did not return a process handle"), and the app has then
+		// written what it writes once: a first-launch default, a migrated store, a Keychain item. On
+		// a device this call erased and installed to, nothing else is in the app's containers, so
+		// they are thrown away with the app and it is installed, granted and staged again: the next
+		// attempt is a first launch too. Never otherwise: `up` and a relaunch keep the data they found.
+		let restoreFresh: (() async throws -> Void)? = fresh && install ? {
+			_ = try? simctl(["terminate", udid, bundleIdentifier]) // Not running is fine.
+			try await settling("uninstall") {
+				try simctl(["uninstall", udid, bundleIdentifier])
 			}
-		}
-		// On every launch, relaunches included: a relaunch re-sends the same options, so the staged
-		// files must match the current ones.
-		if let stage = preparation.stage {
-			// An app still running from an earlier launch (`up` keeps it) could write over the staged
-			// files as it is terminated; stop it first. Not running is fine.
-			_ = try? simctl(["terminate", udid, bundleIdentifier])
-			let container = try await settling("get_app_container") { try dataContainer(udid: udid, bundleIdentifier: bundleIdentifier) }
-			try stage(container)
-		}
+			try await settling("keychain reset") {
+				try simctl(["keychain", udid, "reset"])
+			}
+			try await prepareApp()
+		} : nil
 		let arguments = HeadlessLaunch(isRequested: true, appMoves: appMoves).arguments + preparation.arguments
 		// The device's data directory, from the listing that found the device; a device just created
 		// was in none, so it is asked for.
 		let dataPath = device.dataPath ?? (try? self.dataPath(udid)).flatMap { $0 }
-		let launched = try await launchApp(udid: udid, dataPath: dataPath, bundleIdentifier: bundleIdentifier, arguments: arguments, environment: preparation.environment)
+		let launched = try await launchApp(
+			udid: udid, dataPath: dataPath, bundleIdentifier: bundleIdentifier, arguments: arguments,
+			environment: preparation.environment, restoreFresh: restoreFresh
+		)
+		endPhase("launch")
 		let app = silentApp(udid: udid, pid: launched.pid)
 		let (client, hello) = try await connectWhenListening(udid: udid, bundleIdentifier: bundleIdentifier, launched: launched, app: app)
+		endPhase("connect")
 		do {
 			try project.accept(hello, appMoves: appMoves)
 		} catch {
@@ -212,7 +246,8 @@ struct HeadlessSimulator: Sendable {
 			try? terminate() // Best effort: the refusal is what the user must see.
 			throw error
 		}
-		return (SimulatorAppDriver(client: client, app: app), launched.logs?.appendingPathComponent(Self.stderrLog))
+		let driver = SimulatorAppDriver(client: client, app: app, launchPhases: phases, launchRetries: launched.retries)
+		return (driver, launched.logs?.appendingPathComponent(Self.stderrLog))
 	}
 
 	/// What a failure names when the app on `udid` goes silent: at its launch, or on a command.
@@ -236,7 +271,14 @@ struct HeadlessSimulator: Sendable {
 	///
 	/// `dataPath` is where the device keeps its data on the host. Nil (a `simctl` that does not say):
 	/// the app's standard error is not kept, and a launch that exits has only its crash report to show.
-	private func launchApp(udid: String, dataPath: String?, bundleIdentifier: String, arguments: [String], environment variables: [String: String]) async throws -> Launched {
+	///
+	/// `restoreFresh`, when the launch is of a fresh install, is run before every attempt after one
+	/// that failed: a failed attempt may have started the app, and what it wrote must not be what
+	/// the next attempt starts from.
+	private func launchApp(
+		udid: String, dataPath: String?, bundleIdentifier: String, arguments: [String],
+		environment variables: [String: String], restoreFresh: (() async throws -> Void)?
+	) async throws -> Launched {
 		let logs = dataPath.map {
 			URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(Self.launchLogDirectory, isDirectory: true)
 		}
@@ -248,7 +290,9 @@ struct HeadlessSimulator: Sendable {
 				environment: child
 			)
 		}
-		return try await settling("launch") {
+		var failed = 0
+		return try await settling("launch", onRetry: { _ in failed += 1 }) {
+			if failed > 0 { try await restoreFresh?() }
 			// A stale file — from a previous run, or from an attempt that reported failure but started
 			// the app anyway before the next attempt replaced it — must not be read as this launch's.
 			// The process that could write them goes first: one still running could publish its
@@ -276,7 +320,9 @@ struct HeadlessSimulator: Sendable {
 					// error to show. A failure of that attempt is the one reported, and retried.
 					// Not on stdout: `up` prints one JSON object there.
 					environment.writeError("  launch on \(deviceName) failed with the app's standard error redirected; trying without: \(error)")
+					failed += 1
 					_ = try? simctl(["terminate", udid, bundleIdentifier]) // As above: the failed attempt may have started the app.
+					try await restoreFresh?()
 					removeEndpointFile(udid: udid, bundleIdentifier: bundleIdentifier)
 					output = try run(redirects: [])
 					kept = nil
@@ -285,7 +331,7 @@ struct HeadlessSimulator: Sendable {
 			// "<bundle identifier>: 12345"
 			let text = (String(bytes: output, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 			let pid = text.split(separator: ":").last.flatMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
-			return Launched(pid: pid, started: started, logs: kept)
+			return Launched(pid: pid, started: started, logs: kept, retries: failed)
 		}
 	}
 
@@ -297,6 +343,8 @@ struct HeadlessSimulator: Sendable {
 		let started: Date
 		/// The directory, on the host, the app's standard error is written in; nil when it is not kept.
 		let logs: URL?
+		/// How many attempts failed before this one.
+		let retries: Int
 	}
 
 	/// Where the current launch's standard error is kept, relative to the device's data directory: in
@@ -386,11 +434,14 @@ struct HeadlessSimulator: Sendable {
 
 	/// A `simctl` step that may fail while a freshly erased device settles — `install` fails with
 	/// `IXErrorDomain` 2 ("Failed to create promise") — retried a bounded number of times, each
-	/// failure reported.
+	/// failure reported in one line on standard error: `up` prints one JSON object on standard
+	/// output, and a retry that then succeeds is a note, not a result. The last attempt's error is
+	/// thrown whole.
 	@discardableResult
-	private func settling<T>(_ step: String, _ body: () async throws -> T) async throws -> T {
+	private func settling<T>(_ step: String, onRetry: (_ attempt: Int) -> Void = { _ in }, _ body: () async throws -> T) async throws -> T {
 		try await SimulatorSettling.retrying(attempts: 5, delay: environment.settlingDelay, onRetry: { attempt, error in
-			environment.write("  \(step) attempt \(attempt) on \(deviceName) failed; retrying: \(error)")
+			onRetry(attempt)
+			environment.writeError("  \(step) on \(deviceName): attempt \(attempt) failed (\(SimulatorSettling.reason(of: error))); retrying")
 		}, body)
 	}
 

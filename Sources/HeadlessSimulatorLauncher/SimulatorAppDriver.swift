@@ -10,6 +10,7 @@
 import Foundation
 import HeadlessKit
 import HeadlessKitTransport
+import HeadlessScenario
 
 /// The tool's driver for one installation's app: its client, with the step timeout on every
 /// command, and a command the app does not answer reported as what it is.
@@ -18,21 +19,43 @@ import HeadlessKitTransport
 /// was, that the connection stayed open (an app that exits closes it, and the client then reports
 /// a closed or failed connection, at once), and where the process runs. The failure says so, and
 /// how to look.
-final class SimulatorAppDriver: HeadlessDriving {
+final class SimulatorAppDriver: HeadlessDriving, HeadlessLaunchTimed {
 
 	let client: HeadlessClient
 	let app: SilentApp
+	/// How the launch that made this driver went; empty for an app `up` left running.
+	let launchPhases: [LaunchReport.Phase]
+	let launchRetries: Int
 
-	init(client: HeadlessClient, app: SilentApp) {
+	init(client: HeadlessClient, app: SilentApp, launchPhases: [LaunchReport.Phase] = [], launchRetries: Int = 0) {
 		self.client = client
 		self.app = app
+		self.launchPhases = launchPhases
+		self.launchRetries = launchRetries
 	}
+
+	/// How long the app has to answer the state read that follows an unanswered command: short,
+	/// since a main thread that is blocked will not answer it either.
+	static let afterTimeoutRead: Duration = .seconds(5)
 
 	func send(_ command: Command) async throws -> Response {
 		do {
 			return try await client.send(command, timeout: app.stepTimeout)
 		} catch let error as HeadlessTransportError where error.kind == .timeout {
-			throw HeadlessSimulator.Failure(description: app.description(of: command, stoppedWhile: error.phase ?? .response))
+			let phase = error.phase ?? .response
+			var description = app.description(of: command, stoppedWhile: phase)
+			// The command was sent and not answered. The timeout dropped the connection, so this
+			// read is on a new one, and it waits in the app behind the command if that still runs.
+			// An answer says where the app is; none says the app is still busy or blocked.
+			if phase == .response {
+				let limit = min(app.stepTimeout, Self.afterTimeoutRead)
+				if let later = try? await client.send(.state, timeout: limit) {
+					description += "\nasked for its state after the timeout, the app answered: it was \(ScenarioText.whereabouts(in: later))"
+				} else {
+					description += "\nasked for its state after the timeout, the app did not answer within \(HeadlessProjectDefaults.seconds(limit)) either"
+				}
+			}
+			throw HeadlessSimulator.Failure(description: description)
 		}
 	}
 
