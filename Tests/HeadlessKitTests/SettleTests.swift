@@ -7,7 +7,7 @@ import Foundation
 import XCTest
 import HeadlessKit
 
-/// What 1.0.1 adds to the session for an app whose handlers return before their effect lands: the
+/// What 1.1.0 adds to the session for an app whose handlers return before their effect lands: the
 /// main-queue drain, the `settle` hook, the hint for a move that did not happen, `open` meaning
 /// what `goto` would take, and an `actionFailed` message that reads a `LocalizedError`.
 @MainActor
