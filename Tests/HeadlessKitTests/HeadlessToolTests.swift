@@ -100,6 +100,8 @@ private struct Refused: Error, Equatable {}
 private final class HungApp: HeadlessApplication {
 
 	private var waiting: [CheckedContinuation<Void, Never>] = []
+	/// What the screen holds; a test makes it long.
+	var state: JSONValue = .object([:])
 
 	func currentScreen() -> any HeadlessScreen { Screen(app: self) }
 
@@ -116,6 +118,8 @@ private final class HungApp: HeadlessApplication {
 	struct Screen: HeadlessScreen {
 		let app: HungApp
 		var route: Route { "home" }
+
+		func state() -> JSONValue { app.state }
 
 		func actions() -> [HeadlessAction] {
 			[HeadlessAction("hang", summary: "Never answers.") { [app] _ in
@@ -3489,6 +3493,7 @@ extension HeadlessSimulatorTests {
 	/// A command the app answers too late: the failure says where the app was when asked again.
 	func testAStepAnsweredTooLateSaysWhereTheAppIsAfterwards() async throws {
 		let application = HungApp()
+		application.state = ["text": .string(String(repeating: "x", count: 3_000))]
 		hung = application
 		let (processes, app) = try await launchingProcesses(application)
 		try makeApp(app)
@@ -3508,7 +3513,10 @@ extension HeadlessSimulatorTests {
 		} catch {
 			let lines = "\(error)".components(separatedBy: "\n")
 			XCTAssertTrue(lines[0].hasPrefix("the app on headless-a did not answer `perform hang` within 0.3 s"), "\(error)")
-			XCTAssertEqual(lines.last, "asked for its state after the timeout, the app answered: it was on 'home'; state: {}")
+			let last = try XCTUnwrap(lines.last)
+			XCTAssertTrue(last.hasPrefix(#"asked for its state after the timeout, the app answered: it was on 'home'; state: {"text":"xxx"#), last)
+			// This answer is in no report, so the cut state does not send the reader to one.
+			XCTAssertTrue(last.hasSuffix("xxx… (cut)"), String(last.suffix(60)))
 		}
 		try await release.value
 		await driver.client.close()

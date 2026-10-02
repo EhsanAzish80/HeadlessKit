@@ -78,10 +78,35 @@ final class BlindAdoptionFixTests: XCTestCase {
 	}
 
 	func testVisibleTextLeavesWhatCanBeSeenAlone() {
-		XCTAssertEqual(ScenarioText.visible("plain text, with spaces"), "plain text, with spaces")
-		XCTAssertEqual(ScenarioText.visible("žluťoučký 日本 👍🏽"), "žluťoučký 日本 👍🏽", "letters and emoji are visible")
-		XCTAssertEqual(ScenarioText.visible("a\u{2028}b\u{FEFF}c\u{0085}"), #"a\u{2028}b\u{FEFF}c\u{85}"#)
-		XCTAssertEqual(ScenarioText.visible("tab\tstays"), "tab\tstays", "ASCII is JSON's to escape")
+		XCTAssertEqual(ScenarioText.visible(json: "plain text, with spaces"), "plain text, with spaces")
+		XCTAssertEqual(ScenarioText.visible(json: "žluťoučký 日本 👍🏽"), "žluťoučký 日本 👍🏽", "letters and emoji are visible")
+		XCTAssertEqual(ScenarioText.visible(json: "a\u{2028}b\u{FEFF}c\u{0085}"), #"a\u{2028}b\u{FEFF}c\u{85}"#)
+		XCTAssertEqual(ScenarioText.visible(json: #""tab\tstays \\ too""#), #""tab\tstays \\ too""#, "ASCII is JSON's to escape, and it has")
+	}
+
+	/// A string that is not JSON has its backslashes and ASCII controls escaped too, so what it
+	/// prints as can be only one string: U+00A0 and the six characters `\u{A0}` read differently.
+	func testARawStringIsEscapedWithoutCollisions() async throws {
+		XCTAssertEqual(ScenarioText.visible(raw: "ho\u{A0}me"), #"ho\u{A0}me"#)
+		XCTAssertEqual(ScenarioText.visible(raw: #"ho\u{A0}me"#), #"ho\\u{A0}me"#, "the literal characters, their backslash doubled")
+		XCTAssertNotEqual(ScenarioText.visible(raw: "ho\u{A0}me"), ScenarioText.visible(raw: #"ho\u{A0}me"#))
+		XCTAssertEqual(ScenarioText.visible(raw: "a\tb\u{7F}c\nd"), #"a\u{9}b\u{7F}c\u{A}d"#, "ASCII controls, which nothing escaped before")
+		XCTAssertEqual(ScenarioText.visible(raw: "settings.account"), "settings.account")
+		// The same value as JSON keeps JSON's escaping and gains none.
+		XCTAssertEqual(ScenarioText.visible(json: JSONValue.string(#"a\b"#).jsonString), #""a\\b""#)
+
+		// Through the runner: routes and a pattern are raw, the matched text is JSON.
+		let launcher = FakeLauncher()
+		launcher.undeclaredInstallations = ["a"]
+		let report = try await run(#"""
+			[ { "expect": [ { "route": "ho\\u{A0}me" }, { "notRoute": "home" },
+			                { "matches": { "pointer": "/route", "regex": "^\\d+\u00a0$" } } ] } ]
+			"""#, launcher: launcher)
+		XCTAssertEqual(report.failures, [
+			#"steps[0]: expected route 'ho\\u{A0}me', got 'home'"#,
+			"steps[0]: expected a route other than 'home'",
+			#"steps[0]: /route: "home" does not match /^\\d+\u{A0}$/"#
+		])
 	}
 
 	// MARK: - Item 6: timings
@@ -154,10 +179,15 @@ final class BlindAdoptionFixTests: XCTestCase {
 
 	func testALongStateIsCutInAFailuresText() throws {
 		let long = Response(id: "1", route: "home", state: ["text": .string(String(repeating: "x", count: 5_000))], actions: [], context: [:])
-		let text = ScenarioText.whereabouts(in: long)
+		let text = ScenarioText.whereabouts(in: long, keptInReport: true)
 		XCTAssertTrue(text.hasPrefix(#"on 'home'; state: {"text":"xxx"#), text)
 		XCTAssertTrue(text.hasSuffix("… (cut; the report has it whole)"), String(text.suffix(60)))
 		XCTAssertLessThan(text.count, 1_100)
+		// An answer no report holds promises no report: the driver's read after a timeout.
+		let unkept = ScenarioText.whereabouts(in: long, keptInReport: false)
+		XCTAssertTrue(unkept.hasSuffix("xxx… (cut)"), String(unkept.suffix(40)))
+		XCTAssertFalse(unkept.contains("report"), String(unkept.suffix(40)))
+		XCTAssertEqual(ScenarioText.whereabouts(in: Response(id: "1", route: "a\\b", state: [:], actions: [], context: [:]), keptInReport: false), #"on 'a\\b'; state: {}"#)
 	}
 
 	// MARK: - Item 9: a step that asserts nothing

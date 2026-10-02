@@ -34,8 +34,9 @@ final class SimulatorAppDriver: HeadlessDriving, HeadlessLaunchTimed {
 		self.launchRetries = launchRetries
 	}
 
-	/// How long the app has to answer the state read that follows an unanswered command: short,
-	/// since a main thread that is blocked will not answer it either.
+	/// How long the app has to answer the state read that follows an unanswered command, the new
+	/// connection and its handshake included: short, since a main thread that is blocked will not
+	/// answer it either.
 	static let afterTimeoutRead: Duration = .seconds(5)
 
 	func send(_ command: Command) async throws -> Response {

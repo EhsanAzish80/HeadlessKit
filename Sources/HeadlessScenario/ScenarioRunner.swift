@@ -225,7 +225,7 @@ public struct ScenarioRunner: Sendable {
 			failures = try Self.check(step.expect, against: sent, substitution: substitution)
 			// The response holds the screen as the wait left it: what the condition was waiting on.
 			if failures.isEmpty == false, sent.error?.code == .timeout {
-				failures.append("when the wait timed out the app was \(ScenarioText.whereabouts(in: sent))")
+				failures.append("when the wait timed out the app was \(ScenarioText.whereabouts(in: sent, keptInReport: true))")
 			}
 			// Whatever the step expects, an error included: an offered action the app cannot use is the
 			// adapter's bug, found by the first step that reaches its screen.
@@ -454,26 +454,26 @@ public struct ScenarioRunner: Sendable {
 		switch expectation {
 		case .route(let route):
 			let expected = Route(try substitution.apply(to: route.rawValue))
-			return response.route == expected ? nil : "expected route '\(ScenarioText.visible(expected.rawValue))', got '\(ScenarioText.visible(response.route.rawValue))'"
+			return response.route == expected ? nil : "expected route '\(ScenarioText.visible(raw: expected.rawValue))', got '\(ScenarioText.visible(raw: response.route.rawValue))'"
 		case .notRoute(let route):
 			let excluded = Route(try substitution.apply(to: route.rawValue))
-			return response.route != excluded ? nil : "expected a route other than '\(ScenarioText.visible(excluded.rawValue))'"
+			return response.route != excluded ? nil : "expected a route other than '\(ScenarioText.visible(raw: excluded.rawValue))'"
 		case .equals(let pointer, let value):
 			let expected = try substitution.apply(to: value)
 			let actual = document.value(at: pointer)
-			return actual == expected ? nil : "\(pointer): expected \(ScenarioText.visible(expected.jsonString)), got \(actual.map { ScenarioText.visible($0.jsonString) } ?? "nothing")"
+			return actual == expected ? nil : "\(pointer): expected \(ScenarioText.visible(json: expected.jsonString)), got \(actual.map { ScenarioText.visible(json: $0.jsonString) } ?? "nothing")"
 		case .exists(let pointer):
 			return document.value(at: pointer) == nil ? "\(pointer): expected a value, found nothing" : nil
 		case .absent(let pointer):
-			return document.value(at: pointer).map { "\(pointer): expected nothing, found \(ScenarioText.visible($0.jsonString))" }
+			return document.value(at: pointer).map { "\(pointer): expected nothing, found \(ScenarioText.visible(json: $0.jsonString))" }
 		case .matches(let pointer, let pattern):
 			let regex = try NSRegularExpression(pattern: try substitution.apply(toPattern: pattern))
 			guard let text = document.value(at: pointer)?.stringValue else {
-				let found = (document.value(at: pointer)?.jsonString).map(ScenarioText.visible) ?? "nothing"
-				return "\(pointer): expected a string matching /\(ScenarioText.visible(pattern))/, found \(found)"
+				let found = (document.value(at: pointer)?.jsonString).map(ScenarioText.visible(json:)) ?? "nothing"
+				return "\(pointer): expected a string matching /\(ScenarioText.visible(raw: pattern))/, found \(found)"
 			}
 			let matched = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
-			return matched ? nil : "\(pointer): \(ScenarioText.visible(JSONValue.string(text).jsonString)) does not match /\(ScenarioText.visible(pattern))/"
+			return matched ? nil : "\(pointer): \(ScenarioText.visible(json: JSONValue.string(text).jsonString)) does not match /\(ScenarioText.visible(raw: pattern))/"
 		case .error(let code):
 			guard response.error?.code != code else { return nil }
 			return "expected error '\(code)', got \(response.error.map { "'\($0.code)'" } ?? "success")"
