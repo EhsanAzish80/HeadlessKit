@@ -94,6 +94,11 @@ struct CounterScreen: HeadlessScreen {
 }
 ```
 
+   **Before the first build, exclude `.build` from every tool of the app that scans or rewrites
+   the repository.** A lint run-script phase sees the package checkouts under `.build/headless`,
+   and one that fixes (`swiftlint --fix`) rewrote about 80 files there in one adoption, the
+   kit's among them.
+
 4. Write a scenario in `HeadlessScenarios/`, say `counter.json`:
 
 ```json
@@ -105,7 +110,9 @@ struct CounterScreen: HeadlessScreen {
 
 5. Run it from the app's directory. Clone the kit into the app's own build directory, which git
    ignores (add `.build/` to the app's `.gitignore` if it is not there); the repository is
-   private. `swift run` keeps your working directory, so the tool finds your files.
+   private. `swift run` keeps your working directory, so the tool finds your files. A clone
+   you already have works too: `--package-path <clone>`, with `--scratch-path <dir>` when you
+   must not write into it ([Drive it from the command line](#drive-it-from-the-command-line)).
 
 ```sh
 gh repo clone aiarcheology-com/HeadlessKit .build/HeadlessKit
@@ -117,7 +124,11 @@ swift run --package-path .build/HeadlessKit headless test
 
 `test` builds the app, then runs each scenario in the iOS Simulator, on devices named
 `<devicePrefix><installation>` (here `headlesskit-counter-a`). The tool creates and erases those
-devices and touches no other.
+devices and touches no other. A device it creates is an iPhone, never an iPad: on the newest
+installed iOS runtime the active Xcode's SDK can drive, the iPhone model that needs the newest
+runtime. `headless.json` has no key for it, but the tool uses a device of that name when one
+exists, and erases it without replacing it. For an iPad layout, create it first:
+`xcrun simctl create headlesskit-counter-a <an iPad device type>`.
 
 ## Install
 
@@ -197,6 +208,25 @@ file does not have yet; the sections sit inside `objects = { … }`.
 ```
 
 - The five ids are any 24 hexadecimal characters that no other object in the file uses.
+- A list the file lacks is written whole, as a key of the object its comment names, each entry
+  ending with a comma: `packageReferences = ( … );` in the `PBXProject` object,
+  `packageProductDependencies = ( … );` in the app's `PBXNativeTarget`.
+- **A new source file**, the adapter. A target with `fileSystemSynchronizedGroups` compiles
+  every file in those folders: add nothing. An older project lists each file, in four places:
+
+  ```
+  /* Begin PBXBuildFile section */
+  		AD0000000000000000000021 /* AppHeadless.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0000000000000000000020 /* AppHeadless.swift */; };
+
+  /* Begin PBXFileReference section */
+  		AD0000000000000000000020 /* AppHeadless.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppHeadless.swift; sourceTree = "<group>"; };
+
+  /* The PBXGroup of the folder that holds the file: in children = ( … ) */
+  				AD0000000000000000000020 /* AppHeadless.swift */,
+
+  /* The app target's PBXSourcesBuildPhase: in files = ( … ) */
+  				AD0000000000000000000021 /* AppHeadless.swift in Sources */,
+  ```
 - A project file from before Swift packages may need a newer format: if Xcode rejects the entries,
   set `objectVersion = 52;` or higher at the top of the file.
 - To pin one release exactly, the requirement is `kind = exactVersion; version = "<version>";`
@@ -1174,10 +1204,10 @@ one run made, on the iOS 27.0 Simulator, a bare `"en"` left the device's first l
 was.) A scenario that states its own `arguments` replaces
 the project's whole, so it restates the two.
 
-Two things a `build` argv may need. A build with a build-tool plugin (the SwiftLint plugin, say)
-fails at "Validate plug-in" in a non-interactive build without `-skipPackagePluginValidation`. And
-a tool that scans the repository, such as a lint run-script phase, sees the package checkouts
-under an in-repository `-derivedDataPath`: exclude `.build` in that tool's configuration.
+A build with a build-tool plugin (the SwiftLint plugin, say) fails at "Validate plug-in" in a
+non-interactive build without `-skipPackagePluginValidation` in the `build` argv. A tool that
+scans the repository sees the package checkouts under an in-repository `-derivedDataPath`:
+exclude `.build` in its configuration ([Quick start](#quick-start), step 3).
 
 ### An unsigned build: entitlements and app groups
 
