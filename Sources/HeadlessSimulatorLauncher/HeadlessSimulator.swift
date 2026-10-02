@@ -43,8 +43,10 @@ struct HeadlessToolEnvironment: Sendable {
 	/// Where the system writes crash reports, a simulator app's included.
 	var diagnosticReports: URL = FileManager.default.homeDirectoryForCurrentUser
 		.appendingPathComponent("Library/Logs/DiagnosticReports", isDirectory: true)
-	/// How long a launch that exited waits for its crash report: ReportCrash writes it afterwards.
-	var crashReportWait: Duration = .seconds(3)
+	/// How long a launch that exited waits for its crash report: ReportCrash writes it afterwards,
+	/// seconds later on a busy machine (3.5 s and 11 s were seen). Only an app that exited waits,
+	/// and only until its report is there.
+	var crashReportWait: Duration = .seconds(15)
 	/// How long a launched app has to publish its endpoint and accept the handshake.
 	var connectTimeout: Duration = .seconds(120)
 	/// Where `down` and a failed `test` keep a copy of a launch's standard error: the original is in
@@ -302,11 +304,18 @@ struct HeadlessSimulator: Sendable {
 	static let launchLogDirectory = "tmp/headless-launch"
 	static let stderrLog = "stderr.log"
 
-	/// Why the app exited during launch, as indented lines under the failure's first line: the end of
-	/// its standard error (where dyld's errors and a `fatalError`'s text land) and its crash report.
-	/// Empty when neither is found; never a failure of its own.
+	/// Why the app exited during launch, as indented lines under the failure's first line: the
+	/// reason the runtime gave on its standard error, the end of that standard error (where dyld's
+	/// errors land) and its crash report. Empty when none is found; never a failure of its own.
 	private func launchExitReason(_ launched: Launched) async -> [String] {
-		var lines = standardErrorTail(launched, heading: "its standard error ended")
+		var lines: [String] = []
+		if let stderrFile = launched.logs?.appendingPathComponent(Self.stderrLog) {
+			let reason = HeadlessCrashReport.terminationReason(in: stderrFile)
+			if reason.isEmpty == false {
+				lines = ["  reason:"] + reason.map { "    " + $0 }
+			}
+		}
+		lines += standardErrorTail(launched, heading: "its standard error ended")
 		// The executable's name, not the bundle identifier, starts a report's file name.
 		guard let executable = HeadlessCrashReport.executableName(of: project.app) else { return lines }
 		// Bounded: a process that exited on its own (`exit`) leaves no report.
