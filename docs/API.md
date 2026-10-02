@@ -77,9 +77,13 @@ One screen as a client sees it. `@MainActor`.
 `state()` is what the screen shows, with a stable shape so a scenario can address it by JSON
 pointer (`/state/count`). Leave out images and secrets.
 
-**Text that exists only in a view is not assertable**: an alert's title, a toast, a display title
-or a filtered list the view computes. Move it to the model, where the view and `state()` both
-read it, or leave it out and assert nothing on it. An adapter that restates it tests its own copy.
+**Assert text where the app holds it, never a copy.** Text read from the model, or from a live
+control (`countLabel.text` and `alert.title`, as the UIKit example's `state()` reads them), is
+what the app shows, and is assertable. Text the adapter reconstructs is not: an alert's title,
+a toast, a display title or a filtered list that only a replaced SwiftUI view computes, or any
+string restated in the adapter. Move it to the model, where the view and `state()` both read
+it, or leave it out. A UIKit app moves nothing: its controls are live
+([UIKIT.md](UIKIT.md#when-the-app-has-no-model-layer)).
 
 `actions()` lists what a user could do here now: an action is offered only while its control is
 visible and enabled. One the UI would hide or disable is absent, not present and failing.
@@ -182,7 +186,7 @@ After the type, the constraints, each only on the kinds it applies to:
 
 The bounds are inclusive, and either may be set alone: `'value' must be at least 1, got 0`,
 `'value' must be at most 10, got 11`. `minLength` counts Swift `Character`s as given: nothing
-is trimmed, so `" "` meets `minLength: 1`, and a rule about blank text stays in the handler. With
+is trimmed, so `" "` meets `minLength: 1`, and a rule about blank text stays in the app. With
 `allowed` too, `allowed` is checked first. A client reads the constraints from the action's spec, so
 it learns the valid values without failing; a client older than 1.0.0 ignores them, and
 the session still enforces them.
@@ -193,11 +197,15 @@ above the `maximum`, or a fractional bound on an integer. The session then refus
 with `invalidDeclaration` (see [Problems](#problems-invaliddeclaration)).
 
 CounterApp's `set-step` declares `ParameterSpec("value", .integer, minimum: 1, maximum: 10)`
-(from its `1...10`), so the session refuses `value=0` and a client sees the range. Values
-that depend on the model (an order id, an index into today's list) and rules across parameters
-stay in the handler: throw `invalidArgument`. A title that must not be empty is
-`ParameterSpec("title", .string, minLength: 1)`: the session refuses `""` before the handler, and
-with a catalog in the map file `test --lint` refuses a scenario that writes it.
+(from its `1...10`), so the session refuses `value=0` and a client sees the range. An
+address that depends on the model (an order id, an index into today's list) cannot be declared:
+the handler throws `invalidArgument` for one that names nothing. A rule the app enforces in
+code (one across parameters, a title its model rejects) is restated neither in a handler nor
+in a `ParameterSpec`: the handler passes the value on, and the app's refusal is `actionFailed`
+([Errors](#errors)). Declare only what the UI cannot send: where Add is disabled while the
+field is empty, `ParameterSpec("title", .string, minLength: 1)` makes the session refuse `""`
+before the handler, and with a catalog in the map file `test --lint` refuses a scenario that
+writes it.
 
 `headless exec perform set-step value=3` reads the current screen's parameters first and converts
 `3` to the declared kind, so the command line can type text; a scenario writes JSON values.
@@ -244,9 +252,10 @@ A failed command still answers with the whole current screen, plus `ok: false` a
 
 A handler throws a `HeadlessError` to choose the code, and the client receives it unchanged.
 One rule chooses between the two a handler uses: **a refusal made by app code is
-`actionFailed`**, with the text the app shows. `invalidArgument` is only for an argument the
-adapter cannot turn into a call (no row at that index, an id that names nothing), before any
-app code ran. Any other error a handler throws becomes `actionFailed`. Throw neither a transport
+`actionFailed`**, with the text the app shows. `invalidArgument` is the session's, for a
+declared parameter the arguments break, and the adapter's only for an address it cannot resolve
+(no row at that index, a malformed id), before any app code ran. Business validation is never
+re-implemented in a handler. Any other error a handler throws becomes `actionFailed`. Throw neither a transport
 code nor `undeclaredTransition`: the client would read it as something the kit detected.
 
 **What a refusal proves.** An `invalidArgument` from the session (a declared `allowed`,
@@ -444,8 +453,24 @@ counter.
   writes elsewhere (the iCloud key-value store, a database) holds at once and proves nothing.
   Read the store the feature writes.
 - **A condition a concurrent effect can un-satisfy.** "The last fetch was for the selected day"
-  turns false for good when the action starts two fetches and the other one ends last. Wait
-  for a fact that only moves forward: as many fetches finished as were started.
+  turns false for good when the action starts two fetches and the other one ends last. Counting
+  fetches does not repair it: "as many finished as started" holds before the first one starts,
+  and again after a stale one overwrote the result. Wait for this request's own result: a
+  token the model raises per request, and a result that says which request and which day it
+  answers.
+
+  ```swift
+  // In the model:  request += 1; let mine = request
+  //                Task { loaded = (request: mine, day: day, events: await fetch(day)) }
+  guard try await HeadlessWait.untilChanged(
+  	timeout: .seconds(15),
+  	{ store.request },
+  	after: { store.select(day) },
+  	until: { store.loaded?.request == store.request && store.loaded?.day == day }
+  ) else { throw HeadlessError(.timeout, "the selected day's events did not arrive within 15 s") }
+  ```
+
+  A timeout here with the fetches over is the app's bug: an older result replaced the newer.
 - **An app that never rests.** "Nothing is in flight" holds at once between two moves of a game
   the computer plays against itself, and never where something always runs. Wait for a named
   result (the move count reached N), not for rest.
@@ -1112,4 +1137,4 @@ Against the release candidates before it, for an adapter written for one of them
 | `RouteDeclaration(..., transitions:)` | `RouteDeclaration(..., actions:, appMoves:)` |
 | `ActionSpec(name:summary:parameters:navigatesTo:)` | `ActionSpec(_:summary:parameters:outcomes:)` |
 | `action.spec` | `action.name`; the effective spec is what the session's responses list |
-| a hand-written range or value check | `ParameterSpec(..., allowed:)`, `minimum:`, `maximum:` |
+| a hand-written check of what the UI cannot send (a stepper's range, a picker's cases) | `ParameterSpec(..., allowed:)`, `minimum:`, `maximum:`; a rule of the app's stays in the app ([Errors](#errors)) |

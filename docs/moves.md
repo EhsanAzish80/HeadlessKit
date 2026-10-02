@@ -247,8 +247,10 @@ ParameterSpec(_ name: String, _ kind: Kind, required: Bool = true, summary: Stri
 `allowed` applies to `string`; `minimum`/`maximum` (inclusive, either or both) to `integer` and
 `number`. On the wire: `"allowed": [...]`, `"minimum": n`, `"maximum": n`, omitted when absent.
 After the type check the runtime rejects `'theme' must be one of: bubblegum, buttercup, …; got
-'pink'` and `'minutes' must be 5 to 30, got 31` with `invalidArgument`. Model-dependent values (an
-order id, an index into today's list) and cross-parameter rules stay in the handler.
+'pink'` and `'minutes' must be 5 to 30, got 31` with `invalidArgument`. A model-dependent address (an
+order id, an index into today's list) is resolved in the handler, which throws `invalidArgument`
+for one that names nothing. The app's own rules, cross-parameter ones included, stay in the app
+and reach the client as `actionFailed` ([API.md](API.md#errors)).
 
 One validator, in two parts that both the session and the lint call (`package`):
 - **per value**: `ParameterSpec`'s check of one present value (type, then `allowed`, then bounds);
@@ -440,4 +442,4 @@ place: visible on every response, enforced on `perform` and `goto`.
 | `RouteDeclaration(..., transitions:)` | `RouteDeclaration(..., actions:, appMoves:)` |
 | `ActionSpec(name:summary:parameters:navigatesTo:)` | `ActionSpec(_:summary:parameters:outcomes:)` |
 | `action.spec` | `action.name`; the effective spec is what the session's responses list (resolution is `package`, not public API) |
-| a hand-written range or value check | `ParameterSpec(..., allowed:)`, `minimum:`, `maximum:` |
+| a hand-written check of what the UI cannot send | `ParameterSpec(..., allowed:)`, `minimum:`, `maximum:`; a rule of the app's stays in the app |

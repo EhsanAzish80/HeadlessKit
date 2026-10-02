@@ -374,8 +374,8 @@ the app ([API.md](API.md#errors)). Expect a refusal the app made, and that a han
 ```
 
 `/execution` is absent when the command was refused before its handler; `--coverage` lists a
-pair that only ever ended so as `rejected only`. Match text only where the app's model holds it
-and the screen shows it (`/state/error`), never a message the adapter wrote.
+pair that only ever ended so as `rejected only`. Match text only where `state()` reads it from
+the app's model or a live control (`/state/error`), never a message the adapter wrote.
 
 ## Pointers
 
