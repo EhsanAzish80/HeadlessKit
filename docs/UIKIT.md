@@ -141,9 +141,11 @@ UIKit's, so the UIKit wiring serves all of it.
   adapter, and it covers the hosted screens too.
 - **The hosted views stay mounted and run**, as every view does under `serve`: when the app
   pushes or presents the hosting controller, the view's `.onAppear` and `.task` run, and
-  `.onDisappear` when it goes. The session's `settle` waits for the transition, so the response
-  of the action that pushed it already shows what `.onAppear` and `.task` did before they first
-  suspended. Work a `.task` awaits is not waited for; see [Settling](#settling).
+  `.onDisappear` when it goes. The session's `settle` waits for the transition and for the main
+  queue to drain, and for nothing of Swift concurrency: it does not know when a `.task` has
+  started, or how far it got. State a `.task` produces needs a named readiness condition, a
+  `wait` in the scenario or `HeadlessWait.until`/`untilChanged` in the handler; see
+  [Settling](#settling).
 - **Derive the route with a cast to the hosting controller's type**, as for any controller:
   `navigation.topViewController is UIHostingController<SearchView>`. A hosting controller
   subclass of your own casts the same way.
@@ -156,11 +158,14 @@ UIKit's, so the UIKit wiring serves all of it.
 
 **Do not also apply `.headless` to a hosted view.** `serve` and `.headless` start the same
 server, the process's one, and whichever starts first is the one that serves, for the whole
-process. The other is ignored without a word: its `application` closure never runs and its
-`onStatus` is never called. Which one is first is a matter of timing, not of the order in the
-source: in a test app, a `.headless` view on screen at launch won against a `serve` called
-right after `makeKeyAndVisible()`, and the app then served the SwiftUI view's application
-instead of the UIKit adapter. Whoever wins, `.headless` also replaces the hosted view with the
+process. The other is ignored: its `application` closure never runs and its `onStatus` is never
+called. The only trace is one line on the console, once per process,
+`HeadlessKit: already serving; a later headless entry was ignored`, which a second scene's
+`serve` prints too, since the kit cannot tell the two apart. Which one is first is a matter of
+timing, not of the order in the source. It was observed once, in a test app on the iOS 27.0
+Simulator: a `.headless` view on screen at launch started before a `serve` called right after
+`makeKeyAndVisible()`, and the app served the SwiftUI view's application instead of the UIKit
+adapter. Whoever wins, `.headless` also replaces the hosted view with the
 status line unless the launch passes `-headlessViews live`. One process, one entry: in a UIKit
 app that is `serve`.
 
@@ -420,28 +425,36 @@ launch block's `stage` ([docs/SCENARIOS.md](SCENARIOS.md#installations-and-launc
 `URLProtocol`, a `URLSession` request's body is in `request.httpBodyStream`; `httpBody` is nil.
 Make a request with no fixture fail, so a miss is seen.
 
-**Answer later, and on another thread.** A stub that calls its client back from
-`startLoading()` itself answers instantly, on the thread that started the request, which no
-network does. An app that holds a lock while it starts a request and takes it again in the
-completion then deadlocks on its own lock, and the tool reports an app that stopped answering.
-Hand the answer to a background queue with a small delay, 50 ms, say:
+**Answer later, never inside `startLoading()`.** A stub that calls its client back from
+`startLoading()` itself answers before the app's call has returned, which no network does. An
+app that holds a lock while it starts a request and takes it again in the completion then
+deadlocks on its own lock, and the tool reports an app that stopped answering. Schedule the
+answer a little later on the thread `startLoading()` runs on, and cancel it in `stopLoading()`:
 
 ```swift
 override func startLoading() {
+	// The protocol's client thread: the loading system's, not the app's calling thread.
+	perform(#selector(deliver), with: nil, afterDelay: 0.05, inModes: [RunLoop.current.currentMode ?? .default, .default])
+}
+
+override func stopLoading() {
+	NSObject.cancelPreviousPerformRequests(withTarget: self)   // nothing after a cancellation
+}
+
+@objc private func deliver() {
 	let (response, data) = fixture(for: request)   // your own lookup
-	DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(50)) { [self] in
-		client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-		client?.urlProtocol(self, didLoad: data)
-		client?.urlProtocolDidFinishLoading(self)
-	}
+	client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+	client?.urlProtocol(self, didLoad: data)
+	client?.urlProtocolDidFinishLoading(self)
 }
 ```
 
-The subclass is then `@unchecked Sendable`, since the closure takes it to another queue. An
-instant answer can also expose a race the real network hides: a completion that runs before the
-caller stored the task it started. That is the app's bug; a fixture should not be the first to
-find it. The README's [The network](../README.md#what-headless-replaces) has the same advice
-for a SwiftUI app.
+Every `client` callback is made on that thread, the protocol's client thread, and none after
+`stopLoading()`; the app's own calling thread is a different one, which a protocol never runs
+on. An instant answer can also expose a race the real network hides: a completion that runs
+before the caller stored the task it started. That is the app's bug; a fixture should not be
+the first to find it. The README's [The network](../README.md#what-headless-replaces) has the
+whole class.
 
 Anything else needs a seam in the app: a `static let` that becomes a `static var`, or a closure
 the launch replaces.

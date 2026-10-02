@@ -510,27 +510,42 @@ adapter reaches it. This section is about SwiftUI: a UIKit app keeps its views
   a launch with nothing staged does not look like a broken backend. In a target whose default
   isolation is the main actor, the subclass must be `nonisolated`. The app's own request, parsing
   and persistence code still runs, and a run does not depend on a live backend.
-- **A stub answers later, on another thread.** A real response never arrives inside the call
-  that started the request, and never on the caller's thread. A stub that calls the client back
-  from `startLoading()` itself does both, and can deadlock an app on its own locks: code that
-  holds a lock while it starts a request, and takes it again in the completion, has only ever
-  met a network that answers later. Hand the answer to a background queue with a small delay:
+- **A stub answers later, never inside the call that started the request.** A real response
+  arrives after the app's call has returned. A stub that calls its client back from
+  `startLoading()` itself answers before that, and can deadlock an app on its own locks: code
+  that holds a lock while it starts a request, and takes it again in the completion, has only
+  ever met a network that answers later. Schedule the answer a little later, on the thread
+  `startLoading()` runs on, and cancel it in `stopLoading()`:
 
   ```swift
-  // @unchecked: the answer is handed to another queue, and one instance serves one request.
-  final class FixtureProtocol: URLProtocol, @unchecked Sendable {
-  	// … canInit(with:), canonicalRequest(for:), stopLoading() …
+  final class FixtureProtocol: URLProtocol {
+  	// … canInit(with:), canonicalRequest(for:), fixture(for:) …
 
   	override func startLoading() {
+  		// Later, and here: on the protocol's client thread, the loading system's own, where it
+  		// expects its callbacks. It is never the thread of the app's code that started the request.
+  		perform(#selector(deliver), with: nil, afterDelay: 0.05, inModes: [RunLoop.current.currentMode ?? .default, .default])
+  	}
+
+  	override func stopLoading() {
+  		// A request that was cancelled gets nothing more.
+  		NSObject.cancelPreviousPerformRequests(withTarget: self)
+  	}
+
+  	@objc private func deliver() {
   		let (response, data) = fixture(for: request)   // your own lookup
-  		DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(50)) { [self] in
-  			client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-  			client?.urlProtocol(self, didLoad: data)
-  			client?.urlProtocolDidFinishLoading(self)
-  		}
+  		client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+  		client?.urlProtocol(self, didLoad: data)
+  		client?.urlProtocolDidFinishLoading(self)
   	}
   }
   ```
+
+  Two threads are in play, and neither is the other. The **app's calling thread** is where its
+  code started the request; `URLSession` never runs a protocol there. The **protocol's client
+  thread** is the loading system's, where `startLoading()` and `stopLoading()` are called and
+  where every `client` callback must be made, none of them after `stopLoading()`. The example
+  stays on it, so the class needs no `Sendable` conformance.
 
   The delay is not there to be waited for: handlers and scenarios still wait for a named
   condition. An instant answer can also expose a race the real network hides, such as a
@@ -945,37 +960,51 @@ or a slow action that passes today would start to fail.
 An app that hangs therefore costs 11 minutes per step, unless the project says how long its
 slowest step is: `"stepTimeout": 60` in `headless.json`, or `--step-timeout 60` on `test` or
 `exec` for one run. Keep it above the longest `wait` timeout and the slowest action the
-scenarios use: a command still running in a working app when it passes fails the same way, and
-a `wait` step's failure says so. When it passes, the step fails with what the tool knows:
+scenarios use: a command still running in a working app when it passes fails the same way.
+`test` prints a `note:` under a scenario whose `wait` step is given as long as the step timeout
+or longer. When it passes, the step fails with what the tool knows:
 
 ```
   ✗ steps[1] perform hang
 ❌ hang
-   steps[1]: the app on headlesskit-counter-a did not answer `perform hang` within 10 s, and the connection stayed open: the app is still running, and its main thread is probably blocked (a deadlock, a synchronous wait, a loop that does not end), since the app answers every command on it
-     to see where, sample the process while it is still running: sample 62279 3
-     the main thread is `com.apple.main-thread`, the first in its call graph. `headless test` terminates the app when the scenario ends: to keep it, run `headless up`, send the command with `headless exec`, then sample
+   steps[1]: the app on headlesskit-counter-a did not answer `perform hang` within 10 s, and the connection stayed open: the process is running. Either its main thread is blocked (a deadlock, a synchronous wait, a loop that does not end), or the command is still waiting in the app for something that has not happened (a handler's `await` that does not return)
+     to see which, sample the process while it is still running: sample 62279 3
+     a blocked main thread shows in `com.apple.main-thread`, the first in the call graph; one that is idle there means something else is being waited for. `headless test` terminates the app when the scenario ends: to keep it, run `headless up`, send the command with `headless exec`, then sample
 ```
 
-- **Open and silent is a hang, not a crash.** An app that exits closes its connection, and the
-  step fails at once, as a closed or failed connection. A timeout means the process is alive.
-  The session runs on the main actor, so an app whose main thread is blocked answers nothing,
-  a `state` included.
+- **Open and silent is not a crash.** An app that exits closes its connection, and the step
+  fails at once, as a closed or failed connection. A timeout means the process is alive. It
+  does not say why it is silent. The session runs on the main actor, so an app whose main
+  thread is blocked answers nothing, a `state` included; a handler that awaits something that
+  never happens leaves the main thread idle and its own command unanswered. The sample tells
+  the two apart.
+- **The first line says what was being waited for.** The limit covers each wait of a command:
+  for the connection, for the hello when the command has to connect first, for the request to
+  be written, and for the response. Only the last reads "did not answer `<command>`". The
+  others say the command was not sent: `accepted a connection but did not answer the hello`,
+  `stopped reading: … could not be sent whole`, `no connection … was made`.
 - **`sample` reads it.** A Simulator app is a process of the Mac, so the Mac's own
   `sample <pid> <seconds>` works on it, with no `simctl`. The call graph of
   `com.apple.main-thread` shows the frame it waits in.
 - **`test` has terminated the app by the time you read the failure.** Start it with `up`, send
   the same command with `exec --step-timeout 10 …`, and sample while it hangs or after `exec`
   gave up: `up` leaves the app running. `exec` did not launch the app and knows no pid, so the
-  command it prints finds the process by the device's path:
-  `sample $(pgrep -f '<device UDID>/.*\.app/<executable>( |$)') 3`.
+  command it prints finds the process by the device's path and the app's executable:
+  `sample $(pgrep -f '<device UDID>/.*\.app/<executable>( |$)') 3`. When the tool cannot name
+  the executable either (the build is gone), it prints no command, only how to find the pid: a
+  pattern without the executable would match any app on the device.
+- **`open` fails the same way.** Its read before the link and its read after it have the step
+  timeout and the same text; an app that is only silent is not terminated.
 - **Each teardown step waits again.** The run's steps stop at the first failure, but teardown
   still runs. The tool dropped the connection when the step timed out, so each teardown step
   for that installation connects again and waits out the timeout once more while the app stays
   blocked.
-- **A launch is not a step.** The step timeout bounds commands sent to an app that serves. An
-  app that hangs before it serves fails its launch instead: the tool waits 120 s for it to
-  listen (`did not accept a connection within 120 s`), and for one that accepted the connection
-  and never answered the handshake, the client's 660 s.
+- **A launch has its own deadline, not the step timeout.** `up` and each scenario launch wait
+  120 s for the app to publish its endpoint and answer the hello, however short or long the
+  step timeout is. An app that accepted the connection and never answered the hello fails the
+  launch when those 120 s have passed:
+  `published its endpoint and accepted a connection, but did not answer the hello within the 120 s a launch has`,
+  with the `sample` command; the failed launch leaves the app running, so it can be sampled.
 - A `HeadlessProject` of your own returns `stepTimeout`; a `HeadlessClient` of your own takes
   the limit per command, `send(_:timeout:)`, or for all of them, `requestTimeout:`
   ([docs/API.md](docs/API.md#driving-it-in-process-inprocessdriver)).
@@ -1029,8 +1058,9 @@ block, where every launch gets them:
 ```
 
 `-AppleLocale` takes a locale identifier. `-AppleLanguages` takes a list, and the parentheses
-are part of the value, `"(en)"`: a bare `"en"` is not read as a list and leaves the device's
-languages as they were. With this pair the same price reads `€1,000,000.00`. A scenario that states its own `arguments` replaces
+are part of the value: `"(en)"`. With this pair the same price reads `€1,000,000.00`. (In the
+one run made, on the iOS 27.0 Simulator, a bare `"en"` left the device's first language as it
+was.) A scenario that states its own `arguments` replaces
 the project's whole, so it restates the two.
 
 Two things a `build` argv may need. A build with a build-tool plugin (the SwiftLint plugin, say)
@@ -1164,7 +1194,7 @@ version, so they hold at both. CI runs it again on the pushed tag.
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 528 tests, none skipped
+scripts/test.sh                     # swift test, at least 536 tests, none skipped
 scripts/check-example.sh            # builds CounterApp and runs its scenarios in the Simulator: view-free and -headlessViews live
 scripts/check-example.sh UIKitCounterApp             # the same for the UIKit example
 scripts/check-example-footprint.sh                   # builds CounterApp in Debug and Release; checks the Release footprint

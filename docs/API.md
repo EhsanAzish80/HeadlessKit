@@ -375,9 +375,13 @@ after: viewModel.onTap            // refused: "converting non-Sendable function 
 after: { viewModel.onTap() }      // a literal that calls it: compiles in every language mode
 ```
 
-In the Swift 6 language mode the first line is an error; in Swift 5 mode it is a warning, and
-so are a method reference (`after: viewModel.tap`) and a stored closure typed
-`@MainActor () -> Void`, which Swift 6 accepts. The literal is the form that is clean in both.
+What was compiled, with the Swift 6.4 compiler: in the Swift 6 language mode the first line is
+an error, and a method reference (`after: viewModel.tap`) and a stored closure typed
+`@MainActor () -> Void` compile; the kit's tests hold those three. In the Swift 5 language mode,
+with and without strict concurrency checking, the first line was a warning, and so were the
+method reference and the `@MainActor`-typed stored closure. That second set was built once by
+hand and no test holds it; another compiler may differ. The literal was clean in every one of
+those builds.
 The signature stays as it is: parameters without `@MainActor` would take the stored closure, but
 a literal passed from code that is not on the main actor could then no longer touch main-actor
 state, which compiles today; an overload beside this one is ambiguous for a method reference.
@@ -582,7 +586,7 @@ from view controllers, what an action calls for each control, and what `settle` 
 
 A UIKit app that hosts SwiftUI views is served by `serve` alone, and links only `HeadlessKit` and
 `HeadlessKitUIKit`. `serve` and `.headless` start the same one server: the first to start
-serves, and the other is ignored silently, so an app uses one of them
+serves, and the other is ignored, with one line on the console, so an app uses one of them
 ([UIKIT.md](UIKIT.md#a-uikit-app-that-hosts-swiftui-views)). `-headlessViews` changes nothing
 under `serve`, which keeps every view.
 
@@ -718,10 +722,14 @@ socket: `connect()`, `send(_:)`, `close()`. A `ScenarioRunner` takes an `Install
 that returns either.
 
 **How long the client waits.** `HeadlessClient(endpoint:requestTimeout:)` bounds every wait of
-every exchange, the handshake's included; `requestTimeout` defaults to 660 s, the session's
-longest `wait` (`HeadlessSession.maximumWaitTimeout`, 600 s) and a minute, so a `wait` at the
-ceiling still ends in the app, with a response. `send(_:timeout:)` gives one command its own
-limit instead, and bounds the handshake too when that command has to reconnect:
+every exchange: for the connection, for the hello to be written and answered, for the request
+to be written, and for the response. Each wait has the whole limit, so an exchange that has to
+connect first can take a few times the limit at most. `requestTimeout` defaults to 660 s, the
+session's longest `wait` (`HeadlessSession.maximumWaitTimeout`, 600 s) and a minute, so a
+`wait` at the ceiling still ends in the app, with a response. `send(_:timeout:)` gives one
+command its own limit instead, and `connect(timeout:)` the handshake alone, for a launcher with
+a deadline of its own. A limit that is not above zero is refused at once, as a timeout, and
+nothing is sent:
 
 ```swift
 let client = HeadlessClient(endpoint: endpoint)
@@ -729,10 +737,12 @@ let response = try await client.send(.perform(action: "save", arguments: [:]), t
 ```
 
 When the limit passes, `send` throws `HeadlessTransportError` with the kind `.timeout` and
-closes the connection; the next call reconnects. `.timeout` means nothing arrived **and the
-app did not close the connection**: the process is alive and silent, which for an app that
-answers on the main actor almost always means a blocked main thread. An app that exited is
-`.closed` or `.connectionFailed` instead, at once. The `headless` tool applies its step timeout
+closes the connection; the next call reconnects. Its `phase` says which wait did not end:
+`.connecting`, `.handshake`, `.sending` (the peer stopped reading) or `.response`; only the
+last means the command reached the app. `.timeout` also means **the app did not close the
+connection**: the process is alive and silent. Its main thread may be blocked, since the app
+answers there, or, for `.response`, the command's handler may still be awaiting something. An
+app that exited is `.closed` or `.connectionFailed` instead, at once. The `headless` tool applies its step timeout
 this way and adds how to sample the app
 ([An app that does not answer](../README.md#an-app-that-does-not-answer)).
 

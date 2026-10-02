@@ -80,23 +80,36 @@ any unknown key is.
   configurable: `"stepTimeout": <seconds>` in `headless.json`, `--step-timeout <seconds>` on
   `test` and `exec`, and `HeadlessProject.stepTimeout`, a new requirement with a default. The
   default stays 660 s, so a long `wait` or a slow action that passes today still does. A step
-  that times out now says what an open, silent connection means: the app did not answer, it is
-  still running, its main thread is probably blocked, and the `sample` command that shows where
-  (by pid when the tool launched the app, by the device's path for `exec`). README "An app that
-  does not answer".
-- **`HeadlessClient.send(_:timeout:)`**: one command with its own limit in place of
-  `requestTimeout`, which also bounds the handshake of a reconnect. `send(_:)`, `connect()` and
-  the initializer are unchanged.
+  that times out now says what was being waited for and what an open, silent connection means:
+  the process is running, its main thread may be blocked or a handler may still be awaiting,
+  and the `sample` command that shows which (by pid when the tool launched the app, by the
+  device's path and the executable for `exec`; none when the process cannot be named without
+  doubt). `open`'s reads fail the same way. `test` notes a `wait` step given as long as the
+  step timeout. README "An app that does not answer".
+- **The launch handshake has the launch's deadline.** An app that published its endpoint,
+  accepted the connection and never answered the hello made `up` and `test` wait the client's
+  660 s. The hello now has what is left of the launch's 120 s, and the failure says the process
+  is running and how to sample it.
+- **`HeadlessClient.send(_:timeout:)` and `connect(timeout:)`**: one command, or the handshake,
+  with its own limit in place of `requestTimeout`. `send(_:)`, `connect()` and the initializer
+  keep their signatures. The client's limit now also bounds its writes: a peer that stopped
+  reading no longer stalls a large request past it. `HeadlessTransportError.phase` says which
+  wait a timeout ended: `connecting`, `handshake`, `sending` or `response`.
+- **One console line for an ignored entry.** When a later `HeadlessUIKit.serve` or `.headless`
+  finds the process's server already started, the kit prints, once per process,
+  `HeadlessKit: already serving; a later headless entry was ignored`. It reports no status: a
+  second scene takes the same path, and the server that runs is not failing.
 - **`headless test --launch <file>`** runs the scenarios with another launch block without
   editing `headless.json`. The file is the block itself, laid over the project's and under each
   installation's own (project < `--launch` < scenario), a present field replacing the whole, as
   everywhere; `test` notes each field an installation states itself. A scenario file is
   refused. It is checked before the build and cannot be combined with `--lint`.
-- **Docs for a cold adoption.** A stub must answer later and off the caller's thread (README
+- **Docs for a cold adoption.** A stub must answer later, on the protocol's client thread, and not after
+  `stopLoading()` (README
   "The network", docs/UIKIT.md "Substitute dependencies"). A UIKit app that hosts SwiftUI links
   `HeadlessKit` and `HeadlessKitUIKit` and serves with `HeadlessUIKit.serve` alone; `serve` and
-  `.headless` must not be combined, since the first to start serves and the other is ignored
-  silently; `-headlessViews` changes nothing under `serve` (docs/UIKIT.md "A UIKit app that
+  `.headless` must not be combined, since the first to start serves and the other is ignored;
+  `-headlessViews` changes nothing under `serve` (docs/UIKIT.md "A UIKit app that
   hosts SwiftUI views"). Pin `-AppleLocale` and `-AppleLanguages` in the project-wide launch
   block: a new device takes the Mac's region (README "headless.json"). The `project.pbxproj`
   requirement for a branch and for a revision (README "Without the Xcode GUI"). `HeadlessViews`
