@@ -90,11 +90,48 @@ final class HeadlessServerViewTests: XCTestCase {
 		await client.close()
 	}
 
-	/// Both spellings compile beside the 1.0.0 ones, which `SourceCompatibility100Tests` holds.
-	func testTheModifierTakesASettle() {
+	/// The first `HeadlessServerView` inside `view`, found by walking its stored values: the
+	/// modifier returns an opaque view, and what it built is the thing under test.
+	private func serverView(in view: Any, depth: Int = 0) -> HeadlessServerView? {
+		if let found = view as? HeadlessServerView { return found }
+		guard depth < 8 else { return nil }
+		for child in Mirror(reflecting: view).children {
+			if let found = serverView(in: child.value, depth: depth + 1) { return found }
+		}
+		return nil
+	}
+
+	/// The modifier hands its `settle` to the server view it puts in the view's place: the session
+	/// that view serves awaits it after a handler. Without one, the 1.0.0 modifier's view has none.
+	func testTheModifiersSettleReachesTheSessionItServes() async throws {
+		var settled = 0
 		let application = counter
-		_ = Text(verbatim: "content").headless(when: false, settle: { await HeadlessWait.mainQueueDrained() }) { application() }
-		_ = Text(verbatim: "content").headless(when: false, endpointFile: endpointFile, onStatus: { _ in }, settle: {}, application: application)
+		let modified = Text(verbatim: "content").headless(when: true, endpointFile: endpointFile, settle: { settled += 1 }) { application() }
+		let view = try XCTUnwrap(serverView(in: modified), "requested: a server view stands in the content's place")
+		XCTAssertNotNil(view.configuration.settle, "the modifier dropped its settle")
+		XCTAssertEqual(view.configuration.endpointFile, endpointFile)
+		let plain = try XCTUnwrap(serverView(in: Text(verbatim: "content").headless(when: true, endpointFile: endpointFile) { application() }))
+		XCTAssertNil(plain.configuration.settle)
+
+		await controller.start(view.configuration)
+		guard case .listening(let endpoint) = controller.status else {
+			return XCTFail("expected listening, got \(controller.status)")
+		}
+		let client = HeadlessClient(endpoint: endpoint)
+		let response = try await client.send(.perform(action: "increment", arguments: [:]))
+		XCTAssertTrue(response.ok, "\(response)")
+		XCTAssertEqual(settled, 1, "awaited after the handler")
+		await client.close()
+	}
+
+	/// Both spellings compile beside the 1.0.0 ones, which `SourceCompatibility100Tests` holds; not
+	/// requested, the modifier is the view itself.
+	func testTheModifierTakesASettleAndIsTheViewWhenNotRequested() {
+		let application = counter
+		let unlabelled = Text(verbatim: "content").headless(when: false, settle: { await HeadlessWait.mainQueueDrained() }) { application() }
+		let labelled = Text(verbatim: "content").headless(when: false, endpointFile: endpointFile, onStatus: { _ in }, settle: {}, application: application)
+		XCTAssertNil(serverView(in: unlabelled))
+		XCTAssertNil(serverView(in: labelled))
 		XCTAssertEqual(made, 0, "not requested: the application is never made")
 	}
 
