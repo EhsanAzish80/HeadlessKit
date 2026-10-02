@@ -68,12 +68,30 @@ package final class HeadlessController {
 	package private(set) var server: HeadlessServer?
 	private var hasStarted = false
 
+	/// What the console says, once per process, when a later entry is ignored. It cannot say more:
+	/// a second scene's `serve` and a view shown again arrive here exactly as a second, different
+	/// entry does, and those are as intended. So it is a line for whoever reads the console, never a
+	/// status: the server that runs is not failing.
+	package static let ignoredEntryNote = "HeadlessKit: already serving; a later headless entry was ignored"
+
+	/// Where that line goes; a test collects it.
+	@ObservationIgnored package var note: @MainActor (String) -> Void = { print($0) }
+	@ObservationIgnored private var hasNotedAnIgnoredEntry = false
+
 	package init() {}
 
-	/// Serves `configuration`'s application, once: every later call returns at once.
+	/// Serves `configuration`'s application, once: every later call returns at once. Its
+	/// `application` is never made and its `onStatus` never called; the first such call is noted
+	/// on the console (``ignoredEntryNote``).
 	package func start(_ configuration: Configuration) async {
 		// Set before the first suspension, so a concurrent call sees it.
-		guard hasStarted == false else { return }
+		guard hasStarted == false else {
+			if hasNotedAnIgnoredEntry == false {
+				hasNotedAnIgnoredEntry = true
+				note(Self.ignoredEntryNote)
+			}
+			return
+		}
 		hasStarted = true
 		// What an earlier launch published must not be read as this one's. Absent is fine.
 		try? FileManager.default.removeItem(at: HeadlessEndpoint.statusFile(beside: configuration.endpointFile))

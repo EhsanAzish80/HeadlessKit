@@ -165,12 +165,35 @@ public struct HeadlessTransportError: Error, Hashable, Sendable, CustomStringCon
 		case closed
 	}
 
+	/// What a client was waiting for when a ``Kind/timeout`` passed.
+	public enum Phase: String, Hashable, Sendable {
+		/// The connection was not yet established.
+		case connecting
+		/// The connection was open and the hello sent, or being sent; the server had not answered it.
+		case handshake
+		/// The request was being written: the peer had stopped reading.
+		case sending
+		/// The request was sent whole; no response had arrived.
+		case response
+	}
+
 	public let kind: Kind
 	public let message: String
+	/// For a ``Kind/timeout`` of a `HeadlessClient`, what it was waiting for; `nil` for any other
+	/// error.
+	public let phase: Phase?
 
 	public init(_ kind: Kind, _ message: String) {
 		self.kind = kind
 		self.message = message
+		self.phase = nil
+	}
+
+	/// A timeout, with what was being waited for.
+	public init(timeoutWhile phase: Phase, _ message: String) {
+		self.kind = .timeout
+		self.message = message
+		self.phase = phase
 	}
 
 	public var description: String { "\(kind.rawValue): \(message)" }

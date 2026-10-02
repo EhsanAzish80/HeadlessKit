@@ -67,6 +67,30 @@ public enum HeadlessTool {
 		try await Runner(project: project, environment: environment).run(command)
 	}
 
+	/// One line per installation of `scenario` whose own launch block has a field `override` has
+	/// too: there the installation's field is the one used, whole.
+	static func shadowedLaunchFields(of scenario: Scenario, under override: [String: JSONValue]) -> [String] {
+		guard override.isEmpty == false else { return [] }
+		return scenario.installations.keys.sorted().compactMap { name in
+			let own = scenario.installations[name]?.launch.objectValue ?? [:]
+			let shadowed = own.keys.filter { override[$0] != nil }.sorted()
+			guard shadowed.isEmpty == false else { return nil }
+			return "installation '\(name)' states its own \(shadowed.joined(separator: ", ")); --launch's \(shadowed.count == 1 ? "is" : "are") not used there"
+		}
+	}
+
+	/// One line per `wait` step of `scenario` whose own timeout is not below `stepTimeout`: the tool
+	/// stops waiting first, so in an app that works the step fails as unanswered.
+	static func waitsOutlasting(_ stepTimeout: Duration, in scenario: Scenario) -> [String] {
+		let limit = HeadlessProjectDefaults.secondsValue(stepTimeout)
+		return [("steps", scenario.steps), ("teardown", scenario.teardown)].flatMap { phase, steps in
+			steps.enumerated().compactMap { index, step in
+				guard let timeout = step.wait?.timeout, timeout >= limit else { return nil }
+				return "\(phase)[\(index)] waits up to \(timeout) s, and the step timeout is \(HeadlessProjectDefaults.seconds(stepTimeout)): the step fails as unanswered when that passes; raise --step-timeout above the wait"
+			}
+		}
+	}
+
 	private struct Runner {
 		let project: any HeadlessProject
 		let environment: HeadlessToolEnvironment
@@ -75,8 +99,8 @@ public enum HeadlessTool {
 			environment.write(line)
 		}
 
-		private func simulator(_ installation: String) throws -> HeadlessSimulator {
-			try HeadlessSimulator(installation: installation, project: project, environment: environment)
+		private func simulator(_ installation: String, stepTimeout: Duration? = nil) throws -> HeadlessSimulator {
+			try HeadlessSimulator(installation: installation, project: project, environment: environment, stepTimeout: stepTimeout)
 		}
 
 		func run(_ command: HeadlessToolCommand) async throws {
@@ -96,7 +120,8 @@ public enum HeadlessTool {
 				let base = try launchFile.map { try HeadlessToolCommand.launchBlock(inFile: $0, installation: installation) } ?? [:]
 				let launch = try HeadlessToolCommand.launchBlock(base: base, values: values, upOptions: project.upOptions)
 				let simulator = try simulator(installation)
-				let (client, stderrLog) = try await simulator.launchKeepingLog(options: .object(launch), fresh: false, install: true, appMoves: appMoves)
+				let (driver, stderrLog) = try await simulator.launchKeepingLog(options: .object(launch), fresh: false, install: true, appMoves: appMoves)
+				let client = driver.client
 				let hello = try await client.connect()
 				let endpoint = await client.endpoint
 				await client.close()
@@ -113,8 +138,8 @@ public enum HeadlessTool {
 				// What the launch used once the project-wide block is laid under it, when there is any.
 				printed["launch"] = (project as? HeadlessProjectFile)?.printedLaunch(launch)
 				write(JSONValue.object(printed).jsonString)
-			case .exec(let installation, let format, let noActions, let parsed):
-				try await exec(installation: installation, format: format, noActions: noActions, parsed: parsed)
+			case .exec(let installation, let format, let noActions, let parsed, let stepTimeout):
+				try await exec(installation: installation, format: format, noActions: noActions, parsed: parsed, stepTimeout: stepTimeout)
 			case .open(let installation, let url):
 				try await open(url, installation: installation)
 			case .down(let installation):
@@ -127,8 +152,11 @@ public enum HeadlessTool {
 				try simulator.shutdown()
 			case .reset(let installation):
 				try await simulator(installation).erase()
-			case .test(let noBuild, let lint, let coverage, let appMoves, let report, let files):
-				try await test(noBuild: noBuild, lint: lint, coverage: coverage, appMoves: appMoves, report: report, files: files)
+			case .test(let noBuild, let lint, let coverage, let appMoves, let report, let files, let launchFile, let stepTimeout):
+				try await test(
+					noBuild: noBuild, lint: lint, coverage: coverage, appMoves: appMoves, report: report, files: files,
+					launchFile: launchFile, stepTimeout: stepTimeout
+				)
 			}
 		}
 
@@ -163,11 +191,12 @@ public enum HeadlessTool {
 
 		/// `parsed` was read and checked against `format` with the command line, before anything
 		/// touches a simulator. `noActions` leaves `actions` out of the JSON printed, a failed
-		/// response's too.
-		private func exec(installation: String, format: HeadlessExecFormat, noActions: Bool, parsed: Command) async throws {
-			let client = HeadlessClient(endpoint: try simulator(installation).readEndpoint())
-			let response = try await client.send(try await HeadlessCommandLine.typed(parsed, via: client))
-			await client.close()
+		/// response's too. Every request it sends, the one that reads a parameter's kind included, has
+		/// the step timeout.
+		private func exec(installation: String, format: HeadlessExecFormat, noActions: Bool, parsed: Command, stepTimeout: Duration?) async throws {
+			let app = try simulator(installation, stepTimeout: stepTimeout).runningApp()
+			let response = try await app.send(try await HeadlessCommandLine.typed(parsed, via: app))
+			await app.client.close()
 			// A failed response prints as JSON whatever the format: its error is the point.
 			switch (format, response.ok ? response.result : nil) {
 			case (.dot, let result?):
@@ -190,9 +219,15 @@ public enum HeadlessTool {
 		/// the link may have started is then terminated, and the command fails.
 		private func open(_ url: URL, installation: String) async throws {
 			let simulator = try simulator(installation)
-			let client = HeadlessClient(endpoint: try simulator.readEndpoint())
+			let app = try simulator.runningApp()
+			let client = app.client
 			do {
-				_ = try await client.send(.state)
+				_ = try await app.send(.state)
+			} catch let silent as HeadlessSimulator.Failure {
+				// The driver's own failure: the app is there and did not answer in time. It says what
+				// that means; "run up first" would not help.
+				await client.close()
+				throw silent
 			} catch {
 				await client.close()
 				throw HeadlessUsageError("the app on \(simulator.deviceName) did not answer (\(error)); `open` delivers a URL only to a running headless app, and a link that starts the app is not supported: run `\(project.invocation) up` first")
@@ -204,7 +239,12 @@ public enum HeadlessTool {
 				throw error
 			}
 			do {
-				_ = try await client.send(.state)
+				_ = try await app.send(.state)
+			} catch let silent as HeadlessSimulator.Failure {
+				// The connection is the one that answered before the link and it is still open, so the
+				// process is the same one, headless: not terminated, so it can be looked at.
+				await client.close()
+				throw silent
 			} catch {
 				await client.close()
 				try? simulator.terminate() // Best effort: an app the link started is not serving anyone.
@@ -214,7 +254,8 @@ public enum HeadlessTool {
 		}
 
 		private func test(
-			noBuild: Bool, lint: Bool, coverage: Bool, appMoves: AppMoves, report reportFile: String?, files: [String]
+			noBuild: Bool, lint: Bool, coverage: Bool, appMoves: AppMoves, report reportFile: String?, files: [String],
+			launchFile: String?, stepTimeout: Duration?
 		) async throws {
 			let map = try project.navigationMap.map { try HeadlessRouteLint(mapFile: $0) }
 			// An invalid map checks no scenario, and the app would refuse every perform and goto. First:
@@ -232,6 +273,9 @@ public enum HeadlessTool {
 						: "--coverage needs a navigation map with a catalog; the configured map has none (regenerate it with exec --format declaration map)"
 				)
 			}
+			// Read and checked now, with the project's block under it: a file that cannot be used
+			// fails before anything is built.
+			let launchOverride = try launchFile.map(launchOverride(inFile:)) ?? [:]
 			let paths = files.isEmpty ? try defaultScenarios() : files.map { URL(fileURLWithPath: $0) }
 			guard paths.isEmpty == false else {
 				throw HeadlessUsageError("no scenarios found")
@@ -308,11 +352,16 @@ public enum HeadlessTool {
 					throw error
 				}
 			}
-			let launcher = environment.scenarioLauncher ?? SimulatorLauncher(project: project, environment: environment, appMoves: appMoves)
+			let launcher = environment.scenarioLauncher ?? SimulatorLauncher(
+				project: project, environment: environment, appMoves: appMoves, launchOverride: launchOverride, stepTimeout: stepTimeout
+			)
 			var installations: Set<String> = []
 			for scenario in plan.runnable {
 				installations.formUnion(scenario.installations.keys)
 				write("▶︎ \(scenario.name)")
+				// Never silent: `--launch` does not reach a field an installation states itself.
+				HeadlessTool.shadowedLaunchFields(of: scenario, under: launchOverride).forEach { write("   note: \($0)") }
+				HeadlessTool.waitsOutlasting(stepTimeout ?? project.stepTimeout, in: scenario).forEach { write("   note: \($0)") }
 				let started = Date()
 				let report = await ScenarioRunner(launcher: launcher).run(scenario)
 				reports.append(report)
@@ -355,6 +404,19 @@ public enum HeadlessTool {
 			write("All \(paths.count) scenario(s) passed\(mode).")
 			coverageReport.map(write)
 			try reportFile.map { try Self.writeReports(reports, to: $0) }
+		}
+
+		/// The block `test --launch <file>` names, checked as a launch would check it, over the
+		/// project's own block: an unknown key, a missing fixture or a reserved argument is a usage
+		/// error naming the file.
+		private func launchOverride(inFile path: String) throws -> [String: JSONValue] {
+			let block = try HeadlessToolCommand.launchBlock(forTestInFile: path)
+			do {
+				try HeadlessSimulator.refuseReservedArguments(try project.prepareLaunch(.object(block)).arguments)
+			} catch {
+				throw HeadlessUsageError("--launch: \(path): \(error)")
+			}
+			return block
 		}
 
 		/// `reports` as a pretty-printed JSON array of `ScenarioReport`, written to `path` atomically: to

@@ -98,7 +98,8 @@ replace what the app wrote. With a staged directory that is the whole directory.
 
 `headless up --launch <file>` launches with the same block outside a scenario: the file is a
 scenario, whose installation `--state` names gives the block, or a JSON object that is the block
-itself.
+itself. `headless test --launch <file>` runs the scenarios on another block; see
+[A block for one run](#a-block-for-one-run-test---launch).
 
 ### The project-wide block
 
@@ -125,6 +126,45 @@ that kept its data (a scenario's first launch erases the device, `up` does not).
 
 The project's block is checked when `headless.json` is read, so a missing fixture or a reserved
 argument fails `test` and `up` before anything is built or launched.
+
+A device the tool creates takes the Mac's language and region. Pin both here, so a formatted
+price or date reads the same on every machine:
+`"arguments": ["-AppleLocale", "en_US", "-AppleLanguages", "(en)"]`. The parentheses are part of
+the second value, which is a list. An installation that states its own `arguments` restates
+them.
+
+### A block for one run: `test --launch`
+
+`headless test --launch <file>` runs the scenarios with one more launch block, to try another
+mode without editing `headless.json`:
+
+```json
+{ "arguments": ["-backend", "fixture", "-headlessViews", "live"] }
+```
+
+The file, relative to the working directory, is a JSON object that is the block itself, with
+the same four keys. A scenario file is refused: `up` launches one installation and can take
+that installation's block, but a run launches every installation of every scenario.
+
+The three blocks are laid one over the other, **project < `--launch` < scenario**, each by the
+rule above:
+
+| Field in | The launch uses |
+|-|-|
+| the project's block only | the project's |
+| the file, not the installation | the file's, whole, in place of the project's |
+| the installation's own block | the installation's, whole, whatever the file and the project say |
+
+The file is nearer the project than the scenario on purpose. It stands for "the project's block,
+for this run", so an installation that pins what its scenario depends on (its own `arguments`,
+or `"stage": {}` to get no fixtures) still gets it. `test` says so under the scenario's name,
+once per installation:
+`note: installation 'a' states its own arguments; --launch's are not used there`. Because a
+present field replaces the whole, the file restates the project's arguments it wants to keep.
+
+The file is read and checked before anything is built: an unknown key, a missing `stage` source
+or a reserved argument is a usage error (exit 64) that names the file. `--launch` cannot be
+combined with `--lint`, which launches nothing.
 
 ## Steps
 
@@ -179,7 +219,9 @@ Arguments are JSON values of the declared types: `3` for an integer parameter, n
 ```
 
 Waits until a condition the app defines holds, or the built-in `route`. `timeout` is in seconds,
-at most 600; without it the app's default applies (30 s).
+at most 600; without it the app's default applies (30 s). The tool itself waits for the answer
+no longer than the step timeout (660 s by default), so with a shorter `stepTimeout` keep every
+`wait` below it; see [The run](#the-run).
 
 ### relaunch
 
@@ -428,6 +470,17 @@ All 1 scenario(s) passed the check.
   performs it. The state a teardown step's `unless` reads is not a step response: a `problem`
   seen only there fails nothing, and the next step that reaches the screen fails on it.
 - Teardown always runs, and every installation is terminated at the end.
+- **The step timeout.** The tool waits for the answer to each step's command for at most the
+  step timeout: `--step-timeout <seconds>`, else `stepTimeout` in `headless.json`, else 660 s,
+  which is the longest `wait` (600 s) and a minute. A step the app does not answer in that time
+  fails, with the connection still open: `the app on <device> did not answer `perform save`
+  within 60 s, and the connection stayed open: the process is running. Either its main thread is
+  blocked …, or the command is still waiting in the app …`, then the `sample` command that shows
+  which. A `wait` whose own timeout is not below the step timeout fails the same way in an app
+  that works: `test` notes such a step under the scenario's name before it runs, and its failure
+  says so. A launch is not a step: it has its own 120 s. The README's
+  [An app that does not answer](../README.md#an-app-that-does-not-answer) has the whole text and
+  how to inspect the app. An `openURL` step's two reads of the app's state are bounded by it too.
 - `--app-moves off` launches every installation in map-audit mode; see
   [Where an action may land](API.md#where-an-action-may-land). The default run is the gate.
 

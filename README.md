@@ -15,7 +15,9 @@ carries nothing of the kit.
 | `headless` (executable) | `HeadlessSimulatorLauncher` | The command line over `headless.json`: build, up, exec, down, reset, test, help |
 
 A SwiftUI app links `HeadlessKit` and `HeadlessKitUI`. A UIKit app links `HeadlessKit` and
-`HeadlessKitUIKit`. The other products are for host tools and tests. No third-party dependencies.
+`HeadlessKitUIKit`, and so does a UIKit app that hosts SwiftUI views
+([docs/UIKIT.md](docs/UIKIT.md#a-uikit-app-that-hosts-swiftui-views)). The other products are for
+host tools and tests. No third-party dependencies.
 iOS 17 and macOS 14 or later, for the whole app target ([Install](#install)); Swift tools 6.1
 (Xcode 16.3 or later).
 
@@ -199,6 +201,25 @@ file does not have yet; the sections sit inside `objects = { … }`.
   set `objectVersion = 52;` or higher at the top of the file.
 - To pin one release exactly, the requirement is `kind = exactVersion; version = "<version>";`
   in place of the two `upToNextMajorVersion` lines (quoted, since a version may hold a hyphen).
+- To follow a branch, or to pin one commit, of a kit that is not released yet, the requirement
+  is one of these, again in place of those two lines:
+
+  ```
+  			requirement = {
+  				kind = branch;
+  				branch = "feature/my-branch";
+  			};
+
+  			requirement = {
+  				kind = revision;
+  				revision = 1c6264905e9f39ca2e4a9f54463eb09f57b62fb9;
+  			};
+  ```
+
+  `branch = main;` needs no quotes; Xcode writes a name that holds a `-` in quotes, as above. A
+  revision is the full 40-character commit hash. A branch moves: the build takes what
+  `Package.resolved` recorded until the packages are resolved again. In a `Package.swift` the
+  same two are `.package(url: …, branch: "main")` and `.package(url: …, revision: "<hash>")`.
 - Resolving is optional: the next build resolves the package. To do it on its own, into the
   derived data the build uses, run
   `xcodebuild -resolvePackageDependencies -project <App>.xcodeproj -scheme <App> -derivedDataPath <the build's path>`;
@@ -489,6 +510,49 @@ adapter reaches it. This section is about SwiftUI: a UIKit app keeps its views
   a launch with nothing staged does not look like a broken backend. In a target whose default
   isolation is the main actor, the subclass must be `nonisolated`. The app's own request, parsing
   and persistence code still runs, and a run does not depend on a live backend.
+- **A stub answers later, never inside the call that started the request.** A real response
+  arrives after the app's call has returned. A stub that calls its client back from
+  `startLoading()` itself answers before that, and can deadlock an app on its own locks: code
+  that holds a lock while it starts a request, and takes it again in the completion, has only
+  ever met a network that answers later. Schedule the answer a little later, on the thread
+  `startLoading()` runs on, and cancel it in `stopLoading()`:
+
+  ```swift
+  final class FixtureProtocol: URLProtocol {
+  	// … canInit(with:), canonicalRequest(for:), fixture(for:) …
+
+  	override func startLoading() {
+  		// Later, and here: on the protocol's client thread, the loading system's own, where it
+  		// expects its callbacks. It is never the thread of the app's code that started the request.
+  		perform(#selector(deliver), with: nil, afterDelay: 0.05, inModes: [RunLoop.current.currentMode ?? .default, .default])
+  	}
+
+  	override func stopLoading() {
+  		// A request that was cancelled gets nothing more.
+  		NSObject.cancelPreviousPerformRequests(withTarget: self)
+  	}
+
+  	@objc private func deliver() {
+  		let (response, data) = fixture(for: request)   // your own lookup
+  		client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+  		client?.urlProtocol(self, didLoad: data)
+  		client?.urlProtocolDidFinishLoading(self)
+  	}
+  }
+  ```
+
+  Two threads are in play, and neither is the other. The **app's calling thread** is where its
+  code started the request; `URLSession` never runs a protocol there. The **protocol's client
+  thread** is the loading system's, where `startLoading()` and `stopLoading()` are called and
+  where every `client` callback must be made, none of them after `stopLoading()`. The example
+  stays on it, so the class needs no `Sendable` conformance.
+
+  The delay is not there to be waited for: handlers and scenarios still wait for a named
+  condition. An instant answer can also expose a race the real network hides, such as a
+  completion that runs before the caller has stored the task it just started. That is the app's
+  bug, and worth fixing, but a fixture should not be the first thing to find it. An app that
+  stops answering altogether is reported as such: see
+  [An app that does not answer](#an-app-that-does-not-answer).
 - **What still runs.** `.headless` removes one view subtree, nothing else. `App.init`, the app
   delegate, Scene-level modifiers such as `.onChange(of: scenePhase)`, SDK start-up, WebSocket
   tasks and sessions with their own configuration all run in a headless launch. Read them once
@@ -781,7 +845,7 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
 | `open <url>` | Opens a URL in the running app, as a deep link arrives (`simctl openurl` on the installation's device). Prints nothing; follow with `exec wait route <name>`. |
 | `down` | Quits the app and shuts the device down, keeping its data. |
 | `reset` | Erases the device: the next launch is a fresh install. |
-| `test [file…]` | Builds, then runs each scenario on freshly erased devices. With no files, every `*.json` in the scenarios directory, sorted by name. |
+| `test [file…]` | Builds, then runs each scenario on freshly erased devices. With no files, every `*.json` in the scenarios directory, sorted by name. `--launch <file>` runs them with another launch block; `--step-timeout <seconds>` bounds each step. |
 | `help` | Prints the commands and options; so do `-h` and `--help`. |
 
 - `--state <name>` (`up`, `exec`, `open`, `down`, `reset`) names the installation; default `a`. Names are
@@ -797,6 +861,21 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
   launches with the project-wide block, `launch` in [headless.json](#headlessjson), and without
   one, with no arguments, no environment and nothing staged. A field the file's block has
   replaces the project's; a field it leaves out is the project's.
+- `--launch <file>` (`test`) runs the scenarios with another launch block, without editing
+  `headless.json`: `test --launch live.json`, where `live.json` is
+  `{ "arguments": ["-backend", "fixture", "-headlessViews", "live"] }`. The file, relative to the
+  working directory, is a JSON object that is the launch block itself; a scenario file is
+  refused, since a run launches every installation of every scenario. It sits between the two
+  blocks a run already has, **project < `--launch` < scenario**, with the one rule they share: a
+  field the file has replaces the project's whole, a field it leaves out is the project's, and
+  an installation's own block is laid over both. So the file restates the project's arguments
+  it wants to keep, and a scenario that states its own `arguments`, or opts out with
+  `"stage": {}`, keeps them: `test` prints a `note:` under such a scenario, naming the fields
+  the file did not reach. The file is read and checked before the build. It cannot be combined
+  with `--lint`, which launches nothing.
+- `--step-timeout <seconds>` (`test`, `exec`) is how long the tool waits for the app to answer
+  one command, in place of the project's `stepTimeout` ([headless.json](#headlessjson)); the
+  default is 660 s. See [An app that does not answer](#an-app-that-does-not-answer).
 - `up` keeps the device's data, so after a `test` it serves what the last scenario left. Run
   `reset` first for a fresh install.
 - **Deep links.** `open` hands a URL to the device, and the app receives it in its own
@@ -870,6 +949,66 @@ without a map that has a catalog), a `headless.json` that is
   a non-ok `exec` response, an `exec` command the command line rejects (`exec frob`,
   `exec --format dot state`), a refused handshake.
 
+### An app that does not answer
+
+The tool waits up to the **step timeout** for the answer to each command it sends: a scenario
+step, an `exec`, the reads around `open`. The default is **660 s**: a `wait` may run for 600 s,
+the most a session accepts, and must still end in the app, with its own `timeout` response, so
+the tool waits a minute longer than that. The default is deliberately not lower: a long `wait`
+or a slow action that passes today would start to fail.
+
+An app that hangs therefore costs 11 minutes per step, unless the project says how long its
+slowest step is: `"stepTimeout": 60` in `headless.json`, or `--step-timeout 60` on `test` or
+`exec` for one run. Keep it above the longest `wait` timeout and the slowest action the
+scenarios use: a command still running in a working app when it passes fails the same way.
+`test` prints a `note:` under a scenario whose `wait` step is given as long as the step timeout
+or longer. When it passes, the step fails with what the tool knows:
+
+```
+  ✗ steps[1] perform hang
+❌ hang
+   steps[1]: the app on headlesskit-counter-a did not answer `perform hang` within 10 s, and the connection stayed open: the process is running. Either its main thread is blocked (a deadlock, a synchronous wait, a loop that does not end), or the command is still waiting in the app for something that has not happened (a handler's `await` that does not return)
+     to see which, sample the process while it is still running: sample 62279 3
+     a blocked main thread shows in `com.apple.main-thread`, the first in the call graph; one that is idle there means something else is being waited for. `headless test` terminates the app when the scenario ends: to keep it, run `headless up`, send the command with `headless exec`, then sample
+```
+
+- **Open and silent is not a crash.** An app that exits closes its connection, and the step
+  fails at once, as a closed or failed connection. A timeout means the process is alive. It
+  does not say why it is silent. The session runs on the main actor, so an app whose main
+  thread is blocked answers nothing, a `state` included; a handler that awaits something that
+  never happens leaves the main thread idle and its own command unanswered. The sample tells
+  the two apart.
+- **The first line says what was being waited for.** The limit covers each wait of a command:
+  for the connection, for the hello when the command has to connect first, for the request to
+  be written, and for the response. Only the last reads "did not answer `<command>`". The
+  others say the command was not sent: `accepted a connection but did not answer the hello`,
+  `stopped reading: … could not be sent whole`, `no connection … was made`.
+- **`sample` reads it.** A Simulator app is a process of the Mac, so the Mac's own
+  `sample <pid> <seconds>` works on it, with no `simctl`. The call graph of
+  `com.apple.main-thread` shows the frame it waits in.
+- **`test` has terminated the app by the time you read the failure.** Start it with `up`, send
+  the same command with `exec --step-timeout 10 …`, and sample while it hangs or after `exec`
+  gave up: `up` leaves the app running. `exec` did not launch the app and knows no pid, so the
+  command it prints finds the process by the device's path and the app's executable:
+  `sample $(pgrep -f '<device UDID>/.*\.app/<executable>( |$)') 3`. When the tool cannot name
+  the executable either (the build is gone), it prints no command, only how to find the pid: a
+  pattern without the executable would match any app on the device.
+- **`open` fails the same way.** Its read before the link and its read after it have the step
+  timeout and the same text; an app that is only silent is not terminated.
+- **Each teardown step waits again.** The run's steps stop at the first failure, but teardown
+  still runs. The tool dropped the connection when the step timed out, so each teardown step
+  for that installation connects again and waits out the timeout once more while the app stays
+  blocked.
+- **A launch has its own deadline, not the step timeout.** `up` and each scenario launch wait
+  120 s for the app to publish its endpoint and answer the hello, however short or long the
+  step timeout is. An app that accepted the connection and never answered the hello fails the
+  launch when those 120 s have passed:
+  `published its endpoint and accepted a connection, but did not answer the hello within the 120 s a launch has`,
+  with the `sample` command; the failed launch leaves the app running, so it can be sampled.
+- A `HeadlessProject` of your own returns `stepTimeout`; a `HeadlessClient` of your own takes
+  the limit per command, `send(_:timeout:)`, or for all of them, `requestTimeout:`
+  ([docs/API.md](docs/API.md#driving-it-in-process-inprocessdriver)).
+
 ### headless.json
 
 Relative paths resolve against the file's directory; an unknown key is an error.
@@ -881,7 +1020,8 @@ Relative paths resolve against the file's directory; an unknown key is an error.
 | `bundleIdentifier` | `CFBundleIdentifier` from the app's Info.plist | The app to launch. |
 | `devicePrefix` | `headless-` | Names every device the tool uses; must end with `-`. |
 | `scenarios` | `HeadlessScenarios` | The directory `test` reads. |
-| `launch` | none: a launch uses only its own block | The project-wide launch block, the same shape as a scenario's: `arguments`, `environment`, `privacy`, `stage`. Every launch starts from it: `up`, `up --launch`, each scenario's installations, relaunches. See below. |
+| `launch` | none: a launch uses only its own block | The project-wide launch block, the same shape as a scenario's: `arguments`, `environment`, `privacy`, `stage`. Every launch starts from it: `up`, `up --launch`, `test --launch`, each scenario's installations, relaunches. See below. |
+| `stepTimeout` | `660` | Seconds the tool waits for the app to answer one command, a number above 0: each scenario step, each `exec`, the reads around `open`. `test --step-timeout` and `exec --step-timeout` replace it for one run. Keep it above the longest `wait` timeout and the slowest action; see [An app that does not answer](#an-app-that-does-not-answer). |
 | `map` | none: the route checks before a run are skipped | A checked-in copy of the navigation map the app declares (`{"routes": […]}`), written with `exec --format declaration map > HeadlessMap.json`. `test` and `test --lint` check every route the scenarios name against it before anything is built, and, when it has a catalog, every `perform`'s action and arguments. Regenerate it when the adapter's map changes. |
 
 A launch block takes `arguments` for the app, `environment`, variables for the app's process,
@@ -904,7 +1044,24 @@ project's entries, and a scenario that wants none of them writes `"stage": {}`. 
 stops the copying; it does not erase what an earlier launch staged on a device that kept its
 data. The project's block is checked when `headless.json` is read, before anything is built.
 `up` prints the block a launch used as `launch` in its JSON, with `environment` as the
-variables' names, never their values.
+variables' names, never their values. `test --launch <file>` puts one more block between the
+two, for one run: project < `--launch` < scenario, by the same rule
+([Drive it from the command line](#drive-it-from-the-command-line)).
+
+**Pin the locale.** A device the tool creates takes the Mac's language and region, so on a Mac
+with a European region a price reads `1.000.000,00 €`, and a scenario that expects
+`€1,000,000.00` passes on one machine and fails on the next. Pin both in the project-wide
+block, where every launch gets them:
+
+```json
+{ "app": "…", "launch": { "arguments": ["-AppleLocale", "en_US", "-AppleLanguages", "(en)"] } }
+```
+
+`-AppleLocale` takes a locale identifier. `-AppleLanguages` takes a list, and the parentheses
+are part of the value: `"(en)"`. With this pair the same price reads `€1,000,000.00`. (In the
+one run made, on the iOS 27.0 Simulator, a bare `"en"` left the device's first language as it
+was.) A scenario that states its own `arguments` replaces
+the project's whole, so it restates the two.
 
 Two things a `build` argv may need. A build with a build-tool plugin (the SwiftLint plugin, say)
 fails at "Validate plug-in" in a non-interactive build without `-skipPackagePluginValidation`. And
@@ -925,6 +1082,8 @@ closure that writes into the app's data container before every launch.
 the app. `build(destination:)` runs your build; call `destination()` only when you need the
 device, since it may create one. `willInstall` runs before every install,
 `validateWorkingDirectory` before every command, and `invocation` names the tool in hints.
+`stepTimeout` is how long the tool waits for one answer, 660 s by default; `test` and `exec`
+take `--step-timeout` whatever the project.
 
 ```swift
 do {
@@ -1035,7 +1194,7 @@ version, so they hold at both. CI runs it again on the pushed tag.
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 513 tests, none skipped
+scripts/test.sh                     # swift test, at least 536 tests, none skipped
 scripts/check-example.sh            # builds CounterApp and runs its scenarios in the Simulator: view-free and -headlessViews live
 scripts/check-example.sh UIKitCounterApp             # the same for the UIKit example
 scripts/check-example-footprint.sh                   # builds CounterApp in Debug and Release; checks the Release footprint
