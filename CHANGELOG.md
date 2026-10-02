@@ -35,6 +35,16 @@ any unknown key is.
   the handler, and `test --lint` refuses a literal one when the map has a catalog. On the wire
   it is `"minLength"`, dropped by a client that cannot read it; a map file must read it whole.
   Regenerate a checked-in map after adding one, as after any declaration change.
+- **Deep links.** A scenario step `{"openURL": "shell://reset-password?token=${t}"}` and the
+  command `headless open <url>` hand a URL to the installation's device with `simctl openurl`,
+  so the app's own `onOpenURL` or scene delegate receives it and the adapter needs no action.
+  For a running app only: the step and the command first check that the app answers, and a link
+  that would start the app is refused. `InstallationLauncher` gains
+  `openURL(_:installation:)`, with a default implementation that fails the step as unsupported,
+  and `Step` an initializer that takes `openURL`. Every message names the link with its query
+  values and fragment replaced by `…`. The lint checks the URL's `${…}` captures and takes the
+  app to be on any route after the step. `Examples/CounterApp` claims the `counter` scheme and
+  has a `links` scenario.
 
 ## 1.1.0 (2026-10-02)
 

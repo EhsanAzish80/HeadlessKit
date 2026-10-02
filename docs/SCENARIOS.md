@@ -115,7 +115,7 @@ argument fails `test` and `up` before anything is built or launched.
 
 ## Steps
 
-A step does at most one command (`goto`, `perform`, `wait` or `relaunch`), then checks its
+A step does at most one command (`goto`, `perform`, `wait`, `relaunch` or `openURL`), then checks its
 `expect` list against the response, then takes its `capture`s. A step with no command reads the
 current screen (a `state` command) and checks that.
 
@@ -127,6 +127,7 @@ current screen (a `state` command) and checks that.
 | `perform` | An object: `action`, the action's name; `arguments`, an object of argument values (optional). |
 | `wait` | An object: `condition`, the condition's name; `arguments`, an object (optional); `timeout`, in seconds (optional). |
 | `relaunch` | `true`: quit the installation's app and launch it again with its data. |
+| `openURL` | A URL to open in the running app, as a deep link arrives. |
 | `expect` | Expectations the response must meet; see below. |
 | `capture` | Variable name to JSON pointer: values to keep for later steps. |
 | `bestEffort` | Teardown only: a failure is a warning, not a failed run. |
@@ -175,6 +176,41 @@ at most 600; without it the app's default applies (30 s).
 
 The app is terminated and launched again, without reinstalling, with its data. Its response is
 the screen after the launch. See [The run](#the-run) for what the termination does not do.
+
+### openURL
+
+```json
+{ "on": "a", "openURL": "counter://settings?step=${count}" },
+{ "on": "a", "wait": { "condition": "route", "arguments": { "route": "settings" } },
+  "expect": [ { "equals": { "pointer": "/state/step", "value": 2 } } ] }
+```
+
+Hands the URL to the installation's device (`simctl openurl`), which opens it in the app that
+claims its scheme. The app receives it where it receives any link: SwiftUI's `onOpenURL`, or the
+scene delegate's `scene(_:openURLContexts:)`. The adapter needs no action for it, so the scenario
+tests the app's real link handling, not a copy of it. `${…}` is substituted, as in any string.
+
+- **Follow it with a `wait`.** The step returns once the link is handed over, and answers with
+  the screen as it is then, which is usually the screen before the app acted. Its own `expect`
+  is checked against that response; expect the landing on the `wait` after it.
+- **A running app only.** The step first reads the app's state, and fails without opening
+  anything when the app does not answer. A link that starts the app (a cold start) is not
+  supported: `openurl` on a stopped app launches it without the headless arguments, so nothing
+  would be serving. Launch first, then open.
+- **Custom schemes.** `myapp://…` needs only the scheme in the app's `CFBundleURLTypes`. A
+  universal link (`https://…`) depends on the domain association and is not promised to reach
+  the app.
+- **In a SwiftUI app, attach `onOpenURL` after `.headless`**, or on a view that `.headless` does
+  not replace. A modifier inside the replaced view goes with it, and the link reaches nothing.
+- The URL must have a scheme and is opened as written: one that would need its characters
+  encoded first is refused, when the file is checked for a literal and when the step runs for
+  one with `${…}`.
+- **What is printed.** A link carries tokens, so the output, a failure and `--report` name it
+  with every query value and the fragment replaced by `…`: `openURL shell://reset-password?token=…`.
+  `simctl`'s own error is quoted the same way.
+
+A launcher of your own delivers the link in `InstallationLauncher.openURL(_:installation:)`; the
+default implementation fails the step as unsupported. A launcher that wraps another forwards it.
 
 ### expect
 
@@ -260,7 +296,7 @@ pointer is the whole document. Array indices are canonical: `/actions/01` addres
 ## Variables
 
 Any string in a command (the `goto` route, the `perform` action and argument values, the `wait`
-condition and argument values) or in an expectation's `route`, `notRoute`, `equals` value or
+condition and argument values, the `openURL` link) or in an expectation's `route`, `notRoute`, `equals` value or
 `matches` pattern may use (an `error` code is compared as written):
 
 - `${name}`: a variable an earlier step captured. A string that is exactly `${name}` takes the
@@ -375,8 +411,8 @@ All 1 scenario(s) passed.
 Each step is one line: `<mark> <phase>[<index>] ["<name>"] <command>`, then
 `: <origin> → <route>` when a handler ran (from the response's `execution` and `route`),
 `→ <route>` when none did, or nothing when the app did not answer. The command is as the scenario
-writes it (`perform set-step`, `goto settings`, `wait route`, `relaunch`, `state`), with `${…}`
-unresolved; a `goto` adds `via <action>` when the action's name is not the route's. A step that
+writes it (`perform set-step`, `goto settings`, `wait route`, `relaunch`, `openURL counter://settings?step=…`,
+`state`), with `${…}` unresolved and a link's query values left out; a `goto` adds `via <action>` when the action's name is not the route's. A step that
 expected an error and got it ends with the code: `… → country (actionFailed, as expected)`. Marks: `✓`
 passed, `–` skipped because `unless` held, `⚠︎` a best-effort failure, `✗` a failure. A failed
 scenario prints `❌ <name>` and each failure indented beneath it. The last line counts the

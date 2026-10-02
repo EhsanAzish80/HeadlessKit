@@ -17,7 +17,7 @@ import HeadlessScenario
 /// Every device it uses is named `<devicePrefix><installation>`; it never touches any other.
 public enum HeadlessTool {
 
-	/// Runs one command line (without the program name): `build`, `up`, `exec`, `down`, `reset`,
+	/// Runs one command line (without the program name): `build`, `up`, `exec`, `open`, `down`, `reset`,
 	/// `test`, or `help`/`-h`/`--help`. Prints results to stdout; never prints errors and never
 	/// exits: it throws.
 	///
@@ -115,6 +115,8 @@ public enum HeadlessTool {
 				write(JSONValue.object(printed).jsonString)
 			case .exec(let installation, let format, let noActions, let parsed):
 				try await exec(installation: installation, format: format, noActions: noActions, parsed: parsed)
+			case .open(let installation, let url):
+				try await open(url, installation: installation)
 			case .down(let installation):
 				let simulator = try simulator(installation)
 				try simulator.terminate()
@@ -176,6 +178,22 @@ public enum HeadlessTool {
 				write(HeadlessExecFormat.orderedJSON(response.document, omitting: noActions ? ["actions"] : []))
 			}
 			if response.ok == false { throw Reported() }
+		}
+
+		/// `open`: the link goes to a headless app that answers, and to no other. `simctl openurl`
+		/// starts a stopped app, and it would start without headless mode: a link that launches the
+		/// app is not supported, so one is refused here before the device sees it.
+		private func open(_ url: URL, installation: String) async throws {
+			let simulator = try simulator(installation)
+			let client = HeadlessClient(endpoint: try simulator.readEndpoint())
+			do {
+				_ = try await client.send(.state)
+			} catch {
+				await client.close()
+				throw HeadlessUsageError("the app on \(simulator.deviceName) did not answer (\(error)); `open` delivers a URL only to a running headless app, and a link that starts the app is not supported: run `\(project.invocation) up` first")
+			}
+			await client.close()
+			try simulator.openURL(url)
 		}
 
 		private func test(

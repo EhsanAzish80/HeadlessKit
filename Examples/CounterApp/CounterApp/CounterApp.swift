@@ -28,6 +28,17 @@ final class Counter {
 	func setStep(_ value: Int) { step = min(max(value, Self.steps.lowerBound), Self.steps.upperBound) }
 	func openSettings() { isShowingSettings = true }
 	func closeSettings() { isShowingSettings = false }
+
+	/// A deep link: `counter://settings` shows the settings, and `counter://settings?step=3` sets
+	/// the step first. Any other URL is ignored.
+	func open(_ url: URL) {
+		guard url.scheme == "counter", url.host() == "settings" else { return }
+		let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+		if let step = items?.first(where: { $0.name == "step" })?.value.flatMap(Int.init) {
+			setStep(step)
+		}
+		openSettings()
+	}
 }
 
 struct CounterView: View {
@@ -71,11 +82,15 @@ struct CounterApp: App {
 
 	var body: some Scene {
 		WindowGroup {
+			// After `.headless`, so the link reaches the model in a headless launch too: `.headless`
+			// replaces the view it is applied to, and a modifier inside that view would go with it.
 			#if DEBUG
 			CounterView(counter: counter)
 				.headless { counter }
+				.onOpenURL(perform: counter.open)
 			#else
 			CounterView(counter: counter)
+				.onOpenURL(perform: counter.open)
 			#endif
 		}
 	}

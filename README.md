@@ -628,12 +628,13 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
 | `build` | Runs the project's build for installation `a`'s device. |
 | `up` | Installs and launches the headless app on an installation's device, keeping its data. Prints one JSON object: `device`, `endpoint` (`host:port`, never the token), `protocolVersion`, `routes` (how many the app declares) and `metadata` (the app's handshake metadata). With a `headless.json` whose launch block is not empty, also `launch`: the block the launch used, with `environment` as the variables' names only. |
 | `exec <command>` | Sends one command to a running app and prints the JSON response on one line: `help`, `state`, `actions`, `map`, `goto <route>`, `perform <action> [k=v…]`, `wait <condition> [k=v…] [timeout=s]`; `wait route <name>` is short for `wait route route=<name>`. `perform` takes only an action the current screen offers (`state` lists them); `goto` first. |
+| `open <url>` | Opens a URL in the running app, as a deep link arrives (`simctl openurl` on the installation's device). Prints nothing; follow with `exec wait route <name>`. |
 | `down` | Quits the app and shuts the device down, keeping its data. |
 | `reset` | Erases the device: the next launch is a fresh install. |
 | `test [file…]` | Builds, then runs each scenario on freshly erased devices. With no files, every `*.json` in the scenarios directory, sorted by name. |
 | `help` | Prints the commands and options; so do `-h` and `--help`. |
 
-- `--state <name>` (`up`, `exec`, `down`, `reset`) names the installation; default `a`. Names are
+- `--state <name>` (`up`, `exec`, `open`, `down`, `reset`) names the installation; default `a`. Names are
   1 to 40 lowercase letters, digits or `-`.
 - `--app-moves oneHop|off` (`up`, `test`): `off` accepts only declared transitions, to audit the
   navigation map. The default run is the gate.
@@ -648,6 +649,14 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
   replaces the project's; a field it leaves out is the project's.
 - `up` keeps the device's data, so after a `test` it serves what the last scenario left. Run
   `reset` first for a fresh install.
+- **Deep links.** `open` hands a URL to the device, and the app receives it in its own
+  `onOpenURL` or scene delegate: `headless open 'counter://settings?step=3'`, then
+  `headless exec wait route settings`. The adapter needs no action for it. `open` works only on
+  an app that `up` is serving and answers: a link that starts the app is refused, since the
+  device would launch it without headless mode. Errors name the link with its query values
+  replaced by `…`. In a scenario the same thing is the step `openURL`; see
+  [docs/SCENARIOS.md](docs/SCENARIOS.md#openurl), which also says where `onOpenURL` must go in a
+  SwiftUI app.
 - **A launch that exits.** When the app exits before it listens, `up` and `test` say why: the last
   20 lines of the app's standard error (a dyld error and a `fatalError`'s text land there), then
   the path of the newest crash report for the app's executable (the launched process's, when the

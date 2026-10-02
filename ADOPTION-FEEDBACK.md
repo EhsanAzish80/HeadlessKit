@@ -910,7 +910,7 @@ S2-7. [scenario] [minor] No way to deliver a deep link, and the UIKit doc does n
   internal), then waits for the presented controller.
 - Suggested fix: a recipe in UIKIT.md (call the scene delegate's handler from an action), or a host
   step that runs `simctl openurl` on the installation's device.
-Status: open, design (delivering a deep link in a scenario).
+Status: fixed in 1.2.0 (the scenario step `openURL` and `headless open <url>` deliver the link with `simctl openurl` to a running app; a link that starts the app is not supported).
 
 S2-8. [API] [minor] `Route` collides with an app type of the same name
 - Needed: `var route: Route` in a screen.

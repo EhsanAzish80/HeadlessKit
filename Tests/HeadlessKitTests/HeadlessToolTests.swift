@@ -136,6 +136,19 @@ final class HeadlessToolCommandTests: XCTestCase {
 		XCTAssertEqual(try parse(["build"]), .build)
 	}
 
+	func testOpenTakesOneURLWithASchemeAndTheInstallation() throws {
+		let url = try XCTUnwrap(URL(string: "shell://reset-password?token=abc"))
+		XCTAssertEqual(try parse(["open", "shell://reset-password?token=abc"]), .open(installation: "a", url: url))
+		XCTAssertEqual(try parse(["open", "--state", "b", "shell://reset-password?token=abc"]), .open(installation: "b", url: url))
+		XCTAssertEqual(try parse(["open", "shell://reset-password?token=abc", "--state=b"]), .open(installation: "b", url: url))
+		XCTAssertEqual(try parse(["open", "--help"]), .help)
+		assertUsageError(["open"], containing: "usage: open <url> [--state <name>]")
+		assertUsageError(["open", "a://b", "c://d"], containing: "usage: open <url>")
+		assertUsageError(["open", "reset-password?token=s3cret"], containing: "open expects a URL with a scheme, such as myapp://settings; got 'reset-password?token=…'")
+		assertUsageError(["open", "a://b", "--format", "dot"], containing: "unknown option '--format'")
+		assertUsageError(["teleport"], containing: "use build, up, exec, open, down, reset, test or help")
+	}
+
 	func testUnknownOptionsMissingValuesAndStrayArgumentsAreUsageErrors() {
 		assertUsageError(["down", "--bogus"], containing: "unknown option '--bogus'")
 		assertUsageError(["down", "--bogus=1"], containing: "unknown option '--bogus'")
@@ -983,6 +996,10 @@ final class HeadlessSimulatorTests: XCTestCase {
 		func terminate(installation: String) async throws {
 			await (drivers.removeValue(forKey: installation) as? HeadlessClient)?.close()
 			try await base.terminate(installation: installation)
+		}
+
+		func openURL(_ url: URL, installation: String) async throws {
+			try await base.openURL(url, installation: installation)
 		}
 	}
 
@@ -1887,6 +1904,87 @@ final class HeadlessSimulatorTests: XCTestCase {
 			XCTAssertEqual(HeadlessTool.exitCode(for: error), 64, "\(error)")
 			XCTAssertEqual(HeadlessTool.message(for: error), "the app on headless-a is not running; run `headless up` first")
 		}
+	}
+
+	// MARK: Deep links
+
+	/// `open` hands the URL to the installation's own device, once the app has answered.
+	func testOpenHandsTheURLToTheInstallationsDeviceOnceTheAppAnswers() async throws {
+		let (processes, app) = try await launchingProcesses()
+		_ = try processes.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
+		let output = OutputLines()
+		try await HeadlessTool.run(["open", "counter://drawer?from=test"], project: ToolTestProject(app: app), environment: environment(processes, output))
+		XCTAssertEqual(processes.simctl.last, ["openurl", Self.udid, "counter://drawer?from=test"])
+		XCTAssertEqual(output.lines, [], "nothing to print: the app acts on the link afterwards")
+		XCTAssertFalse(processes.calls.contains { $0.contains("OTHER") || $0.contains("UDID-B") }, "another device is never touched")
+		// The connection `open` checked with is closed again: the app takes the next client.
+		try await HeadlessTool.run(["exec", "state"], project: ToolTestProject(app: app), environment: environment(processes, output))
+	}
+
+	/// A link would start a stopped app without headless mode, so `open` refuses before the device
+	/// sees it: a device that is gone, an app never launched, and an app that no longer answers.
+	func testOpenRefusesAnAppThatIsNotRunningWithoutTouchingTheLink() async throws {
+		func refusal(_ processes: FakeProcesses, project: ToolTestProject) async -> String {
+			do {
+				try await HeadlessTool.run(["open", "counter://drawer?token=s3cret"], project: project, environment: environment(processes))
+				XCTFail("open reached an app that is not running")
+				return ""
+			} catch {
+				XCTAssertEqual(HeadlessTool.exitCode(for: error), 64, "\(error)")
+				XCTAssertFalse(processes.simctl.contains { $0.first == "openurl" }, "\(processes.simctl)")
+				return "\(error)"
+			}
+		}
+		let missing = await refusal(FakeProcesses { _ in deviceList([]) }, project: ToolTestProject(app: directory))
+		XCTAssertEqual(missing, "headless-a does not exist; run `headless up` first")
+
+		let (processes, app) = try await launchingProcesses()
+		let neverLaunched = await refusal(processes, project: ToolTestProject(app: app))
+		XCTAssertEqual(neverLaunched, "the app on headless-a is not running; run `headless up` first")
+
+		_ = try processes.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
+		server?.stop()
+		server = nil
+		let gone = await refusal(processes, project: ToolTestProject(app: app))
+		XCTAssertTrue(gone.hasPrefix("the app on headless-a did not answer ("), gone)
+		XCTAssertTrue(gone.hasSuffix("`open` delivers a URL only to a running headless app, and a link that starts the app is not supported: run `headless up` first"), gone)
+		XCTAssertFalse(gone.contains("s3cret"), gone)
+	}
+
+	/// `simctl`'s failure names its whole command line, the link included: its query values are
+	/// left out of what the tool reports.
+	func testAFailedOpenReportsSimctlsErrorWithoutTheLinksQueryValues() async throws {
+		let (launching, app) = try await launchingProcesses()
+		_ = try launching.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
+		let processes = FakeProcesses { arguments in
+			guard arguments.dropFirst().first == "openurl" else { return try launching.run(executable: "/usr/bin/xcrun", arguments: arguments) }
+			throw SystemProcesses.Failed(description: "/usr/bin/xcrun \(arguments.joined(separator: " ")) failed: The operation couldn’t be completed. (OSStatus error -10814.)")
+		}
+		do {
+			try await HeadlessTool.run(["open", "nobody://reset?token=s3cret#frag"], project: ToolTestProject(app: app), environment: environment(processes))
+			XCTFail("a failed openurl passed")
+		} catch {
+			XCTAssertEqual(HeadlessTool.exitCode(for: error), 1)
+			XCTAssertEqual("\(error)", "headless-a could not open nobody://reset?token=…#…: /usr/bin/xcrun simctl openurl UDID-A nobody://reset?token=…#… failed: The operation couldn’t be completed. (OSStatus error -10814.)")
+		}
+	}
+
+	/// A scenario's `openURL` reaches the simulator launcher's device, and prints without its values.
+	func testAScenariosOpenURLRunsOnItsInstallationsDeviceAndPrintsRedacted() async throws {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		let file = directory.appendingPathComponent("link.json")
+		try Data(#"""
+		{ "schemaVersion": 1, "name": "link", "installations": { "a": {} },
+		  "steps": [ { "name": "reset link", "openURL": "counter://reset?token=s3cret" } ] }
+		"""#.utf8).write(to: file)
+		let output = OutputLines()
+		var environment = environment(processes, output)
+		environment.scenarioLauncher = ClosingLauncher(base: SimulatorLauncher(project: ToolTestProject(app: app), environment: environment, appMoves: .oneHop))
+		try await HeadlessTool.run(["test", "--no-build", file.path], project: ToolTestProject(app: app), environment: environment)
+		XCTAssertEqual(processes.simctl.filter { $0.first == "openurl" }, [["openurl", Self.udid, "counter://reset?token=s3cret"]])
+		XCTAssertEqual(output.lines.filter { $0.hasPrefix("  ") }, [#"  ✓ steps[0] "reset link" openURL counter://reset?token=… → home"#])
+		XCTAssertFalse(output.lines.joined().contains("s3cret"), "\(output.lines)")
 	}
 
 	/// On a booted device a failed container lookup is not "not running": its own error is reported.

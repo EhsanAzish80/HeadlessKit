@@ -123,6 +123,9 @@ package enum ScenarioLint {
 			strings.append(wait.condition)
 			add(.object(wait.arguments))
 		}
+		if let url = step.openURL {
+			strings.append(url)
+		}
 		for expectation in step.expect + (step.unless ?? []) {
 			switch expectation {
 			case .route(let route), .notRoute(let route): strings.append(route.rawValue)

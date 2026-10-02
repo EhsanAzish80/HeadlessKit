@@ -370,6 +370,21 @@ struct HeadlessSimulator: Sendable {
 		return try HeadlessEndpoint.read(from: file)
 	}
 
+	/// Hands `url` to the device, which opens it in the app that claims its scheme: `simctl openurl`.
+	/// For a running app only, which the caller has checked: a stopped one would be started by the
+	/// link, without headless mode. A failure names the link with its query values and fragment
+	/// left out, in `simctl`'s own words too.
+	func openURL(_ url: URL) throws {
+		guard let udid = try existingDevice() else {
+			throw HeadlessUsageError("\(deviceName) does not exist; run `\(project.invocation) up` first")
+		}
+		do {
+			try simctl(["openurl", udid, url.absoluteString])
+		} catch {
+			throw Failure(description: "\(deviceName) could not open \(HeadlessOpenURL.redacted(url.absoluteString)): \(HeadlessOpenURL.redacting(url, in: "\(error)"))")
+		}
+	}
+
 	func terminate() throws {
 		guard let udid = try existingDevice() else { return }
 		// Not running is fine; so is a build whose identifier cannot be read, as `down` then shuts the
@@ -584,6 +599,10 @@ struct SimulatorLauncher: InstallationLauncher {
 
 	func terminate(installation: String) async throws {
 		try HeadlessSimulator(installation: installation, project: project, environment: environment).terminate()
+	}
+
+	func openURL(_ url: URL, installation: String) async throws {
+		try HeadlessSimulator(installation: installation, project: project, environment: environment).openURL(url)
 	}
 }
 

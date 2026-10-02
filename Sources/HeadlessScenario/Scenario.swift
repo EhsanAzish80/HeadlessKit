@@ -110,7 +110,11 @@ public struct Scenario: Codable, Sendable, Equatable {
 			for (index, step) in list.enumerated() {
 				var messages: [String] = []
 				if step.actionCount > 1 {
-					messages.append("a step does at most one of goto, perform, wait, relaunch")
+					messages.append("a step does at most one of goto, perform, wait, relaunch, openURL")
+				}
+				// A literal only: one with a `${…}` is read when the step runs.
+				if let url = step.openURL, url.contains("${") == false, HeadlessOpenURL.url(url) == nil {
+					messages.append("openURL is not a URL with a scheme: \(HeadlessOpenURL.redacted(url))")
 				}
 				if step.bestEffort, phase != "teardown" {
 					messages.append("bestEffort is only allowed in teardown")
@@ -250,6 +254,10 @@ public struct Step: Codable, Sendable, Equatable {
 	public let wait: Wait?
 	/// Quit the installation and launch it again with the same data, as a user reopening the app.
 	public let relaunch: Bool
+	/// A URL to open in the running installation, as the system delivers a deep link: the app's own
+	/// `onOpenURL` or scene delegate receives it. The step answers with the screen as it is right
+	/// after the hand-over, which may be before the app has acted on the link: follow with a `wait`.
+	public let openURL: String?
 	public let expect: [Expectation]
 	/// Variable name → JSON pointer into this step's response document.
 	public let capture: [String: String]
@@ -286,18 +294,41 @@ public struct Step: Codable, Sendable, Equatable {
 		self.perform = perform
 		self.wait = wait
 		self.relaunch = relaunch
+		self.openURL = nil
 		self.expect = expect
 		self.capture = capture
 		self.bestEffort = bestEffort
 		self.unless = unless
 	}
 
+	/// A step that opens `openURL` in the running installation; see ``openURL``.
+	public init(
+		name: String? = nil,
+		on: String? = nil,
+		openURL: String,
+		expect: [Expectation] = [],
+		capture: [String: String] = [:],
+		bestEffort: Bool = false
+	) {
+		self.name = name
+		self.on = on
+		self.goto = nil
+		self.perform = nil
+		self.wait = nil
+		self.relaunch = false
+		self.openURL = openURL
+		self.expect = expect
+		self.capture = capture
+		self.bestEffort = bestEffort
+		self.unless = nil
+	}
+
 	var actionCount: Int {
-		[goto != nil, perform != nil, wait != nil, relaunch].filter { $0 }.count
+		[goto != nil, perform != nil, wait != nil, relaunch, openURL != nil].filter { $0 }.count
 	}
 
 	private enum CodingKeys: String, CodingKey, CaseIterable {
-		case name, on, goto, perform, wait, relaunch, expect, capture, bestEffort, unless
+		case name, on, goto, perform, wait, relaunch, openURL, expect, capture, bestEffort, unless
 	}
 
 	public init(from decoder: Decoder) throws {
@@ -309,6 +340,7 @@ public struct Step: Codable, Sendable, Equatable {
 		perform = try container.decodeIfPresent(Perform.self, forKey: .perform)
 		wait = try container.decodeIfPresent(Wait.self, forKey: .wait)
 		relaunch = try container.decodeIfPresent(Bool.self, forKey: .relaunch) ?? false
+		openURL = try container.decodeIfPresent(String.self, forKey: .openURL)
 		expect = try container.decodeIfPresent([Expectation].self, forKey: .expect) ?? []
 		capture = try container.decodeIfPresent([String: String].self, forKey: .capture) ?? [:]
 		bestEffort = try container.decodeIfPresent(Bool.self, forKey: .bestEffort) ?? false
@@ -323,6 +355,7 @@ public struct Step: Codable, Sendable, Equatable {
 		try container.encodeIfPresent(perform, forKey: .perform)
 		try container.encodeIfPresent(wait, forKey: .wait)
 		if relaunch { try container.encode(true, forKey: .relaunch) }
+		try container.encodeIfPresent(openURL, forKey: .openURL)
 		if expect.isEmpty == false { try container.encode(expect, forKey: .expect) }
 		if capture.isEmpty == false { try container.encode(capture, forKey: .capture) }
 		if bestEffort { try container.encode(true, forKey: .bestEffort) }
