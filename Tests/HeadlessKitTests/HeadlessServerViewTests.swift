@@ -333,6 +333,8 @@ final class HeadlessServerViewTests: XCTestCase {
 	}
 
 	func testStartsOnce_whenStartedAgainOrConcurrently() async throws {
+		var notes: [String] = []
+		controller.note = { notes.append($0) }
 		let first = Task { await controller.start(configuration(counter)) }
 		let second = Task { await controller.start(configuration(counter)) }
 		await first.value
@@ -343,6 +345,32 @@ final class HeadlessServerViewTests: XCTestCase {
 		XCTAssertEqual(made, 1, "the application is made once")
 		XCTAssertTrue(controller.server === server, "no second server")
 		XCTAssertEqual(statuses.count, 2, "starting and listening, once")
+		XCTAssertEqual(notes, ["HeadlessKit: already serving; a later headless entry was ignored"], "two later entries, one line")
+		XCTAssertEqual(controller.status, statuses.last, "the note is not a status: the server that runs is not failing")
+	}
+
+	/// A different entry that comes second is ignored whole: its application is never made and its
+	/// `onStatus` never called, and nothing is published for the host. The console line is all.
+	func testALaterEntryIsIgnoredSilentlyButForOneConsoleLine() async throws {
+		var notes: [String] = []
+		controller.note = { notes.append($0) }
+		await controller.start(configuration(counter))
+		XCTAssertEqual(notes, [], "the first entry is not noted")
+		var lateStatuses: [HeadlessStatus] = []
+		var lateMade = 0
+		let late = HeadlessController.Configuration(
+			appMoves: .oneHop,
+			endpointFile: directory.appendingPathComponent("late/endpoint.json"),
+			onStatus: { lateStatuses.append($0) },
+			application: { lateMade += 1; return CounterApp() }
+		)
+		await controller.start(late)
+		await controller.start(late)
+		XCTAssertEqual(lateMade, 0)
+		XCTAssertEqual(lateStatuses, [], "no status for the entry that was ignored")
+		XCTAssertEqual(notes, [HeadlessController.ignoredEntryNote], "once per process")
+		XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("late").path), "nothing published for it")
+		guard case .listening = controller.status else { return XCTFail("still serving the first: \(controller.status)") }
 	}
 
 	func testAnEndpointThatCannotBePublishedIsAFinalFailure() async throws {
