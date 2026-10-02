@@ -63,8 +63,9 @@ enum HeadlessCrashReport {
 	/// The newest report of `executable` in `directory` (`isReportName`) modified at or after `since`,
 	/// to the second: a file system may keep no finer time than that.
 	///
-	/// When `pid`, the launched process, is known, a report that names another process is not this
-	/// launch's and is passed over; one that names no process is taken by its time alone.
+	/// When `pid`, the launched process, is known, only a report that names that process is this
+	/// launch's: one that names another, or none it can read yet, is passed over. Without a `pid` a
+	/// report is taken by its time alone.
 	static func newest(in directory: URL, executable: String, since: Date, pid: Int32? = nil) -> URL? {
 		let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
 		let earliest = since.timeIntervalSince1970.rounded(.down)
@@ -79,8 +80,10 @@ enum HeadlessCrashReport {
 			}
 			.sorted { $0.1 > $1.1 }
 			.first { candidate in
-				guard let pid, let reported = processIdentifier(in: candidate.0) else { return true }
-				return reported == pid
+				guard let pid else { return true }
+				// A report that names no process, or is still being written, is not known to be this
+				// launch's: passed over, and the bounded wait goes on.
+				return processIdentifier(in: candidate.0) == pid
 			}
 			// Under `directory` as it was given: a listing may spell the same path differently.
 			.map { directory.appendingPathComponent($0.0.lastPathComponent) }

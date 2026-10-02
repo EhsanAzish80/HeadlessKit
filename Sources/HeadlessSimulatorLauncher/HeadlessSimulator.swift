@@ -222,7 +222,8 @@ struct HeadlessSimulator: Sendable {
 					// Not the device settling, so perhaps the redirection: another Xcode may resolve
 					// its path differently. Once more without it; this launch then has no standard
 					// error to show. A failure of that attempt is the one reported, and retried.
-					environment.write("  launch on \(deviceName) failed with the app's standard error redirected; trying without: \(error)")
+					// Not on stdout: `up` prints one JSON object there.
+					environment.writeError("  launch on \(deviceName) failed with the app's standard error redirected; trying without: \(error)")
 					removeEndpointFile(udid: udid, bundleIdentifier: bundleIdentifier)
 					output = try run(redirects: [])
 					kept = nil

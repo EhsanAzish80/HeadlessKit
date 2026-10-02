@@ -597,6 +597,8 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
   Neither is printed when there is nothing to read; the hint to check the launch arguments and
   the device log always is. The standard error of a headless launch goes to
   `tmp/headless-launch/stderr.log` in the device's data directory and is replaced on each launch.
+  If a launch fails with that redirection, the tool launches once more without it and says so on
+  stderr; that launch has no standard error to show.
 - `--format json|dot|declaration` (`exec`): `json`, the default, prints the response; `dot`
   renders a `map` result as a Graphviz graph; `declaration` prints the map the app declares,
   without the live fields, as a map file. `dot` and `declaration` render only `map`. Options go

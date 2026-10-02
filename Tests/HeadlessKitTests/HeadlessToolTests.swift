@@ -1118,6 +1118,7 @@ final class HeadlessSimulatorTests: XCTestCase {
 			try Data(("""
 				{"app_name":"Counter","timestamp":"2026-10-02 10:10:10.00 +0200","bug_type":"309","name":"Counter"}
 				{
+				  "pid" : 4242,
 				  "exception" : {"codes":"0x0000000000000001, 0x00000001a2b3c4d5","type":"EXC_BREAKPOINT","signal":"SIGTRAP"},
 				  "termination" : {"flags":0,"code":5,"namespace":"SIGNAL","indicator":"Trace/BPT trap: 5","byProc":"exc handler","byPid":4242},
 				  "asi" : {"libswiftCore.dylib":["Fatal error: \(fatal)"]},
@@ -1215,7 +1216,9 @@ final class HeadlessSimulatorTests: XCTestCase {
 		XCTAssertEqual(HeadlessCrashReport.newest(in: reports, executable: "Counter", since: since, pid: 4242)?.lastPathComponent, ours.lastPathComponent)
 		let silent = try report("Counter-2026-10-02-101011.ips", body: "{}", age: 10)
 		XCTAssertNil(HeadlessCrashReport.processIdentifier(in: silent))
-		XCTAssertEqual(HeadlessCrashReport.newest(in: reports, executable: "Counter", since: since, pid: 4242)?.lastPathComponent, silent.lastPathComponent, "it names no process, and is newer")
+		XCTAssertEqual(HeadlessCrashReport.newest(in: reports, executable: "Counter", since: since, pid: 4242)?.lastPathComponent, ours.lastPathComponent, "one that names no process is not known to be this launch's")
+		try FileManager.default.removeItem(at: ours)
+		XCTAssertNil(HeadlessCrashReport.newest(in: reports, executable: "Counter", since: since, pid: 4242), "a report without a process does not end the wait")
 	}
 
 	/// The same through a launch: the fake launches pid 4242, and the newest report is another's.
@@ -1256,6 +1259,9 @@ final class HeadlessSimulatorTests: XCTestCase {
 		let deviceData = deviceData
 		for (failure, expected) in [
 			("Invalid device path for --stderr", [true, false]),
+			// Another code of a settling domain is not the device settling.
+			("An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=2)", [true, false]),
+			("An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=13)", [true, false]),
 			("An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=3)", [true, true])
 		] {
 			let failed = SimctlSnapshot()
@@ -1271,10 +1277,15 @@ final class HeadlessSimulatorTests: XCTestCase {
 				}
 			}
 			let output = OutputLines()
-			try await HeadlessTool.run(["up"], project: ToolTestProject(app: app), environment: environment(processes, output))
+			let notes = OutputLines()
+			var environment = environment(processes, output)
+			environment.writeError = notes.write
+			try await HeadlessTool.run(["up"], project: ToolTestProject(app: app), environment: environment)
 			let launches = processes.simctl.filter { $0.first == "launch" }
 			XCTAssertEqual(launches.map { $0.contains("--stderr=/tmp/headless-launch/stderr.log") }, expected, failure)
-			XCTAssertEqual(output.lines.filter { $0.contains("trying without") }.count, expected == [true, false] ? 1 : 0, "\(output.lines)")
+			// On stderr: `up` prints one JSON object on stdout.
+			XCTAssertEqual(notes.lines.filter { $0.contains("trying without") }.count, expected == [true, false] ? 1 : 0, "\(notes.lines)")
+			XCTAssertEqual(output.lines.filter { $0.contains("trying without") }.count, 0, "\(output.lines)")
 			XCTAssertEqual(output.lines.filter { $0.contains("retrying") }.count, expected == [true, true] ? 1 : 0, "\(output.lines)")
 		}
 	}
@@ -1298,15 +1309,12 @@ final class HeadlessSimulatorTests: XCTestCase {
 		try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: old.path)
 		message = await upFailure(app, environment)
 		XCTAssertEqual(message, hint)
-		// A report that cannot be read still names itself.
+		// A report that cannot be read is not known to be this launch's: its process is known, and
+		// the report does not name it.
 		let unreadable = environment.diagnosticReports.appendingPathComponent("Counter-2026-10-02-101010.ips")
 		try Data("not a report".utf8).write(to: unreadable)
 		message = await upFailure(app, environment)
-		XCTAssertEqual(message.components(separatedBy: "\n"), [
-			"the app on headless-a exited during launch:",
-			"  crash report: \(unreadable.path)",
-			"  if that does not explain it, check its launch arguments (an unknown one can stop it) and the device log"
-		])
+		XCTAssertEqual(message, hint)
 	}
 
 	/// The default (`--format json`) line: the same object, ordered for a reader.

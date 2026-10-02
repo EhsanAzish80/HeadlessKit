@@ -37,7 +37,8 @@ write it compiles against both (`SourceCompatibility100Tests`). Wire protocol ve
 - **Why a launch exited.** When the app exits before it listens, the tool prints the end of the
   app's standard error and the newest crash report for its executable, with its exception and
   termination lines. The standard error of a headless launch is kept in
-  `tmp/headless-launch/stderr.log` in the device's data directory, replaced on each launch.
+  `tmp/headless-launch/stderr.log` in the device's data directory, replaced on each launch, unless
+  the launch had to be retried without the redirection.
 - `Examples/UIKitCounterApp`: a navigation stack, an alert, a bar button and a stepper, driven
   live with animations on. `scripts/check-example.sh` and `scripts/check-example-footprint.sh`
   take the example's name; CI checks the Release footprint of both examples.

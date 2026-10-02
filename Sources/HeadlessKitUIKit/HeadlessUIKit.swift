@@ -106,6 +106,7 @@ public enum HeadlessUIKit {
 		let clock = ContinuousClock()
 		let deadline = clock.now.advanced(by: timeout)
 		await HeadlessWait.mainQueueDrained()
+		try Task.checkCancellation()
 		// Idle must hold on two samples a main-queue turn apart: an animated push starts its
 		// transition on the next layout pass, and a finished transition's completion may start
 		// another. The last thing before returning is always an idle sample.
