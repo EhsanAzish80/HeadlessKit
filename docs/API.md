@@ -160,10 +160,13 @@ ParameterSpec(_ name: String, _ kind: Kind, required: Bool = true, summary: Stri
 
 ParameterSpec(_ name: String, _ kind: Kind, required: Bool = true, summary: String = "",
 	allowed: [String]? = nil, minLength: Int)
+
+ParameterSpec(_ name: String, _ kind: Kind, required: Bool = true, summary: String = "",
+	allowed: [String]? = nil, minLength: Int? = nil, maxLength: Int)
 ```
 
 On the wire a parameter is `{"name", "type", "required", "summary"}`, plus `"allowed"`,
-`"minLength"`, `"minimum"` and `"maximum"` when they are set. The session checks every argument against the
+`"minLength"`, `"maxLength"`, `"minimum"` and `"maximum"` when they are set. The session checks every argument against the
 action's effective parameters before the handler runs: an unknown name, a missing required value,
 a value of the wrong JSON type, or a value its constraints refuse fails with `invalidArgument`,
 and the handler never sees it. A JSON `null` counts as absent. Types are strict; nothing is
@@ -182,17 +185,21 @@ After the type, the constraints, each only on the kinds it applies to:
 |-|-|-|
 | `allowed` | `.string` | `'set-theme': 'theme' must be one of: bubblegum, buttercup; got 'pink'` |
 | `minLength` | `.string` | `'add-scrum': 'title' must be at least 1 character long, got 0: ''` |
+| `maxLength` | `.string` | `'add-note': 'note' must be at most 280 characters long, got 300` |
 | `minimum`, `maximum` | `.integer`, `.number` | `'set-step': 'value' must be 1 to 10, got 31` |
 
 The bounds are inclusive, and either may be set alone: `'value' must be at least 1, got 0`,
 `'value' must be at most 10, got 11`. `minLength` counts Swift `Character`s as given: nothing
-is trimmed, so `" "` meets `minLength: 1`, and a rule about blank text stays in the app. With
+is trimmed, so `" "` meets `minLength: 1`, and a rule about blank text stays in the app.
+`maxLength` counts the same way, and its message gives the count without the value. A cap a view
+applies (a text field's limit) is not in the model's path, so a handler passes it by: declare it
+here. With
 `allowed` too, `allowed` is checked first. A client reads the constraints from the action's spec, so
 it learns the valid values without failing; a client older than 1.0.0 ignores them, and
 the session still enforces them.
 
 A constraint that cannot apply is a declaration problem, not a refused value: `allowed` on
-another kind or empty, `minLength` on another kind or negative, bounds on a string or boolean, a bound that is not finite, a `minimum`
+another kind or empty, `minLength` or `maxLength` on another kind or negative, a `minLength` above the `maxLength`, bounds on a string or boolean, a bound that is not finite, a `minimum`
 above the `maximum`, or a fractional bound on an integer. The session then refuses the action
 with `invalidDeclaration` (see [Problems](#problems-invaliddeclaration)).
 
@@ -806,8 +813,10 @@ connect first can take a few times the limit at most. `requestTimeout` defaults 
 session's longest `wait` (`HeadlessSession.maximumWaitTimeout`, 600 s) and a minute, so a
 `wait` at the ceiling still ends in the app, with a response. `send(_:timeout:)` gives one
 command its own limit instead, and `connect(timeout:)` the handshake alone, for a launcher with
-a deadline of its own. A limit that is not above zero is refused at once, as a timeout, and
-nothing is sent:
+a deadline of its own. `send(_:deadline:)` takes a `ContinuousClock.Instant` and gives the whole
+exchange one budget: the connection, the handshake, the request and the response all end at
+it. A limit that is not above zero, or a deadline that has passed, is refused at once, as a
+timeout, and nothing is sent:
 
 ```swift
 let client = HeadlessClient(endpoint: endpoint)
@@ -900,7 +909,9 @@ ones included: `headless test --lint` checks the scenarios' actions and argument
 every action.
 
 **`narrowedTo:`** is a live refinement of a catalog entry: a non-empty subset, by target, of the
-entry's outcomes that holds right now. It never widens the entry. An action whose entry lists
+entry's outcomes that holds right now. It never widens the entry. An outcome given without a
+`when:` keeps the entry's condition for that target, so the response still says when it applies;
+one given with its own words keeps those. An action whose entry lists
 several outcomes can narrow to one when the screen knows which, and `goto` can then take it:
 
 ```swift

@@ -145,6 +145,63 @@ any unknown key is.
     `--package-path` for an existing clone and the device the tool creates; the project-file
     recipe covers a missing list and a source file in an older project.
 
+**From four blind adoptions and their drift audits (aiarcheology#1025)**
+
+- **Fixed: a custom scheme's approval is keyed as the link spells it.** `open
+  'com.example.App://item'` wrote the Simulator's approval under the lowercased scheme, the
+  "Open in “App”?" alert stayed up, and the `wait` after it timed out. The key is now the scheme
+  as written, and its lowercased spelling too when that differs.
+- **Fixed: a retried launch no longer consumes first-launch state.** `simctl launch` can report
+  `NSPOSIXErrorDomain` 3 on a device still settling after it has started the app ("did not
+  return a process handle"); the app had then written its once-only defaults, and the retry
+  began the scenario on the wrong screen. On an installation that starts pristine (`test`'s
+  first launch, which erases the device, and `up` on a device without the app: a new one, or
+  one `reset` erased) the tool now uninstalls the app and installs, grants and stages again
+  before each further attempt, resetting the Keychain too where it erased the device. `up` over
+  an installed app and a relaunch keep their data, as before. The retry notice is one line, on
+  standard error.
+- **Fixed: an `equals` failure whose two values look the same.** Expected and got values, a
+  `matches` text and pattern, an `absent` value and routes print with every non-ASCII space,
+  separator, control and format character written as `\u{202F}`. A route and a pattern, which are
+  not JSON, have their backslashes doubled and their ASCII controls written out as well, so no
+  two strings print alike.
+- **A launch that exits says why.** The reason from standard error (`*** Terminating app …,
+  reason: …` up to the call stack, or the last `Fatal error:` line) is printed before the last
+  20 lines; the tool waits up to 15 s (was 3 s) for the crash report, only when the app exited;
+  and the report's summary adds `raised at` or `crashed at <file>:<line> in <symbol>`.
+- **Timings.** A step report has `durationSeconds`; a scenario report has `launches`, one per
+  launch, with `seconds`, `phases` (`boot`, `install`, `launch`, `connect`) and `retries`; `test`
+  prints a `time:` line above each scenario's verdict. `LaunchReport` and the
+  `HeadlessLaunchTimed` protocol, which a launcher's driver adopts to report its phases, are new;
+  `ScenarioReport` and `StepReport` each gain an initializer, and the earlier ones are unchanged.
+- **A timed-out `wait` says where the app was**: its route and state, from the response. A step
+  the app does not answer within the step timeout asks for the state once more and says what it
+  got: at most 5 s for the whole exchange, with `HeadlessClient.send(_:deadline:)`, which is new
+  and bounds the connection, the handshake, the request and the response together.
+- **`test --lint` warns** on a written-out empty `expect`, a step that does nothing, and a last
+  step that acts while nothing reads the result. Warnings never fail the check.
+- **`ParameterSpec(…, maxLength:)`** for a `string` parameter, beside `minLength`: checked by
+  the session before the handler and by `test --lint` against a catalog, `"maxLength"` on the
+  wire and in a map file, a declaration problem on another kind, when negative, or below
+  `minLength`. Its refusal gives the count and not the value.
+- **`narrowedTo:` keeps the catalog's `when`.** A narrowed outcome given without a condition
+  takes the entry's for the same target, so responses no longer drop it.
+- **`test --coverage`** adds two lines: the expected errors no handler produced, by the check
+  that refused them (`StepReport.rejectedBy`, new and optional; for a `perform` and a `goto`
+  only, since nothing records whether a `wait`'s predicate ran), and the map's app moves no run
+  observed. A move that only may have happened (an action landed past two outcomes that both
+  have a move there) is listed as possible, not credited.
+- **Not added:** comparison expectations (`greaterThan`, `lessThan`): `Expectation` is a public
+  enum, and a new case breaks an adopter's exhaustive `switch`, so they would need a major version.
+  `matches` is no substitute for a number: it reads strings only and fails on a JSON number, so
+  a nondeterministic count is asserted through a boolean or a string the model exposes; a date
+  with a pinned clock. `background` / `foreground` steps: the host can deliver the real events
+  (launch another app, then the app again), but the app is suspended and silent in between and
+  nothing tells the host its background work is done, so a step could assert nothing there.
+  Shared setup between scenarios: it is a change to the scenario format (a key, file
+  resolution, lint and `${…}` rules across files), and the state it was wanted for lives in an
+  app-group container, which `stage` cannot reach: staging into app groups is its own change.
+
 ## 1.1.0 (2026-10-02)
 
 Released as 1.1.0, not 1.0.1, because it adds public API. Its release candidates were tagged

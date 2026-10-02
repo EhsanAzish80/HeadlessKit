@@ -43,8 +43,10 @@ struct HeadlessToolEnvironment: Sendable {
 	/// Where the system writes crash reports, a simulator app's included.
 	var diagnosticReports: URL = FileManager.default.homeDirectoryForCurrentUser
 		.appendingPathComponent("Library/Logs/DiagnosticReports", isDirectory: true)
-	/// How long a launch that exited waits for its crash report: ReportCrash writes it afterwards.
-	var crashReportWait: Duration = .seconds(3)
+	/// How long a launch that exited waits for its crash report: ReportCrash writes it afterwards,
+	/// seconds later on a busy machine (3.5 s and 11 s were seen). Only an app that exited waits,
+	/// and only until its report is there.
+	var crashReportWait: Duration = .seconds(15)
 	/// How long a launched app has to publish its endpoint and accept the handshake.
 	var connectTimeout: Duration = .seconds(120)
 	/// Where `down` and a failed `test` keep a copy of a launch's standard error: the original is in
@@ -155,6 +157,13 @@ struct HeadlessSimulator: Sendable {
 		try HeadlessProjectDefaults.checkArguments(preparation.arguments)
 		try HeadlessProjectDefaults.checkEnvironment(preparation.environment)
 		try HeadlessProjectDefaults.checkPrivacy(preparation.privacy)
+		let clock = ContinuousClock()
+		var phases: [LaunchReport.Phase] = []
+		var phaseStart = clock.now
+		func endPhase(_ name: String) {
+			phases.append(LaunchReport.Phase(name: name, seconds: ScenarioRunner.seconds(clock.now - phaseStart)))
+			phaseStart = clock.now
+		}
 		let device = try ensureDevice()
 		let udid = device.udid
 		if fresh {
@@ -169,40 +178,78 @@ struct HeadlessSimulator: Sendable {
 				try simctl(["keychain", udid, "reset"])
 			}
 		}
-		if install {
-			try project.willInstall()
-			try await settling("install") {
-				try simctl(["install", udid, project.app.path])
+		endPhase("boot")
+		// Whether the app's containers hold nothing anyone means to keep once this call has
+		// installed it: the device was erased here, or the app is not on it (a device just
+		// created, or erased by `reset`, or one the app was removed from). Asked before the
+		// install. Only `simctl`'s own "no such app" counts: any other failure of the lookup says
+		// nothing, and an installation whose state is not known keeps its data.
+		let startsPristine = install && (fresh || isNotInstalled(udid: udid, bundleIdentifier: bundleIdentifier))
+		/// The app as the launch must find it: installed when `install`, granted, staged.
+		func prepareApp() async throws {
+			if install {
+				try project.willInstall()
+				try await settling("install") {
+					try simctl(["install", udid, project.app.path])
+				}
+			}
+			// After the install, which is what the grant is recorded against, and on every launch, as the
+			// staging below: a relaunch re-sends the same options. Not retried as a settling step is: a
+			// service `simctl` does not know fails the same way every time. Its words are quoted, and
+			// they do not say that (iOS 27.0: "Failed to create TCC authorization record"), so the
+			// likely cause is named beside them.
+			for service in preparation.privacy {
+				do {
+					try simctl(["privacy", udid, "grant", service, bundleIdentifier])
+				} catch {
+					throw Failure(description: "launch privacy: granting \"\(service)\" to \(bundleIdentifier) on \(deviceName) failed (is it a service `xcrun simctl privacy` lists?): \(error)")
+				}
+			}
+			// On every launch, relaunches included: a relaunch re-sends the same options, so the staged
+			// files must match the current ones.
+			if let stage = preparation.stage {
+				// An app still running from an earlier launch (`up` keeps it) could write over the staged
+				// files as it is terminated; stop it first. Not running is fine.
+				_ = try? simctl(["terminate", udid, bundleIdentifier])
+				let container = try await settling("get_app_container") { try dataContainer(udid: udid, bundleIdentifier: bundleIdentifier) }
+				try stage(container)
 			}
 		}
-		// After the install, which is what the grant is recorded against, and on every launch, as the
-		// staging below: a relaunch re-sends the same options. Not retried as a settling step is: a
-		// service `simctl` does not know fails the same way every time. Its words are quoted, and
-		// they do not say that (iOS 27.0: "Failed to create TCC authorization record"), so the
-		// likely cause is named beside them.
-		for service in preparation.privacy {
-			do {
-				try simctl(["privacy", udid, "grant", service, bundleIdentifier])
-			} catch {
-				throw Failure(description: "launch privacy: granting \"\(service)\" to \(bundleIdentifier) on \(deviceName) failed (is it a service `xcrun simctl privacy` lists?): \(error)")
+		try await prepareApp()
+		endPhase("install")
+		// A launch `simctl` reports as failed may have started the app all the same (`NSPOSIXErrorDomain`
+		// 3 on a device still settling: "did not return a process handle"), and the app has then
+		// written what it writes once: a first-launch default, a migrated store, a Keychain item. On
+		// an installation that started pristine nothing else is in the app's containers, so they are
+		// thrown away with the app and it is installed, granted and staged again: the next attempt
+		// is a first launch too. That covers `test`'s first launch and `up` on a device without the
+		// app, after `reset` included. Never otherwise: `up` over an installed app and a relaunch
+		// keep the data they found. The Keychain is the device's, not the app's: it is reset again
+		// only where this call reset it.
+		let restoreFresh: (() async throws -> Void)? = startsPristine ? {
+			_ = try? simctl(["terminate", udid, bundleIdentifier]) // Not running is fine.
+			try await settling("uninstall") {
+				try simctl(["uninstall", udid, bundleIdentifier])
 			}
-		}
-		// On every launch, relaunches included: a relaunch re-sends the same options, so the staged
-		// files must match the current ones.
-		if let stage = preparation.stage {
-			// An app still running from an earlier launch (`up` keeps it) could write over the staged
-			// files as it is terminated; stop it first. Not running is fine.
-			_ = try? simctl(["terminate", udid, bundleIdentifier])
-			let container = try await settling("get_app_container") { try dataContainer(udid: udid, bundleIdentifier: bundleIdentifier) }
-			try stage(container)
-		}
+			if fresh {
+				try await settling("keychain reset") {
+					try simctl(["keychain", udid, "reset"])
+				}
+			}
+			try await prepareApp()
+		} : nil
 		let arguments = HeadlessLaunch(isRequested: true, appMoves: appMoves).arguments + preparation.arguments
 		// The device's data directory, from the listing that found the device; a device just created
 		// was in none, so it is asked for.
 		let dataPath = device.dataPath ?? (try? self.dataPath(udid)).flatMap { $0 }
-		let launched = try await launchApp(udid: udid, dataPath: dataPath, bundleIdentifier: bundleIdentifier, arguments: arguments, environment: preparation.environment)
+		let launched = try await launchApp(
+			udid: udid, dataPath: dataPath, bundleIdentifier: bundleIdentifier, arguments: arguments,
+			environment: preparation.environment, restoreFresh: restoreFresh
+		)
+		endPhase("launch")
 		let app = silentApp(udid: udid, pid: launched.pid)
 		let (client, hello) = try await connectWhenListening(udid: udid, bundleIdentifier: bundleIdentifier, launched: launched, app: app)
+		endPhase("connect")
 		do {
 			try project.accept(hello, appMoves: appMoves)
 		} catch {
@@ -210,7 +257,8 @@ struct HeadlessSimulator: Sendable {
 			try? terminate() // Best effort: the refusal is what the user must see.
 			throw error
 		}
-		return (SimulatorAppDriver(client: client, app: app), launched.logs?.appendingPathComponent(Self.stderrLog))
+		let driver = SimulatorAppDriver(client: client, app: app, launchPhases: phases, launchRetries: launched.retries)
+		return (driver, launched.logs?.appendingPathComponent(Self.stderrLog))
 	}
 
 	/// What a failure names when the app on `udid` goes silent: at its launch, or on a command.
@@ -234,7 +282,14 @@ struct HeadlessSimulator: Sendable {
 	///
 	/// `dataPath` is where the device keeps its data on the host. Nil (a `simctl` that does not say):
 	/// the app's standard error is not kept, and a launch that exits has only its crash report to show.
-	private func launchApp(udid: String, dataPath: String?, bundleIdentifier: String, arguments: [String], environment variables: [String: String]) async throws -> Launched {
+	///
+	/// `restoreFresh`, when the launch is of a fresh install, is run before every attempt after one
+	/// that failed: a failed attempt may have started the app, and what it wrote must not be what
+	/// the next attempt starts from.
+	private func launchApp(
+		udid: String, dataPath: String?, bundleIdentifier: String, arguments: [String],
+		environment variables: [String: String], restoreFresh: (() async throws -> Void)?
+	) async throws -> Launched {
 		let logs = dataPath.map {
 			URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(Self.launchLogDirectory, isDirectory: true)
 		}
@@ -246,7 +301,9 @@ struct HeadlessSimulator: Sendable {
 				environment: child
 			)
 		}
-		return try await settling("launch") {
+		var failed = 0
+		return try await settling("launch", onRetry: { _ in failed += 1 }) {
+			if failed > 0 { try await restoreFresh?() }
 			// A stale file — from a previous run, or from an attempt that reported failure but started
 			// the app anyway before the next attempt replaced it — must not be read as this launch's.
 			// The process that could write them goes first: one still running could publish its
@@ -274,7 +331,9 @@ struct HeadlessSimulator: Sendable {
 					// error to show. A failure of that attempt is the one reported, and retried.
 					// Not on stdout: `up` prints one JSON object there.
 					environment.writeError("  launch on \(deviceName) failed with the app's standard error redirected; trying without: \(error)")
+					failed += 1
 					_ = try? simctl(["terminate", udid, bundleIdentifier]) // As above: the failed attempt may have started the app.
+					try await restoreFresh?()
 					removeEndpointFile(udid: udid, bundleIdentifier: bundleIdentifier)
 					output = try run(redirects: [])
 					kept = nil
@@ -283,7 +342,7 @@ struct HeadlessSimulator: Sendable {
 			// "<bundle identifier>: 12345"
 			let text = (String(bytes: output, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 			let pid = text.split(separator: ":").last.flatMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
-			return Launched(pid: pid, started: started, logs: kept)
+			return Launched(pid: pid, started: started, logs: kept, retries: failed)
 		}
 	}
 
@@ -295,6 +354,8 @@ struct HeadlessSimulator: Sendable {
 		let started: Date
 		/// The directory, on the host, the app's standard error is written in; nil when it is not kept.
 		let logs: URL?
+		/// How many attempts failed before this one.
+		let retries: Int
 	}
 
 	/// Where the current launch's standard error is kept, relative to the device's data directory: in
@@ -302,11 +363,18 @@ struct HeadlessSimulator: Sendable {
 	static let launchLogDirectory = "tmp/headless-launch"
 	static let stderrLog = "stderr.log"
 
-	/// Why the app exited during launch, as indented lines under the failure's first line: the end of
-	/// its standard error (where dyld's errors and a `fatalError`'s text land) and its crash report.
-	/// Empty when neither is found; never a failure of its own.
+	/// Why the app exited during launch, as indented lines under the failure's first line: the
+	/// reason the runtime gave on its standard error, the end of that standard error (where dyld's
+	/// errors land) and its crash report. Empty when none is found; never a failure of its own.
 	private func launchExitReason(_ launched: Launched) async -> [String] {
-		var lines = standardErrorTail(launched, heading: "its standard error ended")
+		var lines: [String] = []
+		if let stderrFile = launched.logs?.appendingPathComponent(Self.stderrLog) {
+			let reason = HeadlessCrashReport.terminationReason(in: stderrFile)
+			if reason.isEmpty == false {
+				lines = ["  reason:"] + reason.map { "    " + $0 }
+			}
+		}
+		lines += standardErrorTail(launched, heading: "its standard error ended")
 		// The executable's name, not the bundle identifier, starts a report's file name.
 		guard let executable = HeadlessCrashReport.executableName(of: project.app) else { return lines }
 		// Bounded: a process that exited on its own (`exit`) leaves no report.
@@ -377,11 +445,14 @@ struct HeadlessSimulator: Sendable {
 
 	/// A `simctl` step that may fail while a freshly erased device settles — `install` fails with
 	/// `IXErrorDomain` 2 ("Failed to create promise") — retried a bounded number of times, each
-	/// failure reported.
+	/// failure reported in one line on standard error: `up` prints one JSON object on standard
+	/// output, and a retry that then succeeds is a note, not a result. The last attempt's error is
+	/// thrown whole.
 	@discardableResult
-	private func settling<T>(_ step: String, _ body: () async throws -> T) async throws -> T {
+	private func settling<T>(_ step: String, onRetry: (_ attempt: Int) -> Void = { _ in }, _ body: () async throws -> T) async throws -> T {
 		try await SimulatorSettling.retrying(attempts: 5, delay: environment.settlingDelay, onRetry: { attempt, error in
-			environment.write("  \(step) attempt \(attempt) on \(deviceName) failed; retrying: \(error)")
+			onRetry(attempt)
+			environment.writeError("  \(step) on \(deviceName): attempt \(attempt) failed (\(SimulatorSettling.reason(of: error))); retrying")
 		}, body)
 	}
 
@@ -433,12 +504,20 @@ struct HeadlessSimulator: Sendable {
 			throw HeadlessUsageError("\(deviceName) does not exist; run `\(project.invocation) up` first")
 		}
 		do {
-			// Lowercased: a scheme is case-insensitive, and the preference is keyed by its text.
-			if let scheme = url.scheme?.lowercased(), Self.webSchemes.contains(scheme) == false {
-				try simctl([
-					"spawn", udid, "defaults", "write", Self.schemeApprovalDomain,
-					"\(Self.schemeApprovalOpener)-->\(scheme)", try project.bundleIdentifier
-				])
+			// A scheme is case-insensitive, so the web-scheme test reads it lowercased. The preference
+			// is keyed by the scheme's text as the link spells it: `Example.App://x` is asked for under
+			// `Example.App`, and a lowercased key alone leaves the alert up (seen on the iOS 27.0
+			// runtime). The lowercased spelling is written beside it when it differs: harmless, and
+			// the key a runtime that folds the case would read.
+			if let scheme = url.scheme, Self.webSchemes.contains(scheme.lowercased()) == false {
+				let bundleIdentifier = try project.bundleIdentifier
+				let spellings = scheme == scheme.lowercased() ? [scheme] : [scheme, scheme.lowercased()]
+				for spelling in spellings {
+					try simctl([
+						"spawn", udid, "defaults", "write", Self.schemeApprovalDomain,
+						"\(Self.schemeApprovalOpener)-->\(spelling)", bundleIdentifier
+					])
+				}
 			}
 			try simctl(["openurl", udid, url.absoluteString])
 		} catch {
@@ -549,6 +628,18 @@ struct HeadlessSimulator: Sendable {
 	private func boot(_ udid: String) throws {
 		_ = try? simctl(["boot", udid]) // Already booted is fine; bootstatus below is the real check.
 		try simctl(["bootstatus", udid, "-b"])
+	}
+
+	/// Whether `simctl` says the app is not on the device: its lookup of the app's bundle fails with
+	/// `NSPOSIXErrorDomain` 2 ("No such file or directory", seen on the iOS 27.0 runtime). A lookup
+	/// that succeeds, or fails any other way, is not that.
+	private func isNotInstalled(udid: String, bundleIdentifier: String) -> Bool {
+		do {
+			try simctl(["get_app_container", udid, bundleIdentifier, "app"])
+			return false
+		} catch {
+			return "\(error)".range(of: #"domain=NSPOSIXErrorDomain, code=2(?![0-9])"#, options: .regularExpression) != nil
+		}
 	}
 
 	private func dataContainer(udid: String, bundleIdentifier: String) throws -> URL {

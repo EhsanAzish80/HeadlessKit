@@ -55,11 +55,7 @@ public struct ScenarioRunner: Sendable {
 		var setupFailure: String?
 		for name in scenario.installations.keys.sorted() {
 			do {
-				let driver = try await launcher.launch(
-					installation: name,
-					options: scenario.installations[name]?.launch ?? .object([:]),
-					relaunch: false
-				)
+				let driver = try await launch(name, relaunch: false, run: &run)
 				run.drivers[name] = driver
 				run.declaredRoutes[name] = await driver.declaredRoutes()
 			} catch {
@@ -112,7 +108,38 @@ public struct ScenarioRunner: Sendable {
 
 	// MARK: - Steps
 
+	/// Launches `installation` and records how long it took, with the phases its driver reports.
+	private func launch(_ installation: String, relaunch: Bool, run: inout Run) async throws -> any HeadlessDriving {
+		let clock = ContinuousClock()
+		let started = clock.now
+		let driver = try await launcher.launch(
+			installation: installation,
+			options: run.scenario.installations[installation]?.launch ?? .object([:]),
+			relaunch: relaunch
+		)
+		let timed = driver as? any HeadlessLaunchTimed
+		run.launches.append(LaunchReport(
+			installation: installation,
+			relaunch: relaunch,
+			seconds: Self.seconds(clock.now - started),
+			phases: timed?.launchPhases ?? [],
+			retries: timed?.launchRetries ?? 0
+		))
+		return driver
+	}
+
+	package static func seconds(_ duration: Duration) -> Double {
+		Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+	}
+
 	private func execute(_ step: Step, index: Int, phase: String, run: inout Run) async -> StepReport {
+		let clock = ContinuousClock()
+		let started = clock.now
+		let report = await perform(step, index: index, phase: phase, run: &run)
+		return report.timed(Self.seconds(clock.now - started))
+	}
+
+	private func perform(_ step: Step, index: Int, phase: String, run: inout Run) async -> StepReport {
 		let label = "\(phase)[\(index)]"
 		var failures: [String] = []
 		var response: Response?
@@ -122,6 +149,7 @@ public struct ScenarioRunner: Sendable {
 		let command = Self.commandName(step)
 		// As written until the command resolves: a step that fails before then still names it.
 		var action = step.perform?.action
+		var rejectedBy: String?
 		do {
 			let installation = try run.scenario.installation(for: step, label: label)
 			installationName = installation
@@ -129,11 +157,7 @@ public struct ScenarioRunner: Sendable {
 				try await launcher.terminate(installation: installation)
 				run.drivers[installation] = nil
 				run.declaredRoutes[installation] = nil
-				let relaunched = try await launcher.launch(
-					installation: installation,
-					options: run.scenario.installations[installation]?.launch ?? .object([:]),
-					relaunch: true
-				)
+				let relaunched = try await launch(installation, relaunch: true, run: &run)
 				run.drivers[installation] = relaunched
 				// The new process may be a different build: its own handshake decides.
 				run.declaredRoutes[installation] = await relaunched.declaredRoutes()
@@ -197,7 +221,12 @@ public struct ScenarioRunner: Sendable {
 				throw ScenarioError("openURL \(HeadlessOpenURL.redacted(template)): '\(installation)' stopped answering after the link was handed over; if the app had exited, the link started it again without headless mode: \(error)")
 			}
 			response = sent
+			rejectedBy = Self.rejection(of: request, in: sent)
 			failures = try Self.check(step.expect, against: sent, substitution: substitution)
+			// The response holds the screen as the wait left it: what the condition was waiting on.
+			if failures.isEmpty == false, sent.error?.code == .timeout {
+				failures.append("when the wait timed out the app was \(ScenarioText.whereabouts(in: sent, keptInReport: true))")
+			}
 			// Whatever the step expects, an error included: an offered action the app cannot use is the
 			// adapter's bug, found by the first step that reaches its screen.
 			failures += Self.undeclaredActions(in: sent)
@@ -231,8 +260,37 @@ public struct ScenarioRunner: Sendable {
 			bestEffort: step.bestEffort,
 			execution: response?.execution,
 			action: action,
-			errorCode: response?.error?.code.rawValue
+			errorCode: response?.error?.code.rawValue,
+			rejectedBy: rejectedBy,
+			durationSeconds: nil
 		)
+	}
+
+	/// The codes with which the session refuses a command before any code of the app runs for it.
+	private static let refusals: Set<HeadlessError.Code> = [
+		.unknownAction, .invalidArgument, .invalidDeclaration, .unreachable
+	]
+
+	/// Which check refused `request` before a handler ran (``StepReport/rejectedBy``), or `nil` when
+	/// none did: the app answered without an error, a handler ran, or the error is not a refusal.
+	///
+	/// A refused `perform` names the constraint when the response still offers the action: the
+	/// arguments sent are checked here against its parameters, as the session checked them. The
+	/// app's own message is not used: it may quote a value.
+	static func rejection(of request: Command, in response: Response) -> String? {
+		// A `wait` is left out: its predicate is the app's code, it may throw any of these codes,
+		// and nothing records that it ran. A `perform` and a `goto` have `execution` when a handler did.
+		switch request {
+		case .perform, .goto: break
+		case .help, .state, .map, .wait: return nil
+		}
+		guard let code = response.error?.code, response.execution == nil, refusals.contains(code) else { return nil }
+		guard code == .invalidArgument, case .perform(let action, let arguments) = request,
+			  let spec = response.actions.first(where: { $0.name == action }),
+			  let check = Arguments.refusingCheck(arguments, against: spec.parameters) else {
+			return code.rawValue
+		}
+		return check.rawValue
 	}
 
 	/// Hands a step's `openURL` to the launcher, once the app has answered: a link is delivered to
@@ -402,26 +460,26 @@ public struct ScenarioRunner: Sendable {
 		switch expectation {
 		case .route(let route):
 			let expected = Route(try substitution.apply(to: route.rawValue))
-			return response.route == expected ? nil : "expected route '\(expected)', got '\(response.route)'"
+			return response.route == expected ? nil : "expected route '\(ScenarioText.visible(raw: expected.rawValue))', got '\(ScenarioText.visible(raw: response.route.rawValue))'"
 		case .notRoute(let route):
 			let excluded = Route(try substitution.apply(to: route.rawValue))
-			return response.route != excluded ? nil : "expected a route other than '\(excluded)'"
+			return response.route != excluded ? nil : "expected a route other than '\(ScenarioText.visible(raw: excluded.rawValue))'"
 		case .equals(let pointer, let value):
 			let expected = try substitution.apply(to: value)
 			let actual = document.value(at: pointer)
-			return actual == expected ? nil : "\(pointer): expected \(expected.jsonString), got \(actual?.jsonString ?? "nothing")"
+			return actual == expected ? nil : "\(pointer): expected \(ScenarioText.visible(json: expected.jsonString)), got \(actual.map { ScenarioText.visible(json: $0.jsonString) } ?? "nothing")"
 		case .exists(let pointer):
 			return document.value(at: pointer) == nil ? "\(pointer): expected a value, found nothing" : nil
 		case .absent(let pointer):
-			return document.value(at: pointer).map { "\(pointer): expected nothing, found \($0.jsonString)" }
+			return document.value(at: pointer).map { "\(pointer): expected nothing, found \(ScenarioText.visible(json: $0.jsonString))" }
 		case .matches(let pointer, let pattern):
 			let regex = try NSRegularExpression(pattern: try substitution.apply(toPattern: pattern))
 			guard let text = document.value(at: pointer)?.stringValue else {
-				let found = document.value(at: pointer)?.jsonString ?? "nothing"
-				return "\(pointer): expected a string matching /\(pattern)/, found \(found)"
+				let found = (document.value(at: pointer)?.jsonString).map(ScenarioText.visible(json:)) ?? "nothing"
+				return "\(pointer): expected a string matching /\(ScenarioText.visible(raw: pattern))/, found \(found)"
 			}
 			let matched = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
-			return matched ? nil : "\(pointer): \(JSONValue.string(text).jsonString) does not match /\(pattern)/"
+			return matched ? nil : "\(pointer): \(ScenarioText.visible(json: JSONValue.string(text).jsonString)) does not match /\(ScenarioText.visible(raw: pattern))/"
 		case .error(let code):
 			guard response.error?.code != code else { return nil }
 			return "expected error '\(code)', got \(response.error.map { "'\($0.code)'" } ?? "success")"
@@ -438,6 +496,7 @@ private struct Run {
 	var variables: [String: JSONValue] = [:]
 	var steps: [StepReport] = []
 	var teardown: [StepReport] = []
+	var launches: [LaunchReport] = []
 
 	init(scenario: Scenario) {
 		self.scenario = scenario
@@ -450,7 +509,8 @@ private struct Run {
 			steps: steps,
 			teardown: teardown,
 			completedAllSteps: setupFailure == nil && steps.count == scenario.steps.count,
-			durationSeconds: Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+			durationSeconds: ScenarioRunner.seconds(duration),
+			launches: launches
 		)
 	}
 }

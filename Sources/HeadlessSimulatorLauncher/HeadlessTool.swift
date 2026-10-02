@@ -285,17 +285,19 @@ public enum HeadlessTool {
 			let outcomes = (map ?? HeadlessRouteLint(map: .empty)).check(paths)
 			let failing = outcomes.filter { $0.passed == false }
 			if lint {
-				outcomes.forEach(printLint)
+				let warnings = outcomes.map(printLint).reduce(0, +)
+				// Warnings never fail the check: they point at steps that assert nothing.
+				let warned = warnings == 0 ? "" : " \(warnings) warning\(warnings == 1 ? "" : "s")."
 				if map == nil {
 					write(#"Route and action checks skipped: no navigation map is configured (headless.json "map")."#)
 				} else if map?.map.hasCatalog == false {
 					write("Action checks skipped: the map has no catalog.")
 				}
 				guard failing.isEmpty else {
-					write("\(failing.count) of \(paths.count) scenario(s) failed the check.")
+					write("\(failing.count) of \(paths.count) scenario(s) failed the check.\(warned)")
 					throw Reported()
 				}
-				write("All \(paths.count) scenario(s) passed the check.")
+				write("All \(paths.count) scenario(s) passed the check.\(warned)")
 				return
 			}
 			// One file that fails the check must not stop the others: it is reported and counted as
@@ -370,6 +372,8 @@ public enum HeadlessTool {
 				}
 				// Never silent: a best-effort cleanup that did not run is printed on a green run too.
 				report.warnings.forEach { write("   warning: \($0)") }
+				// Where the time went, on a green run too: a slow one is otherwise unexplained.
+				HeadlessReportText.timing(for: report).map { write("   \($0)") }
 				if report.passed {
 					write("✅ \(scenario.name) (\(String(format: "%.1f", report.durationSeconds)) s)")
 				} else {
@@ -456,10 +460,19 @@ public enum HeadlessTool {
 				.sorted { $0.lastPathComponent < $1.lastPathComponent }
 		}
 
-		/// `✓ <scenario>`, or `✗ <scenario>` and each failure on its own indented line.
-		private func printLint(_ outcome: HeadlessRouteLint.Outcome) {
+		/// `✓ <scenario>`, or `✗ <scenario>` and each failure on its own indented line; then, for a
+		/// file that reads, each warning (`ScenarioLint.warnings`) as `warning: …`. Returns how many
+		/// warnings it printed.
+		private func printLint(_ outcome: HeadlessRouteLint.Outcome) -> Int {
 			write("\(outcome.passed ? "✓" : "✗") \(outcome.name)")
 			HeadlessReportText.indented(outcome.failures, by: "   ").forEach(write)
+			// A file that fails is fixed first: what it would assert once it runs is not known yet.
+			guard outcome.passed, case .checked(let file, let scenario, _) = outcome else { return 0 }
+			// The file again, as plain JSON: only there is `"expect": []` told from no `expect`.
+			let document = (try? Data(contentsOf: file)).flatMap { try? HeadlessCoding.makeDecoder().decode(JSONValue.self, from: $0) }
+			let warnings = ScenarioLint.warnings(in: scenario, document: document)
+			HeadlessReportText.indented(warnings.map { "warning: \($0)" }, by: "   ").forEach(write)
+			return warnings.count
 		}
 	}
 }

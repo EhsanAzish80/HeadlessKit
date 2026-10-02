@@ -21,6 +21,9 @@ public struct ScenarioReport: Codable, Sendable, Equatable {
 	/// steps it ran did.
 	public let completedAllSteps: Bool
 	public let durationSeconds: Double
+	/// Every launch that succeeded, in order, relaunches included, with how long each took; absent
+	/// in a report written before launches were timed.
+	public let launches: [LaunchReport]?
 
 	public init(
 		scenario: String,
@@ -30,12 +33,29 @@ public struct ScenarioReport: Codable, Sendable, Equatable {
 		completedAllSteps: Bool,
 		durationSeconds: Double
 	) {
+		self.init(
+			scenario: scenario, setupFailure: setupFailure, steps: steps, teardown: teardown,
+			completedAllSteps: completedAllSteps, durationSeconds: durationSeconds, launches: nil
+		)
+	}
+
+	/// A report that says how long its launches took; see ``launches``.
+	public init(
+		scenario: String,
+		setupFailure: String?,
+		steps: [StepReport],
+		teardown: [StepReport],
+		completedAllSteps: Bool,
+		durationSeconds: Double,
+		launches: [LaunchReport]?
+	) {
 		self.scenario = scenario
 		self.setupFailure = setupFailure
 		self.steps = steps
 		self.teardown = teardown
 		self.completedAllSteps = completedAllSteps
 		self.durationSeconds = durationSeconds
+		self.launches = launches
 	}
 
 	public var passed: Bool {
@@ -73,6 +93,48 @@ public struct ScenarioReport: Codable, Sendable, Equatable {
 	}
 }
 
+/// How long one launch of an installation took: the whole of it, as the runner measured it, and
+/// its phases, when the driver the launcher returned reports them (``HeadlessLaunchTimed``).
+public struct LaunchReport: Codable, Sendable, Equatable {
+
+	/// One phase of a launch. The tool's are `boot` (erase, boot), `install` (install, privacy
+	/// grants, staged files), `launch` (`simctl launch`, its retries included) and `connect` (until
+	/// the app answers the handshake).
+	public struct Phase: Codable, Sendable, Equatable {
+		public let name: String
+		public let seconds: Double
+
+		public init(name: String, seconds: Double) {
+			self.name = name
+			self.seconds = seconds
+		}
+	}
+
+	public let installation: String
+	/// Whether it was a `relaunch` step's launch: the installation kept its data.
+	public let relaunch: Bool
+	public let seconds: Double
+	/// Empty when the launcher's driver reports none.
+	public let phases: [Phase]
+	/// How many attempts to start the app failed before the one that succeeded.
+	public let retries: Int
+
+	public init(installation: String, relaunch: Bool, seconds: Double, phases: [Phase] = [], retries: Int = 0) {
+		self.installation = installation
+		self.relaunch = relaunch
+		self.seconds = seconds
+		self.phases = phases
+		self.retries = retries
+	}
+}
+
+/// A driver that knows how the launch that made it went. An `InstallationLauncher` returns one
+/// to have its phases in the report; any other driver's launch is timed as a whole.
+public protocol HeadlessLaunchTimed {
+	var launchPhases: [LaunchReport.Phase] { get }
+	var launchRetries: Int { get }
+}
+
 public struct StepReport: Codable, Sendable, Equatable {
 
 	public let phase: String
@@ -98,6 +160,14 @@ public struct StepReport: Codable, Sendable, Equatable {
 	public let action: String?
 	/// The code of the error the app answered with, when it answered with one.
 	public let errorCode: String?
+	/// Which check refused the step before any handler of the app ran, when one did: `unknownAction`
+	/// (the screen does not offer it), a declared constraint of a parameter (`allowed`, `minLength`,
+	/// `maxLength`, `minimum/maximum`, the type, a missing or an undeclared name), or else the
+	/// error's code. Such a step shows what the declaration refuses, never what the app does.
+	public let rejectedBy: String?
+	/// How long the step took, a `relaunch`'s launch and an `unless` read included; absent in a
+	/// report written before steps were timed.
+	public let durationSeconds: Double?
 
 	/// How a skipped step is described wherever it is listed.
 	public static let skippedNote = "skipped: unless held"
@@ -119,10 +189,11 @@ public struct StepReport: Codable, Sendable, Equatable {
 
 	private enum CodingKeys: String, CodingKey {
 		case phase, index, name, installation, command, route, failures, response, bestEffort, skipped, execution, action, errorCode
+		case rejectedBy, durationSeconds
 	}
 
-	/// Reads reports written before `bestEffort`, `skipped`, `execution`, `action` or `errorCode`
-	/// existed as neither, like `Step` does.
+	/// Reads reports written before `bestEffort`, `skipped`, `execution`, `action`, `errorCode`,
+	/// `rejectedBy` or `durationSeconds` existed as neither, like `Step` does.
 	public init(from decoder: Decoder) throws {
 		let container = try decoder.container(keyedBy: CodingKeys.self)
 		phase = try container.decode(String.self, forKey: .phase)
@@ -138,6 +209,8 @@ public struct StepReport: Codable, Sendable, Equatable {
 		execution = try container.decodeIfPresent(HeadlessExecution.self, forKey: .execution)
 		action = try container.decodeIfPresent(String.self, forKey: .action)
 		errorCode = try container.decodeIfPresent(String.self, forKey: .errorCode)
+		rejectedBy = try container.decodeIfPresent(String.self, forKey: .rejectedBy)
+		durationSeconds = try container.decodeIfPresent(Double.self, forKey: .durationSeconds)
 	}
 
 	public init(
@@ -155,6 +228,32 @@ public struct StepReport: Codable, Sendable, Equatable {
 		action: String? = nil,
 		errorCode: String? = nil
 	) {
+		self.init(
+			phase: phase, index: index, name: name, installation: installation, command: command, route: route,
+			failures: failures, response: response, bestEffort: bestEffort, skipped: skipped, execution: execution,
+			action: action, errorCode: errorCode, rejectedBy: nil, durationSeconds: nil
+		)
+	}
+
+	/// A report that says which check refused the step and how long it took; see ``rejectedBy``
+	/// and ``durationSeconds``.
+	public init(
+		phase: String,
+		index: Int,
+		name: String?,
+		installation: String?,
+		command: String,
+		route: Route?,
+		failures: [String],
+		response: JSONValue? = nil,
+		bestEffort: Bool = false,
+		skipped: Bool = false,
+		execution: HeadlessExecution? = nil,
+		action: String? = nil,
+		errorCode: String? = nil,
+		rejectedBy: String?,
+		durationSeconds: Double?
+	) {
 		self.phase = phase
 		self.index = index
 		self.name = name
@@ -168,6 +267,17 @@ public struct StepReport: Codable, Sendable, Equatable {
 		self.execution = execution
 		self.action = action
 		self.errorCode = errorCode
+		self.rejectedBy = rejectedBy
+		self.durationSeconds = durationSeconds
+	}
+
+	/// This report with how long its step took.
+	func timed(_ seconds: Double) -> StepReport {
+		StepReport(
+			phase: phase, index: index, name: name, installation: installation, command: command, route: route,
+			failures: failures, response: response, bestEffort: bestEffort, skipped: skipped, execution: execution,
+			action: action, errorCode: errorCode, rejectedBy: rejectedBy, durationSeconds: seconds
+		)
 	}
 }
 

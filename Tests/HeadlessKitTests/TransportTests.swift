@@ -162,6 +162,48 @@ final class TransportTests: XCTestCase {
 		await client.close()
 	}
 
+	/// `send(_:deadline:)` has one budget for the whole exchange. With `send(_:timeout:)` each wait
+	/// has the limit anew: a hello that takes most of it and a response that never comes take
+	/// nearly twice it.
+	func testADeadlineBoundsTheHandshakeAndTheResponseTogether() async throws {
+		let peer = try await SilentPeer(.afterTheHello, hello: HeadlessSession(application: app).serverHello, helloDelay: .milliseconds(600))
+		defer { peer.stop() }
+		let client = HeadlessClient(endpoint: peer.endpoint, requestTimeout: .seconds(30))
+		let clock = ContinuousClock()
+		var started = clock.now
+		do {
+			_ = try await client.send(.state, deadline: clock.now + .milliseconds(1000))
+			XCTFail("a silent peer answered")
+		} catch let error as HeadlessTransportError {
+			XCTAssertEqual(error.kind, .timeout, "\(error)")
+			XCTAssertEqual(error.phase, .response, "the hello came in time; the answer did not: \(error)")
+		}
+		XCTAssertLessThan(clock.now - started, .milliseconds(1400), "one second in all, the 0.6 s of the handshake included")
+		// The same with a limit per wait: the response has its own second after the hello's 0.6 s.
+		started = clock.now
+		do {
+			_ = try await client.send(.state, timeout: .milliseconds(1000))
+			XCTFail("a silent peer answered")
+		} catch let error as HeadlessTransportError {
+			XCTAssertEqual(error.phase, .response, "\(error)")
+		}
+		XCTAssertGreaterThan(clock.now - started, .milliseconds(1500))
+		// A deadline that has passed sends nothing, and one that passes during the hello says so.
+		do {
+			_ = try await client.send(.state, deadline: clock.now - .seconds(1))
+			XCTFail("sent after its deadline")
+		} catch let error as HeadlessTransportError {
+			XCTAssertEqual(error.kind, .timeout, "\(error)")
+		}
+		do {
+			_ = try await client.send(.state, deadline: clock.now + .milliseconds(200))
+			XCTFail("a silent peer answered")
+		} catch let error as HeadlessTransportError {
+			XCTAssertEqual(error.phase, .handshake, "\(error)")
+		}
+		await client.close()
+	}
+
 	/// A peer that accepts and never answers the hello: `connect(timeout:)` and a command's own
 	/// limit both end the handshake, and say that is where it stopped.
 	func testAHelloNobodyAnswersTimesOutInTheHandshake() async throws {

@@ -42,7 +42,9 @@ final class SilentPeer: Sendable {
 	private let accepted = Accepted()
 	let endpoint: HeadlessEndpoint
 
-	init(_ silence: Silence, hello: ServerHello) async throws {
+	/// `helloDelay` is how long `.afterTheHello` takes to answer the hello: an app that is slow
+	/// to greet, and then silent.
+	init(_ silence: Silence, hello: ServerHello, helloDelay: Duration = .zero) async throws {
 		let parameters = NWParameters.tcp
 		parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
 		let listener = try NWListener(using: parameters)
@@ -54,7 +56,10 @@ final class SilentPeer: Sendable {
 			guard silence == .afterTheHello else { return }
 			// One read, for the hello; whatever arrives after it stays in the socket.
 			connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { _, _, _, _ in
-				connection.send(content: answer, completion: .idempotent)
+				let milliseconds = Int(helloDelay.components.seconds * 1000 + helloDelay.components.attoseconds / 1_000_000_000_000_000)
+				queue.asyncAfter(deadline: .now() + .milliseconds(milliseconds)) {
+					connection.send(content: answer, completion: .idempotent)
+				}
 			}
 		}
 		let port: UInt16 = try await withCheckedThrowingContinuation { continuation in

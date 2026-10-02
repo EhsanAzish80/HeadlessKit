@@ -26,6 +26,14 @@ enum SimulatorSettling {
 			|| text.range(of: #"domain=IXErrorDomain, code=2(?![0-9])"#, options: .regularExpression) != nil
 	}
 
+	/// Why an attempt failed, short enough for one line: that the device is still settling, or else
+	/// the first line of the failure, cut. The whole text is thrown if the last attempt fails too.
+	static func reason(of error: any Error) -> String {
+		guard isSettlingError(error) == false else { return "the device is still settling" }
+		let line = "\(error)".split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+		return line.count > 160 ? line.prefix(160) + "…" : line
+	}
+
 	/// Runs `step` up to `attempts` times, `delay` apart, reporting each failure before a retry; the
 	/// last attempt's error is thrown.
 	static func retrying<T>(

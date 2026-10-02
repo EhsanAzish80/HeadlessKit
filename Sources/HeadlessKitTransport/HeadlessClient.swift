@@ -69,6 +69,23 @@ public actor HeadlessClient: HeadlessDriving {
 		return try await serialized { try await self.exchange(command, within: timeout) }
 	}
 
+	/// ``send(_:)`` with one deadline for the whole exchange: the connection and the handshake, when
+	/// the command has to reconnect first, the writing of the request and the wait for the
+	/// response all end at `deadline`, whichever of them is waiting then. For a caller that has
+	/// one budget for an answer, not one per wait: with ``send(_:timeout:)`` a handshake and a
+	/// response that each take most of the limit together take nearly twice it.
+	///
+	/// A `deadline` already passed throws the timeout at once, and nothing is sent.
+	public func send(_ command: Command, deadline: ContinuousClock.Instant) async throws -> Response {
+		try Self.checkLimit(deadline - ContinuousClock.now, phase: .sending)
+		return try await serialized { try await self.exchange(command, within: self.requestTimeout, until: deadline) }
+	}
+
+	/// What a wait may take: `timeout`, or what is left until `deadline` when there is one.
+	private static func allowance(_ timeout: Duration, until deadline: ContinuousClock.Instant?) -> Duration {
+		deadline.map { $0 - ContinuousClock.now } ?? timeout
+	}
+
 	/// Refuses a limit no exchange could meet, before anything is sent.
 	private static func checkLimit(_ timeout: Duration, phase: HeadlessTransportError.Phase) throws {
 		guard timeout > .zero else {
@@ -122,7 +139,7 @@ public actor HeadlessClient: HeadlessDriving {
 		return try await current.value
 	}
 
-	private func establish(within timeout: Duration) async throws -> ServerHello {
+	private func establish(within timeout: Duration, until deadline: ContinuousClock.Instant? = nil) async throws -> ServerHello {
 		if let serverHello { return serverHello }
 		guard endpoint.port != 0, let port = NWEndpoint.Port(rawValue: endpoint.port) else {
 			throw HeadlessTransportError(.connectionFailed, "invalid port \(endpoint.port)")
@@ -131,10 +148,10 @@ public actor HeadlessClient: HeadlessDriving {
 		let connection = NWConnection(host: NWEndpoint.Host(endpoint.host), port: port, using: .tcp)
 		self.connection = connection
 		do {
-			try await withTimeout(timeout, while: .connecting) { try await Self.waitUntilReady(connection, queue: self.queue) }
+			try await withTimeout(Self.allowance(timeout, until: deadline), while: .connecting) { try await Self.waitUntilReady(connection, queue: self.queue) }
 			let hello = try LineBuffer.line(Envelope.ClientHelloLine(hello: ClientHello(token: endpoint.token)))
-			try await withTimeout(timeout, while: .handshake) { try await self.write(hello) }
-			let line = try await withTimeout(timeout, while: .handshake) { try await self.readLine() }
+			try await withTimeout(Self.allowance(timeout, until: deadline), while: .handshake) { try await self.write(hello) }
+			let line = try await withTimeout(Self.allowance(timeout, until: deadline), while: .handshake) { try await self.readLine() }
 			let decoder = HeadlessCoding.makeDecoder()
 			if let hello = try? decoder.decode(Envelope.ServerHelloLine.self, from: line).hello {
 				serverHello = hello
@@ -152,15 +169,15 @@ public actor HeadlessClient: HeadlessDriving {
 
 	// MARK: - Exchange
 
-	private func exchange(_ command: Command, within timeout: Duration) async throws -> Response {
-		_ = try await establish(within: timeout)
+	private func exchange(_ command: Command, within timeout: Duration, until deadline: ContinuousClock.Instant? = nil) async throws -> Response {
+		_ = try await establish(within: timeout, until: deadline)
 		nextID += 1
 		let id = String(nextID)
 		// The write is bounded too: a peer that stops reading stalls it once the socket's buffers
 		// are full, and that must not outlast the limit any more than a missing response.
 		let request = try LineBuffer.line(Request(id: id, command: command))
-		try await withTimeout(timeout, while: .sending) { try await self.write(request) }
-		let line = try await withTimeout(timeout, while: .response) { try await self.readLine() }
+		try await withTimeout(Self.allowance(timeout, until: deadline), while: .sending) { try await self.write(request) }
+		let line = try await withTimeout(Self.allowance(timeout, until: deadline), while: .response) { try await self.readLine() }
 		let response: Response
 		do {
 			response = try HeadlessCoding.makeDecoder().decode(Response.self, from: line)

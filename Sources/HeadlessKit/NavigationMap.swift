@@ -156,7 +156,7 @@ private struct CatalogParameter: Decodable {
 	let spec: ParameterSpec
 
 	private enum CodingKeys: String, CodingKey {
-		case allowed, minLength, minimum, maximum
+		case allowed, minLength, maxLength, minimum, maximum
 	}
 
 	init(from decoder: Decoder) throws {
@@ -176,6 +176,7 @@ private struct CatalogParameter: Decodable {
 		}
 		try require(.allowed) { _ = try container.decodeIfPresent([String].self, forKey: .allowed) }
 		try require(.minLength) { _ = try container.decodeIfPresent(Int.self, forKey: .minLength) }
+		try require(.maxLength) { _ = try container.decodeIfPresent(Int.self, forKey: .maxLength) }
 		try require(.minimum) { _ = try container.decodeIfPresent(Double.self, forKey: .minimum) }
 		try require(.maximum) { _ = try container.decodeIfPresent(Double.self, forKey: .maximum) }
 	}
@@ -321,7 +322,14 @@ public struct NavigationMap: Codable, Hashable, Sendable {
 			if let wider = refinement.first(where: { declared.contains($0.target(from: route)) == false }) {
 				return failure("\(subject) narrows to '\(wider.target(from: route))', which the entry does not declare")
 			}
-			let narrowed = entry.narrowed(to: refinement)
+			// A refinement says which landings hold now; when each applies is the catalog's to say,
+			// unless the refinement words it itself.
+			let narrowed = entry.narrowed(to: refinement.map { outcome in
+				guard outcome.condition.isEmpty,
+					  let condition = entry.outcomes?.first(where: { $0.target(from: route) == outcome.target(from: route) })?.condition
+				else { return outcome }
+				return outcome.when(condition)
+			})
 			let problems = narrowed.problems(on: route, declaredRoutes: nil)
 			guard problems.isEmpty else {
 				return failure("\(subject): \(problems.joined(separator: "; "))")

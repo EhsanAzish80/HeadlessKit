@@ -73,6 +73,41 @@ enum HeadlessReportText {
 		return step.relaunch ? "relaunch" : "state"
 	}
 
+	/// How long a step must take before the timing line names it as the slowest.
+	static let slowestStepThreshold = 1.0
+
+	/// `time: launch a 25.9 s (boot 12.1, install 3.4, launch 4.2 after 1 retry, connect 6.2); steps
+	/// 14.3 s; teardown 0.1 s; slowest steps[2] 12.0 s` — where a scenario's time went: each launch
+	/// with the phases its driver reported, a relaunch among them (its time is its step's too), then
+	/// the steps and the teardown, and the slowest step of either when it took a second or more.
+	/// `nil` for a report without timings.
+	static func timing(for report: ScenarioReport) -> String? {
+		func seconds(_ value: Double) -> String { String(format: "%.1f", value) }
+		var parts = (report.launches ?? []).map { launch -> String in
+			let phases = launch.phases.map { phase in
+				let retried = phase.name == "launch" && launch.retries > 0
+					? " after \(launch.retries) retr\(launch.retries == 1 ? "y" : "ies")" : ""
+				return "\(phase.name) \(seconds(phase.seconds))\(retried)"
+			}
+			return "\(launch.relaunch ? "relaunch" : "launch") \(launch.installation) \(seconds(launch.seconds)) s"
+				+ (phases.isEmpty ? "" : " (\(phases.joined(separator: ", ")))")
+		}
+		for (name, steps) in [("steps", report.steps), ("teardown", report.teardown)] {
+			let timed = steps.compactMap(\.durationSeconds)
+			if timed.isEmpty == false {
+				parts.append("\(name) \(seconds(timed.reduce(0, +))) s")
+			}
+		}
+		let slowest = (report.steps + report.teardown)
+			.compactMap { step in step.durationSeconds.map { (step, $0) } }
+			.max { $0.1 < $1.1 }
+		// Named only when it is worth a look: among steps that each take a moment, none is.
+		if let slowest, slowest.1 >= slowestStepThreshold {
+			parts.append("slowest \(slowest.0.location) \(seconds(slowest.1)) s")
+		}
+		return parts.isEmpty ? nil : "time: " + parts.joined(separator: "; ")
+	}
+
 	/// Every line of every message, indented: the first by `indent`, a message's continuation lines
 	/// two spaces deeper, so a multi-line failure still reads as one.
 	static func indented(_ messages: [String], by indent: String) -> [String] {

@@ -123,7 +123,7 @@ response's `actions`, argument validation, `goto` and the landing check:
 |-|-|-|
 | no catalog | inline | its inline spec |
 | no catalog | reference | **invalidDeclaration**: "'next' on 'record' references the catalog, but the app declares none" |
-| catalog | reference, entry found | the entry; with `narrowedTo`, the entry with outcomes replaced by the refinement |
+| catalog | reference, entry found | the entry; with `narrowedTo`, the entry with outcomes replaced by the refinement, each keeping the entry's `when` for its target unless it gives its own |
 | catalog | reference, no entry | **invalidDeclaration**: "'next' on 'record' has no catalog entry (catalog: end, tick)" |
 | catalog | inline | **invalidDeclaration**: "'next' on 'record' declares its spec inline, but the app has a catalog: reference its entry" |
 | catalog | reference, refinement not a non-empty subset of the entry's targets | **invalidDeclaration**: "narrows to 'syncUp', which the entry does not declare" |
@@ -338,6 +338,11 @@ Adapter action coverage: 40 of 42 declared pairs executed.
   rejected only: meeting/past edit (invalidArgument)
   attempted but not declared there: meeting/past frob (unknownAction), syncUp cancel (skipped)
 ```
+
+Two more lines are not about pairs: `expected errors refused before a handler ran` lists the
+steps that passed on an error the session's own check produced, by check (`StepReport.rejectedBy`),
+and `app moves never observed` lists the map's app moves no run showed
+([SCENARIOS.md](SCENARIOS.md#--coverage)).
 
 `StepReport` gains two optional fields, `action` (a `perform`'s action name) and `errorCode` (the
 response's error code), so coverage needs no stored response. It is adapter action coverage: it

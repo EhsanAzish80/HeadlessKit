@@ -48,6 +48,34 @@ package struct AdapterActionCoverage: Equatable, Sendable {
 	package let offeredUndeclared: Set<Pair>
 	/// `perform`s the app never answered, by action name: no route says where they were.
 	package let unanswered: Set<String>
+	/// Steps that passed because the app answered with the error they expect, where no handler ran:
+	/// the session's own check refused the command (`StepReport.rejectedBy`). In run order.
+	package let refusedBeforeHandler: [RefusedStep]
+	/// The map's app moves, in map order.
+	package let declaredAppMoves: [AppMove]
+	/// The declared app moves a run showed: the app was on `from` in one answer and on `to` at the
+	/// start of the next command of the same installation, or an action landed on `to` when the
+	/// only one of its outcomes with a move there ends on `from`.
+	package let observedAppMoves: Set<AppMove>
+	/// Declared app moves that may have happened and were not seen to: an action landed past its
+	/// outcomes, and more than one of them has a move to where it landed. The report does not say
+	/// which outcome the action took, so none of those moves is credited.
+	package let possibleAppMoves: Set<AppMove>
+
+	/// An expected error that is no evidence about the app: its step, and the check that answered.
+	package struct RefusedStep: Equatable, Sendable {
+		package let scenario: String
+		package let location: String
+		package let check: String
+	}
+
+	/// One move the app makes on its own: `launching → home`.
+	package struct AppMove: Hashable, Sendable, CustomStringConvertible {
+		package let from: Route
+		package let to: Route
+
+		package var description: String { "\(from) → \(to)" }
+	}
 
 	/// Where a skipped step stood when its report names no route: still counted, never dropped.
 	package static let unknownRoute = Route("?")
@@ -84,6 +112,51 @@ package struct AdapterActionCoverage: Equatable, Sendable {
 				unanswered.insert(action)
 			}
 		}
+		declaredAppMoves = map.routes.flatMap { declaration in
+			declaration.appMoves.compactMap(\.route).map { AppMove(from: declaration.route, to: $0) }
+		}
+		let moves = Set(declaredAppMoves)
+		var refused: [RefusedStep] = []
+		var observed: Set<AppMove> = []
+		var possible: Set<AppMove> = []
+		for report in reports {
+			// Where each installation's last answer left the app; nothing before its first answer, nor
+			// after a relaunch or a step the app did not answer.
+			var last: [String: Route] = [:]
+			for step in report.steps + report.teardown {
+				if let check = step.rejectedBy, step.passed, step.skipped == false {
+					refused.append(RefusedStep(scenario: report.scenario, location: step.location, check: check))
+				}
+				guard let installation = step.installation else { continue }
+				if step.command == "relaunch" { last[installation] = nil }
+				func note(_ from: Route?, _ to: Route?) {
+					guard let from, let to, from != to, moves.contains(AppMove(from: from, to: to)) else { return }
+					observed.insert(AppMove(from: from, to: to))
+				}
+				if let execution = step.execution {
+					// Between the last answer and this handler, then past the action's own outcomes.
+					note(last[installation], execution.origin)
+					let outcomes = map.catalogEntry(execution.action, on: execution.origin)?.outcomes ?? []
+					let targets = Set(outcomes.map { $0.target(from: execution.origin) })
+					if let landed = step.route, targets.contains(landed) == false {
+						// One outcome with a move there: the action took it. Several: any of them may
+						// have been the one, and which is not in the report.
+						let explaining = targets.filter { $0 != landed && moves.contains(AppMove(from: $0, to: landed)) }
+						if explaining.count == 1 {
+							explaining.forEach { note($0, landed) }
+						} else {
+							possible.formUnion(explaining.map { AppMove(from: $0, to: landed) })
+						}
+					}
+				} else {
+					note(last[installation], step.route)
+				}
+				last[installation] = step.route
+			}
+		}
+		refusedBeforeHandler = refused
+		observedAppMoves = observed
+		possibleAppMoves = possible.subtracting(observed)
 		self.executed = executed
 		self.rejected = rejected
 		self.skipped = skipped
@@ -113,7 +186,13 @@ package struct AdapterActionCoverage: Equatable, Sendable {
 	///   never executed: syncUp/speechRestricted cancel, meeting/past back
 	///   rejected only: meeting/past edit (invalidArgument)
 	///   attempted but not declared there: meeting/past frob (unknownAction), syncUp cancel (skipped)
+	///   expected errors refused before a handler ran: minimum/maximum (edit steps[4]) (the session's check answered, …)
+	///   app moves never observed: launching → home (a move is seen between two answers …)
 	/// ```
+	///
+	/// The last two are not about pairs. An expected error that no handler produced tests the
+	/// declaration: the step is listed under the check that refused it. A declared app move the
+	/// run never showed was declared from reading the code, and nothing confirms it.
 	package func report() -> String {
 		let declaredSet = Set(declared)
 		let attempted = Set(rejected.keys).union(skipped).subtracting(executed)
@@ -137,6 +216,16 @@ package struct AdapterActionCoverage: Equatable, Sendable {
 		add("executed but not declared", ordered(stale).map(\.description),
 			note: " (the map file is stale; regenerate it with exec --format declaration map)")
 		add("unanswered", unanswered.sorted())
+		// By check, in the order first met: what each such step exercised is the declaration.
+		var checks: [String] = []
+		for step in refusedBeforeHandler where checks.contains(step.check) == false { checks.append(step.check) }
+		add("expected errors refused before a handler ran", checks.map { check in
+			let steps = refusedBeforeHandler.filter { $0.check == check }.map { "\($0.scenario) \($0.location)" }
+			return "\(check) (\(steps.joined(separator: ", ")))"
+		}, note: " (the session's check answered, not the app: such a step is no evidence about the app)")
+		add("app moves never observed", declaredAppMoves.filter { observedAppMoves.contains($0) == false }.map { move in
+			possibleAppMoves.contains(move) ? "\(move) (possible: an action landed there, and another move explains it too)" : move.description
+		}, note: " (a move is seen between two answers of one installation; one before the first answer is not)")
 		return lines.joined(separator: "\n")
 	}
 
