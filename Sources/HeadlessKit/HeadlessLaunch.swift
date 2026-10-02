@@ -23,10 +23,18 @@ public struct HeadlessLaunch: Equatable, Sendable {
 	public var isRequested: Bool
 	/// Whether the session also accepts the app's own moves after an action.
 	public var appMoves: AppMoves
+	/// What a headless launch does with the app's views; see ``HeadlessViews``.
+	public var views: HeadlessViews = .replaced
 
 	public init(isRequested: Bool, appMoves: AppMoves = .oneHop) {
 		self.isRequested = isRequested
 		self.appMoves = appMoves
+	}
+
+	/// The same, with the views' mode. A separate initializer: the 1.0.0 one keeps its signature.
+	public init(isRequested: Bool, appMoves: AppMoves = .oneHop, views: HeadlessViews) {
+		self.init(isRequested: isRequested, appMoves: appMoves)
+		self.views = views
 	}
 
 	/// Reads a launch from `arguments`.
@@ -64,6 +72,12 @@ public struct HeadlessLaunch: Equatable, Sendable {
 			}
 			self.init(isRequested: true, appMoves: appMoves)
 		}
+		if case .some(let value) = Self.lastValue(of: "-headlessViews", in: arguments) {
+			guard let views = value.flatMap(HeadlessViews.init(rawValue:)) else {
+				throw HeadlessRefusal("-headlessViews needs replaced or live, got \(value ?? "nothing")")
+			}
+			self.views = views
+		}
 	}
 
 	/// This process's launch. A refused launch stops here with the refusal's message: an
@@ -84,10 +98,10 @@ public struct HeadlessLaunch: Equatable, Sendable {
 	/// back as the same launch; a UI launch needs none, and reads back with the default `appMoves`.
 	public var arguments: [String] {
 		guard isRequested else { return [] }
-		switch appMoves {
-		case .oneHop: return ["-interface", "headless"]
-		case .off: return ["-interface", "headless", "-headlessAppMoves", AppMoves.off.rawValue]
-		}
+		var arguments = ["-interface", "headless"]
+		if appMoves == .off { arguments += ["-headlessAppMoves", AppMoves.off.rawValue] }
+		if views == .live { arguments += ["-headlessViews", HeadlessViews.live.rawValue] }
+		return arguments
 	}
 
 	/// The value of the last `key`: `nil` if `key` never occurs, `.some(nil)` if the last one
@@ -111,6 +125,16 @@ public struct HeadlessLaunch: Equatable, Sendable {
 		}
 		return requested
 	}
+}
+
+/// What a headless launch does with the views `.headless` is applied to (`-headlessViews`, read
+/// only in headless mode; absent is `replaced`; the last one wins).
+public enum HeadlessViews: String, Equatable, Sendable {
+	/// The views are replaced by the status line: nothing of them runs. The default.
+	case replaced
+	/// The views stay mounted and the server runs beside them, so their own `.task`, `.onAppear`
+	/// and `.onDisappear` run when the model navigates. Handlers must not re-enact those.
+	case live
 }
 
 /// A launch the kit will not serve: a malformed launch argument, or an adopter's own reason, such

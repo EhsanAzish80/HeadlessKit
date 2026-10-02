@@ -65,4 +65,20 @@ final class HeadlessLaunchTests: XCTestCase {
 		XCTAssertEqual(HeadlessLaunch(isRequested: true).arguments, ["-interface", "headless"], "the default rule needs no argument")
 		XCTAssertEqual(HeadlessLaunch(isRequested: true, appMoves: .off).arguments, ["-interface", "headless", "-headlessAppMoves", "off"])
 	}
+
+	// Spike, AIA-1022 L2: `-headlessViews`.
+	func testTheViewsModeIsReadOnlyInHeadlessMode() throws {
+		XCTAssertEqual(try launch(["-interface", "headless"]).views, .replaced, "the default stays view-free")
+		XCTAssertEqual(try launch(["-interface", "headless", "-headlessViews", "live"]).views, .live)
+		XCTAssertEqual(try launch(["-interface", "headless", "-headlessViews", "live", "-headlessViews", "replaced"]).views, .replaced)
+		XCTAssertEqual(try launch(["-headlessViews", "sometimes"]), HeadlessLaunch(isRequested: false))
+		assertRefused(["-interface", "headless", "-headlessViews", "sometimes"])
+		assertRefused(["-interface", "headless", "-headlessViews"])
+	}
+
+	func testALiveLaunchReadsBackAsTheSameLaunch() throws {
+		let live = HeadlessLaunch(isRequested: true, appMoves: .off, views: .live)
+		XCTAssertEqual(live.arguments, ["-interface", "headless", "-headlessAppMoves", "off", "-headlessViews", "live"])
+		XCTAssertEqual(try launch(live.arguments), live)
+	}
 }

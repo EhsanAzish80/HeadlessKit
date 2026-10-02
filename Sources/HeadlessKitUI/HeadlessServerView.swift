@@ -102,7 +102,13 @@ extension View {
 		application: @escaping @MainActor () throws -> any HeadlessApplication
 	) -> some View {
 		if requested {
-			HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, application: application)
+			switch HeadlessLaunch.current.views {
+			case .replaced:
+				HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, application: application)
+			case .live:
+				// The views' effects reach the model through SwiftUI's updates on the main queue.
+				headlessBeside(HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, settle: { await HeadlessWait.mainQueueDrained() }, application: application))
+			}
 		} else {
 			self
 		}
@@ -119,10 +125,20 @@ extension View {
 		application: @escaping @MainActor () throws -> any HeadlessApplication
 	) -> some View {
 		if requested {
-			HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, settle: settle, application: application)
+			let server = HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, settle: settle, application: application)
+			switch HeadlessLaunch.current.views {
+			case .replaced: server
+			case .live: headlessBeside(server)
+			}
 		} else {
 			self
 		}
+	}
+
+	/// `-headlessViews live`: this view, mounted, with the server view behind it and hidden. A hidden
+	/// view takes no space and draws nothing, and its `.task` still runs.
+	private func headlessBeside(_ server: HeadlessServerView) -> some View {
+		background { server.hidden().accessibilityHidden(true) }
 	}
 }
 
