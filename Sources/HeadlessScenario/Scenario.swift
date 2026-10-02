@@ -94,74 +94,101 @@ public struct Scenario: Codable, Sendable, Equatable {
 	}
 
 	/// Checks what decoding cannot: the version, and that every step names a real installation and
-	/// does at most one thing.
+	/// does at most one thing. Throws the first of ``problems(pointerShapes:)``.
 	public func validate() throws {
+		guard let first = problems(pointerShapes: true).first else { return }
+		let location = first.step.map { " \($0.phase)[\($0.index)]" } ?? ""
+		throw ScenarioError("'\(name)'\(location): \(first.message)")
+	}
+
+	/// One thing ``validate()`` rejects: its step (`nil` for the scenario as a whole), and why.
+	typealias Problem = (step: (phase: String, index: Int)?, message: String)
+
+	/// Everything ``validate()`` rejects, in file order, so a check before the run can report it all
+	/// at once. Without `pointerShapes`, a pointer that is not one is left out: the lint reports
+	/// every pointer in its own words (``ScenarioLint``), and would say it twice.
+	///
+	/// A version this build does not read, or no installation, is the only problem reported: the
+	/// steps cannot be judged without either.
+	func problems(pointerShapes: Bool) -> [Problem] {
 		guard schemaVersion == Self.supportedSchemaVersion else {
-			throw ScenarioError("'\(name)': schemaVersion \(schemaVersion) is not supported (expected \(Self.supportedSchemaVersion))")
+			return [(nil, "schemaVersion \(schemaVersion) is not supported (expected \(Self.supportedSchemaVersion))")]
 		}
 		guard installations.isEmpty == false else {
-			throw ScenarioError("'\(name)': declares no installations")
+			return [(nil, "declares no installations")]
 		}
+		var problems: [Problem] = []
 		for (phase, list) in [("steps", steps), ("teardown", teardown)] {
 			for (index, step) in list.enumerated() {
-				let label = "'\(name)' \(phase)[\(index)]"
-				guard step.actionCount <= 1 else {
-					throw ScenarioError("\(label): a step does at most one of goto, perform, wait, relaunch")
+				var messages: [String] = []
+				if step.actionCount > 1 {
+					messages.append("a step does at most one of goto, perform, wait, relaunch")
 				}
-				guard step.bestEffort == false || phase == "teardown" else {
-					throw ScenarioError("\(label): bestEffort is only allowed in teardown")
+				if step.bestEffort, phase != "teardown" {
+					messages.append("bestEffort is only allowed in teardown")
 				}
 				if let unless = step.unless {
-					try Self.validate(unless: unless, of: step, phase: phase, label: label)
+					messages += Self.problems(unless: unless, of: step, phase: phase, pointerShapes: pointerShapes)
 				}
-				_ = try installation(for: step, label: label)
-				for (variable, pointer) in step.capture {
-					guard pointer.isEmpty || pointer.hasPrefix("/") else {
-						throw ScenarioError("\(label): capture '\(variable)' is not a JSON pointer: \(pointer)")
+				do {
+					_ = try installation(for: step, label: "")
+				} catch {
+					// The label is empty, so the message starts with ": ".
+					messages.append(String("\(error)".dropFirst(2)))
+				}
+				if pointerShapes {
+					for (variable, pointer) in step.capture.sorted(by: { $0.key < $1.key }) where pointer.isEmpty == false && pointer.hasPrefix("/") == false {
+						messages.append("capture '\(variable)' is not a JSON pointer: \(pointer)")
 					}
 				}
 				for expectation in step.expect {
-					try Self.validate(expectation, label: label)
+					messages += Self.problems(expectation, pointerShapes: pointerShapes)
 				}
+				problems += messages.map { ((phase, index), $0) }
 			}
 		}
+		return problems
 	}
 
 	/// `unless` guards a cleanup that can have nothing to do: a teardown `perform`, whose skip leaves
 	/// nothing behind that a later step depends on.
-	private static func validate(unless: [Expectation], of step: Step, phase: String, label: String) throws {
-		guard phase == "teardown" else {
-			throw ScenarioError("\(label): unless is only allowed in teardown")
+	private static func problems(unless: [Expectation], of step: Step, phase: String, pointerShapes: Bool) -> [String] {
+		var problems: [String] = []
+		if phase != "teardown" {
+			problems.append("unless is only allowed in teardown")
 		}
-		guard step.perform != nil else {
-			throw ScenarioError("\(label): unless is only allowed on a perform step")
+		if step.perform == nil {
+			problems.append("unless is only allowed on a perform step")
 		}
 		// All of nothing holds, so an empty list would skip the step every time.
-		guard unless.isEmpty == false else {
-			throw ScenarioError("\(label): unless needs at least one expectation")
+		if unless.isEmpty {
+			problems.append("unless needs at least one expectation")
 		}
 		// A skipped step captures nothing, and a later `${…}` would then fail far from the cause.
-		guard step.capture.isEmpty else {
-			throw ScenarioError("\(label): a step with unless cannot capture")
+		if step.capture.isEmpty == false {
+			problems.append("a step with unless cannot capture")
 		}
 		for expectation in unless {
 			if case .error = expectation {
-				throw ScenarioError("\(label): unless cannot expect an error: the state it reads never is one")
+				problems.append("unless cannot expect an error: the state it reads never is one")
+				continue
 			}
-			try validate(expectation, label: label)
+			problems += Self.problems(expectation, pointerShapes: pointerShapes)
 			// Pointers are never substituted, so a `${…}` in one addresses a literal key, which is
 			// absent: `absent` would hold and skip the step.
-			if let pointer = expectation.pointer, pointer.contains("${") {
-				throw ScenarioError("\(label): unless cannot use a placeholder in a pointer: \(pointer)")
+			if pointerShapes, let pointer = expectation.pointer, pointer.contains("${") {
+				problems.append("unless cannot use a placeholder in a pointer: \(pointer)")
 			}
 		}
+		return problems
 	}
 
-	private static func validate(_ expectation: Expectation, label: String) throws {
+	private static func problems(_ expectation: Expectation, pointerShapes: Bool) -> [String] {
+		var problems: [String] = []
 		let pointer: String
 		switch expectation {
 		case .route, .notRoute, .error:
-			return
+			return []
 		case .equals(let target, _), .exists(let target), .absent(let target):
 			pointer = target
 		case .matches(let target, let pattern):
@@ -173,17 +200,16 @@ public struct Scenario: Codable, Sendable, Equatable {
 				range: NSRange(pattern.startIndex..., in: pattern),
 				withTemplate: "x"
 			)
-			do {
-				_ = try NSRegularExpression(pattern: checked)
-			} catch {
-				throw ScenarioError("\(label): invalid regular expression \(pattern)")
+			if (try? NSRegularExpression(pattern: checked)) == nil {
+				problems.append("invalid regular expression \(pattern)")
 			}
 		}
 		// A pointer without the leading slash addresses nothing, so `absent` would always pass and
 		// the others would always fail with a misleading "found nothing".
-		guard pointer.isEmpty || pointer.hasPrefix("/") else {
-			throw ScenarioError("\(label): '\(pointer)' is not a JSON pointer (it must start with /)")
+		if pointerShapes, pointer.isEmpty == false, pointer.hasPrefix("/") == false {
+			problems.append("'\(pointer)' is not a JSON pointer (it must start with /)")
 		}
+		return problems
 	}
 
 	/// The installation a step runs on: the one it names, or the only one there is.

@@ -26,9 +26,9 @@ public struct HeadlessRouteLint: Sendable {
 
 	/// One scenario file's result.
 	public enum Outcome: Equatable, Sendable {
-		/// The file loaded; `failures` is empty when it passed the check.
+		/// The file decoded; `failures` is empty when it passed the check.
 		case checked(file: URL, scenario: Scenario, failures: [String])
-		/// The file does not load as a scenario; `error` says where and why, in one line.
+		/// The file does not decode as a scenario; `error` says where and why, in one line.
 		case unreadable(file: URL, error: String)
 
 		public var passed: Bool {
@@ -91,7 +91,8 @@ public struct HeadlessRouteLint: Sendable {
 		map.problems.map { "\(mapFile?.path ?? "the navigation map"): \($0)" }
 	}
 
-	/// One line per problem, each with its step: a route the map does not declare, a pointer that
+	/// One line per problem, each with its step: what `Scenario.validate()` rejects, a route the map
+	/// does not declare, a pointer that
 	/// cannot address the response, a `${name}` no earlier step captures, and, when the map has a
 	/// catalog, an action or arguments no entry accepts and an expectation that cannot hold. Only
 	/// ``mapProblems`` when the map has any.
@@ -101,11 +102,15 @@ public struct HeadlessRouteLint: Sendable {
 		return ScenarioLint.failures(in: scenario, map: map)
 	}
 
-	/// Loads and checks each file, in order; a file that does not load is an outcome, not a throw.
+	/// Reads and checks each file, in order; a file that does not decode is an outcome, not a throw.
+	///
+	/// A file that decodes is `checked` whatever is wrong with it, and `failures` then holds every
+	/// finding at once, what `Scenario.validate()` rejects included: `Scenario.load` would stop at
+	/// the first of those and hide the rest. Only a scenario without failures is fit to run.
 	public func check(_ files: [URL]) -> [Outcome] {
 		files.map { file in
 			do {
-				let scenario = try Scenario.load(contentsOf: file)
+				let scenario = try HeadlessCoding.makeDecoder().decode(Scenario.self, from: Data(contentsOf: file))
 				return .checked(file: file, scenario: scenario, failures: failures(in: scenario))
 			} catch {
 				return .unreadable(file: file, error: ScenarioLint.message(for: error))

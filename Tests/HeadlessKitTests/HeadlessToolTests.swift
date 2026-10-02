@@ -1541,6 +1541,31 @@ final class HeadlessSimulatorTests: XCTestCase {
 		}
 	}
 
+	/// The map's problems come before anything else that is wrong with the invocation: a map without
+	/// a catalog under `--coverage`, and no scenario to run.
+	func testAMapWithProblemsIsRefusedBeforeCoverageAndBeforeLookingForScenarios() async throws {
+		let good = try scenarioFile("good", steps: "[]")
+		// No catalog, and a route declared twice.
+		let invalid = NavigationMap(routes: [
+			RouteDeclaration(route: "home", summary: ""),
+			RouteDeclaration(route: "home", summary: "")
+		])
+		XCTAssertFalse(invalid.hasCatalog)
+		XCTAssertFalse(invalid.problems.isEmpty)
+		let path = directory.appendingPathComponent("map.json").path
+		let refusal = invalid.problems.map { "\(path): \($0)" } + [
+			"The navigation map has \(invalid.problems.count) problem(s); fix the adapter's declaration and regenerate the map file. No scenario was checked."
+		]
+		// `--no-build` and no file: the project's scenarios directory does not exist, so there are none.
+		for words in [["test", "--coverage", good], ["test", "--no-build"], ["test", "--lint"]] {
+			let result = try await runTool(words, map: invalid)
+			XCTAssertEqual(result.error.map(HeadlessTool.exitCode(for:)), 1, "reported, not a usage error: \(words)")
+			XCTAssertNil(result.error.flatMap(HeadlessTool.message(for:)), "printed, not thrown: \(words)")
+			XCTAssertEqual(result.lines, refusal, "\(words)")
+			XCTAssertEqual(result.calls, [], "\(words)")
+		}
+	}
+
 	func testCoverageNeedsAMapWithACatalog() async throws {
 		let good = try scenarioFile("good", steps: "[]")
 		let withoutMap = try await runTool(["test", "--coverage", good], map: nil)
