@@ -387,16 +387,37 @@ struct HeadlessSimulator: Sendable {
 	/// For a running app only, which the caller has checked: a stopped one would be started by the
 	/// link, without headless mode. A failure names the link with its query values and fragment
 	/// left out, in `simctl`'s own words too.
+	///
+	/// A custom scheme is approved for the project's app first. The Simulator holds such a link
+	/// behind an "Open in “App”?" alert until someone taps Open (seen on the iOS 27.0 runtime), and
+	/// nothing here can tap it; the tap's answer is what this writes, in the device's own
+	/// preferences, on a device only the tool uses. It is a Simulator preference, not an API: a
+	/// runtime that stops reading it shows the alert again, and the `wait` after the link times out.
 	func openURL(_ url: URL) throws {
 		guard let udid = try existingDevice() else {
 			throw HeadlessUsageError("\(deviceName) does not exist; run `\(project.invocation) up` first")
 		}
 		do {
+			// Lowercased: a scheme is case-insensitive, and the preference is keyed by its text.
+			if let scheme = url.scheme?.lowercased(), Self.webSchemes.contains(scheme) == false {
+				try simctl([
+					"spawn", udid, "defaults", "write", Self.schemeApprovalDomain,
+					"\(Self.schemeApprovalOpener)-->\(scheme)", try project.bundleIdentifier
+				])
+			}
 			try simctl(["openurl", udid, url.absoluteString])
 		} catch {
 			throw Failure(description: "\(deviceName) could not open \(HeadlessOpenURL.redacted(url.absoluteString)): \(HeadlessOpenURL.redacting(url, in: "\(error)"))")
 		}
 	}
+
+	/// The schemes no app claims as its own: a link with one goes to the browser, or to the app its
+	/// domain is associated with, and no approval is asked for.
+	static let webSchemes: Set<String> = ["http", "https"]
+	/// Where a device keeps which app may open a custom scheme, and on whose request.
+	static let schemeApprovalDomain = "com.apple.launchservices.schemeapproval"
+	/// The process `simctl openurl` opens a link from.
+	static let schemeApprovalOpener = "com.apple.CoreSimulator.CoreSimulatorBridge"
 
 	func terminate() throws {
 		guard let udid = try existingDevice() else { return }

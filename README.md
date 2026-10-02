@@ -653,7 +653,9 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
   `onOpenURL` or scene delegate: `headless open 'counter://settings?step=3'`, then
   `headless exec wait route settings`. The adapter needs no action for it. `open` works only on
   an app that `up` is serving and answers: a link that starts the app is refused, since the
-  device would launch it without headless mode. Errors name the link with its query values
+  device would launch it without headless mode. For a custom scheme the tool first records the
+  scheme's approval on the device, so the Simulator's "Open in “App”?" alert does not hold the
+  link. Errors name the link with its query values
   replaced by `…`. In a scenario the same thing is the step `openURL`; see
   [docs/SCENARIOS.md](docs/SCENARIOS.md#openurl), which also says where `onOpenURL` must go in a
   SwiftUI app.

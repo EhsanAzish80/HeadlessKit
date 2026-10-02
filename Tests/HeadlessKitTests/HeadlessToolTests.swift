@@ -2024,11 +2024,50 @@ final class HeadlessSimulatorTests: XCTestCase {
 		_ = try processes.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
 		let output = OutputLines()
 		try await HeadlessTool.run(["open", "counter://drawer?from=test"], project: ToolTestProject(app: app), environment: environment(processes, output))
-		XCTAssertEqual(processes.simctl.last, ["openurl", Self.udid, "counter://drawer?from=test"])
+		XCTAssertEqual(Array(processes.simctl.suffix(2)), [
+			["spawn", Self.udid, "defaults", "write", "com.apple.launchservices.schemeapproval",
+			 "com.apple.CoreSimulator.CoreSimulatorBridge-->counter", ToolTestProject.bundle],
+			["openurl", Self.udid, "counter://drawer?from=test"]
+		], "the scheme is approved for the app first, or the Simulator holds the link behind an alert")
 		XCTAssertEqual(output.lines, [], "nothing to print: the app acts on the link afterwards")
 		XCTAssertFalse(processes.calls.contains { $0.contains("OTHER") || $0.contains("UDID-B") }, "another device is never touched")
 		// The connection `open` checked with is closed again: the app takes the next client.
 		try await HeadlessTool.run(["exec", "state"], project: ToolTestProject(app: app), environment: environment(processes, output))
+	}
+
+	/// The approval is for a custom scheme, by its lowercased name; a web link asks for none.
+	func testOnlyACustomSchemeIsApprovedAndByItsLowercasedName() async throws {
+		let (processes, app) = try await launchingProcesses()
+		_ = try processes.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
+		func approvals() -> [String] {
+			processes.simctl.filter { $0.first == "spawn" }.map { $0[5] }
+		}
+		for link in ["https://example.com/reset?token=abc", "HTTP://example.com/"] {
+			try await HeadlessTool.run(["open", link], project: ToolTestProject(app: app), environment: environment(processes))
+			XCTAssertEqual(processes.simctl.last, ["openurl", Self.udid, link])
+		}
+		XCTAssertEqual(approvals(), [], "\(processes.simctl)")
+		try await HeadlessTool.run(["open", "Counter://drawer"], project: ToolTestProject(app: app), environment: environment(processes))
+		XCTAssertEqual(approvals(), ["com.apple.CoreSimulator.CoreSimulatorBridge-->counter"])
+		XCTAssertEqual(processes.simctl.last, ["openurl", Self.udid, "Counter://drawer"], "the link itself is opened as written")
+	}
+
+	/// An approval that cannot be written fails the command: the link is not opened into an alert.
+	func testAnApprovalThatFailsStopsBeforeTheLinkIsOpened() async throws {
+		let (launching, app) = try await launchingProcesses()
+		_ = try launching.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
+		let processes = FakeProcesses { arguments in
+			guard arguments.dropFirst().first == "spawn" else { return try launching.run(executable: "/usr/bin/xcrun", arguments: arguments) }
+			throw SystemProcesses.Failed(description: "/usr/bin/xcrun \(arguments.joined(separator: " ")) failed: Unable to spawn")
+		}
+		do {
+			try await HeadlessTool.run(["open", "counter://drawer?token=s3cret"], project: ToolTestProject(app: app), environment: environment(processes))
+			XCTFail("opened without the approval")
+		} catch {
+			XCTAssertTrue("\(error)".hasPrefix("headless-a could not open counter://drawer?token=…: /usr/bin/xcrun simctl spawn UDID-A defaults write"), "\(error)")
+			XCTAssertFalse("\(error)".contains("s3cret"), "\(error)")
+		}
+		XCTAssertFalse(processes.simctl.contains { $0.first == "openurl" })
 	}
 
 	/// A link would start a stopped app without headless mode, so `open` refuses before the device

@@ -213,6 +213,15 @@ tests the app's real link handling, not a copy of it. `${…}` is substituted, a
 - **Custom schemes.** `myapp://…` needs only the scheme in the app's `CFBundleURLTypes`. A
   universal link (`https://…`) depends on the domain association and is not promised to reach
   the app.
+- **The "Open in “App”?" alert.** The Simulator holds a custom-scheme link behind that alert
+  until someone taps Open (seen on the iOS 27.0 runtime), and a scenario's first launch erases
+  the device, so the approval cannot be given beforehand by hand. The tool records it itself
+  before each link, as a tap on Open would: `simctl spawn <device> defaults write
+  com.apple.launchservices.schemeapproval "com.apple.CoreSimulator.CoreSimulatorBridge--><scheme>"
+  <bundle identifier>`, on the installation's own device and for the project's app. This is a
+  Simulator preference, not a documented interface: on a runtime that stops reading it the
+  alert shows again, the link is not delivered, and the `wait` after the step times out. An
+  `http` or `https` link asks for no approval and none is written.
 - **In a SwiftUI app, attach `onOpenURL` after `.headless`**, or on a view that `.headless` does
   not replace. A modifier inside the replaced view goes with it, and the link reaches nothing.
 - The URL must have a scheme and is opened as written: one that would need its characters
