@@ -433,12 +433,20 @@ struct HeadlessSimulator: Sendable {
 			throw HeadlessUsageError("\(deviceName) does not exist; run `\(project.invocation) up` first")
 		}
 		do {
-			// Lowercased: a scheme is case-insensitive, and the preference is keyed by its text.
-			if let scheme = url.scheme?.lowercased(), Self.webSchemes.contains(scheme) == false {
-				try simctl([
-					"spawn", udid, "defaults", "write", Self.schemeApprovalDomain,
-					"\(Self.schemeApprovalOpener)-->\(scheme)", try project.bundleIdentifier
-				])
+			// A scheme is case-insensitive, so the web-scheme test reads it lowercased. The preference
+			// is keyed by the scheme's text as the link spells it: `Example.App://x` is asked for under
+			// `Example.App`, and a lowercased key alone leaves the alert up (seen on the iOS 27.0
+			// runtime). The lowercased spelling is written beside it when it differs: harmless, and
+			// the key a runtime that folds the case would read.
+			if let scheme = url.scheme, Self.webSchemes.contains(scheme.lowercased()) == false {
+				let bundleIdentifier = try project.bundleIdentifier
+				let spellings = scheme == scheme.lowercased() ? [scheme] : [scheme, scheme.lowercased()]
+				for spelling in spellings {
+					try simctl([
+						"spawn", udid, "defaults", "write", Self.schemeApprovalDomain,
+						"\(Self.schemeApprovalOpener)-->\(spelling)", bundleIdentifier
+					])
+				}
 			}
 			try simctl(["openurl", udid, url.absoluteString])
 		} catch {

@@ -265,7 +265,9 @@ tests the app's real link handling, not a copy of it. `${…}` is substituted, a
   the device, so the approval cannot be given beforehand by hand. The tool records it itself
   before each link, as a tap on Open would: `simctl spawn <device> defaults write
   com.apple.launchservices.schemeapproval "com.apple.CoreSimulator.CoreSimulatorBridge--><scheme>"
-  <bundle identifier>`, on the installation's own device and for the project's app. This is a
+  <bundle identifier>`, on the installation's own device and for the project's app. The key
+  holds the scheme as the link spells it (`Example.App://…` is asked for under `Example.App`),
+  and its lowercased spelling too when that differs. This is a
   Simulator preference written on the tool's own device, never on the host or on another
   device, and not a documented interface; it was verified on the iOS 27.0 runtime only. On a
   runtime that stops reading it the

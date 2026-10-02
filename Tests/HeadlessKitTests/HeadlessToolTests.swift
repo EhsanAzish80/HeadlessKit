@@ -2471,8 +2471,9 @@ final class HeadlessSimulatorTests: XCTestCase {
 		try await HeadlessTool.run(["exec", "state"], project: ToolTestProject(app: app), environment: environment(processes, output))
 	}
 
-	/// The approval is for a custom scheme, by its lowercased name; a web link asks for none.
-	func testOnlyACustomSchemeIsApprovedAndByItsLowercasedName() async throws {
+	/// The approval is for a custom scheme, keyed as the link spells it (the Simulator asks under
+	/// that spelling) and, when that differs, lowercased as well; a web link asks for none.
+	func testOnlyACustomSchemeIsApprovedAndByItsNameAsWritten() async throws {
 		let (processes, app) = try await launchingProcesses()
 		_ = try processes.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "launch"])
 		func approvals() -> [String] {
@@ -2484,8 +2485,13 @@ final class HeadlessSimulatorTests: XCTestCase {
 		}
 		XCTAssertEqual(approvals(), [], "\(processes.simctl)")
 		try await HeadlessTool.run(["open", "Counter://drawer"], project: ToolTestProject(app: app), environment: environment(processes))
-		XCTAssertEqual(approvals(), ["com.apple.CoreSimulator.CoreSimulatorBridge-->counter"])
+		XCTAssertEqual(approvals(), [
+			"com.apple.CoreSimulator.CoreSimulatorBridge-->Counter",
+			"com.apple.CoreSimulator.CoreSimulatorBridge-->counter"
+		], "as written first: a lowercased key alone leaves the alert up")
 		XCTAssertEqual(processes.simctl.last, ["openurl", Self.udid, "Counter://drawer"], "the link itself is opened as written")
+		try await HeadlessTool.run(["open", "counter://drawer"], project: ToolTestProject(app: app), environment: environment(processes))
+		XCTAssertEqual(approvals().count, 3, "one spelling, one approval")
 	}
 
 	/// An approval that cannot be written fails the command: the link is not opened into an alert.
