@@ -362,6 +362,26 @@ HeadlessAction("save") { [model] _ in
 }
 ```
 
+**Pass closure literals.** The parameters are declared as printed above, `@MainActor () -> V`,
+`@MainActor () throws -> Void` and `@MainActor () throws -> Bool`, and `until`'s `condition` the
+same way. A function type isolated to a global actor is also `@Sendable`, so the compiler names
+them `@MainActor @Sendable () -> …`, and that is the type an argument must convert to. A closure
+literal does. A closure the app already has in a property typed `() -> Void` does not:
+
+```swift
+// viewModel.onTap is declared `var onTap: () -> Void`
+after: viewModel.onTap            // refused: "converting non-Sendable function value to
+                                  // '@MainActor @Sendable () throws -> Void' may introduce data races"
+after: { viewModel.onTap() }      // a literal that calls it: compiles in every language mode
+```
+
+In the Swift 6 language mode the first line is an error; in Swift 5 mode it is a warning, and
+so are a method reference (`after: viewModel.tap`) and a stored closure typed
+`@MainActor () -> Void`, which Swift 6 accepts. The literal is the form that is clean in both.
+The signature stays as it is: parameters without `@MainActor` would take the stored closure, but
+a literal passed from code that is not on the main actor could then no longer touch main-actor
+state, which compiles today; an overload beside this one is ambiguous for a method reference.
+
 It works the same for an `@Observable` model, a `@Published` property and a UIKit outlet: it
 only compares what `read` returns. What `read` returns is the whole contract:
 
@@ -560,6 +580,12 @@ HeadlessUIKit.serve { try AppHeadless(window: window) }
 [UIKIT.md](UIKIT.md) has the full declarations, where to call `serve`, how to derive the route
 from view controllers, what an action calls for each control, and what `settle` does not wait for.
 
+A UIKit app that hosts SwiftUI views is served by `serve` alone, and links only `HeadlessKit` and
+`HeadlessKitUIKit`. `serve` and `.headless` start the same one server: the first to start
+serves, and the other is ignored silently, so an app uses one of them
+([UIKIT.md](UIKIT.md#a-uikit-app-that-hosts-swiftui-views)). `-headlessViews` changes nothing
+under `serve`, which keeps every view.
+
 ## HeadlessServer
 
 The loopback JSON Lines server that `HeadlessServerView` and `HeadlessUIKit.serve` run. Use it
@@ -617,6 +643,40 @@ How the process was launched, read from its arguments. It is declared in `Headle
   ([Views: replaced or live](#views-replaced-or-live)). The `headless` tool does not set it: pass
   it in a launch block's `arguments`.
 
+```swift
+public struct HeadlessLaunch: Equatable, Sendable {
+	public var isRequested: Bool
+	public var appMoves: AppMoves          // .oneHop, the default, or .off
+	public var views: HeadlessViews        // .replaced, the default, or .live
+	public static let current: HeadlessLaunch
+	public static var isRequested: Bool { get }
+	// … the initializers and `arguments`, in the table below
+}
+
+/// What a SwiftUI app's `.headless` does with the views it is applied to: `-headlessViews`.
+public enum HeadlessViews: String, Equatable, Sendable {
+	/// A status line stands in the views' place and nothing of them runs. The default.
+	case replaced
+	/// The views stay mounted and the server runs beside them.
+	case live
+}
+```
+
+An adapter that serves both modes branches on the launch's, `.replaced` or `.live`:
+
+```swift
+if HeadlessLaunch.current.views == .live {
+	// The view's own .task loads: the handler only changes the model.
+} else {
+	await library.load()    // .replaced: no view runs, so the handler does what .task would
+}
+```
+
+`HeadlessLaunch.current.views` is `.replaced` in a UI launch too: the argument is read only in
+headless mode, so read it where the adapter runs, not to decide whether the app is headless.
+That is `HeadlessLaunch.isRequested`. Under `HeadlessUIKit.serve` it reports the argument and
+changes nothing, since a UIKit app keeps its views either way.
+
 | Member | Meaning |
 |-|-|
 | `HeadlessLaunch.current` | This process's launch, read once. A malformed `-interface`, `-headlessAppMoves` or `-headlessViews`, or headless mode in an XCTest host, stops the process with the reason (`fatalError`): a run on a misread configuration would pass or fail for the wrong reason. |
@@ -656,6 +716,25 @@ func testStepIsRefusedOutsideItsRange() async throws {
 `error` is set. `HeadlessClient` (`HeadlessKitTransport`) is the same `HeadlessDriving` over the
 socket: `connect()`, `send(_:)`, `close()`. A `ScenarioRunner` takes an `InstallationLauncher`
 that returns either.
+
+**How long the client waits.** `HeadlessClient(endpoint:requestTimeout:)` bounds every wait of
+every exchange, the handshake's included; `requestTimeout` defaults to 660 s, the session's
+longest `wait` (`HeadlessSession.maximumWaitTimeout`, 600 s) and a minute, so a `wait` at the
+ceiling still ends in the app, with a response. `send(_:timeout:)` gives one command its own
+limit instead, and bounds the handshake too when that command has to reconnect:
+
+```swift
+let client = HeadlessClient(endpoint: endpoint)
+let response = try await client.send(.perform(action: "save", arguments: [:]), timeout: .seconds(30))
+```
+
+When the limit passes, `send` throws `HeadlessTransportError` with the kind `.timeout` and
+closes the connection; the next call reconnects. `.timeout` means nothing arrived **and the
+app did not close the connection**: the process is alive and silent, which for an app that
+answers on the main actor almost always means a blocked main thread. An app that exited is
+`.closed` or `.connectionFailed` instead, at once. The `headless` tool applies its step timeout
+this way and adds how to sample the app
+([An app that does not answer](../README.md#an-app-that-does-not-answer)).
 
 ## Moves
 

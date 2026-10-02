@@ -25,7 +25,8 @@ call below inside `#if DEBUG`; see "Release footprint" in the [README](../README
 
 Link `HeadlessKit` and `HeadlessKitUIKit` to the app target ([Install](../README.md#install)).
 Do not link `HeadlessKitUI`: it is the SwiftUI wiring. `HeadlessKitUIKit` is empty where there is
-no UIKit, macOS included.
+no UIKit, macOS included. An app that hosts SwiftUI views in its UIKit shell links the same two:
+see [A UIKit app that hosts SwiftUI views](#a-uikit-app-that-hosts-swiftui-views).
 
 ## Start serving
 
@@ -126,6 +127,47 @@ final class AppHeadless: HeadlessApplication {
 ```
 
 `LaunchingScreen` is as in [When the root arrives later](#when-the-root-arrives-later).
+
+## A UIKit app that hosts SwiftUI views
+
+An app with an app or scene delegate, a storyboard or a coordinator, whose screens are partly
+SwiftUI in `UIHostingController`s, is a UIKit app here. The window and the navigation are
+UIKit's, so the UIKit wiring serves all of it.
+
+- **Link `HeadlessKit` and `HeadlessKitUIKit`, as any UIKit app.** Not `HeadlessKitUI`: a hosted
+  view needs nothing of it. (An app whose `@main` is a SwiftUI `App` is the other case, however
+  many `UIViewControllerRepresentable`s it wraps: `HeadlessKitUI` and `.headless`, per the README.)
+- **`HeadlessUIKit.serve` is the one entry**, called as [above](#start-serving). There is one
+  adapter, and it covers the hosted screens too.
+- **The hosted views stay mounted and run**, as every view does under `serve`: when the app
+  pushes or presents the hosting controller, the view's `.onAppear` and `.task` run, and
+  `.onDisappear` when it goes. The session's `settle` waits for the transition, so the response
+  of the action that pushed it already shows what `.onAppear` and `.task` did before they first
+  suspended. Work a `.task` awaits is not waited for; see [Settling](#settling).
+- **Derive the route with a cast to the hosting controller's type**, as for any controller:
+  `navigation.topViewController is UIHostingController<SearchView>`. A hosting controller
+  subclass of your own casts the same way.
+- **Read and drive the hosted screen through its model.** The adapter cannot reach a view's
+  `@State`, and a SwiftUI `Button` has no `sendActions`. The handler calls what the button's
+  action calls, on the object the view observes; `state()` reads that object. A screen whose
+  state is only `@State` needs it moved into a model first, as the README's
+  [When the state is in the views](../README.md#when-the-state-is-in-the-views) says for a
+  SwiftUI app.
+
+**Do not also apply `.headless` to a hosted view.** `serve` and `.headless` start the same
+server, the process's one, and whichever starts first is the one that serves, for the whole
+process. The other is ignored without a word: its `application` closure never runs and its
+`onStatus` is never called. Which one is first is a matter of timing, not of the order in the
+source: in a test app, a `.headless` view on screen at launch won against a `serve` called
+right after `makeKeyAndVisible()`, and the app then served the SwiftUI view's application
+instead of the UIKit adapter. Whoever wins, `.headless` also replaces the hosted view with the
+status line unless the launch passes `-headlessViews live`. One process, one entry: in a UIKit
+app that is `serve`.
+
+**`-headlessViews` means nothing to `serve`.** The argument chooses what `.headless` does with
+its view, and `serve` replaces no view, so `replaced`, `live` or no argument launch the same
+app. It is still read and checked: a value that is neither stops the launch, as a malformed
+`-interface` does. `HeadlessLaunch.current.views` reports it, for an adapter that wants to know.
 
 ## Keep the window attached
 
@@ -323,6 +365,10 @@ HeadlessAction("sign-in") { [login] _ in
 }
 ```
 
+The three closures are closure literals here, and should be: a closure stored in a property,
+`after: viewModel.onTap`, is refused unless its type is `@MainActor`
+([API.md](API.md#headlesswait) says why). Call it from a literal: `after: { viewModel.onTap() }`.
+
 The value read must belong to this operation and stay changed: a count per attempt, not
 `isLoading`, which may go `false → true → false` between two polls and is then never seen to
 change. When the model has no such value, add one, or await the model's own async method from
@@ -373,6 +419,29 @@ takes the class in `configuration.protocolClasses` instead. Stage the fixture fi
 launch block's `stage` ([docs/SCENARIOS.md](SCENARIOS.md#installations-and-launch)). Inside a
 `URLProtocol`, a `URLSession` request's body is in `request.httpBodyStream`; `httpBody` is nil.
 Make a request with no fixture fail, so a miss is seen.
+
+**Answer later, and on another thread.** A stub that calls its client back from
+`startLoading()` itself answers instantly, on the thread that started the request, which no
+network does. An app that holds a lock while it starts a request and takes it again in the
+completion then deadlocks on its own lock, and the tool reports an app that stopped answering.
+Hand the answer to a background queue with a small delay, 50 ms, say:
+
+```swift
+override func startLoading() {
+	let (response, data) = fixture(for: request)   // your own lookup
+	DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(50)) { [self] in
+		client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+		client?.urlProtocol(self, didLoad: data)
+		client?.urlProtocolDidFinishLoading(self)
+	}
+}
+```
+
+The subclass is then `@unchecked Sendable`, since the closure takes it to another queue. An
+instant answer can also expose a race the real network hides: a completion that runs before the
+caller stored the task it started. That is the app's bug; a fixture should not be the first to
+find it. The README's [The network](../README.md#what-headless-replaces) has the same advice
+for a SwiftUI app.
 
 Anything else needs a seam in the app: a `static let` that becomes a `static var`, or a closure
 the launch replaces.
