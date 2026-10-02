@@ -813,8 +813,10 @@ connect first can take a few times the limit at most. `requestTimeout` defaults 
 session's longest `wait` (`HeadlessSession.maximumWaitTimeout`, 600 s) and a minute, so a
 `wait` at the ceiling still ends in the app, with a response. `send(_:timeout:)` gives one
 command its own limit instead, and `connect(timeout:)` the handshake alone, for a launcher with
-a deadline of its own. A limit that is not above zero is refused at once, as a timeout, and
-nothing is sent:
+a deadline of its own. `send(_:deadline:)` takes a `ContinuousClock.Instant` and gives the whole
+exchange one budget: the connection, the handshake, the request and the response all end at
+it. A limit that is not above zero, or a deadline that has passed, is refused at once, as a
+timeout, and nothing is sent:
 
 ```swift
 let client = HeadlessClient(endpoint: endpoint)

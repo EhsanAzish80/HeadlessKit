@@ -46,11 +46,13 @@ final class SimulatorAppDriver: HeadlessDriving, HeadlessLaunchTimed {
 			var description = app.description(of: command, stoppedWhile: phase)
 			// The command was sent and not answered. The timeout dropped the connection, so this
 			// read is on a new one, and it waits in the app behind the command if that still runs.
-			// An answer says where the app is; none says the app is still busy or blocked.
+			// An answer says where the app is; none says the app is still busy or blocked. One
+			// deadline for all of it: the connection, the hello, the request and its answer.
 			if phase == .response {
 				let limit = min(app.stepTimeout, Self.afterTimeoutRead)
-				if let later = try? await client.send(.state, timeout: limit) {
-					description += "\nasked for its state after the timeout, the app answered: it was \(ScenarioText.whereabouts(in: later))"
+				if let later = try? await client.send(.state, deadline: ContinuousClock.now + limit) {
+					// This answer is in no report: the text is all there is of it.
+					description += "\nasked for its state after the timeout, the app answered: it was \(ScenarioText.whereabouts(in: later, keptInReport: false))"
 				} else {
 					description += "\nasked for its state after the timeout, the app did not answer within \(HeadlessProjectDefaults.seconds(limit)) either"
 				}

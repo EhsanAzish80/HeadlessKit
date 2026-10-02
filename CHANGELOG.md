@@ -175,8 +175,9 @@ any unknown key is.
   `HeadlessLaunchTimed` protocol, which a launcher's driver adopts to report its phases, are new;
   `ScenarioReport` and `StepReport` each gain an initializer, and the earlier ones are unchanged.
 - **A timed-out `wait` says where the app was**: its route and state, from the response. A step
-  the app does not answer within the step timeout asks for the state once more (at most 5 s)
-  and says what it got.
+  the app does not answer within the step timeout asks for the state once more and says what it
+  got: at most 5 s for the whole exchange, with `HeadlessClient.send(_:deadline:)`, which is new
+  and bounds the connection, the handshake, the request and the response together.
 - **`test --lint` warns** on a written-out empty `expect`, a step that does nothing, and a last
   step that acts while nothing reads the result. Warnings never fail the check.
 - **`ParameterSpec(…, maxLength:)`** for a `string` parameter, beside `minLength`: checked by

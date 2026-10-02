@@ -541,11 +541,13 @@ handshake), a `relaunch` step's launch among them, then the steps and the teardo
 A failure prints what it expected beside what it got with what cannot be seen written out: a
 non-ASCII space or separator, a control or a format character is `\u{202F}`, so
 `expected "9:30 AM", got "9:30\u{202F}AM"` shows the narrow no-break space a locale puts before
-`AM`. A `wait` that times out adds where the app was: `when the wait timed out the app was on
+`AM`. A route and a regular expression are not JSON, so there a backslash is doubled and an
+ASCII control character is written out too: `\d` reads `\\d`. A `wait` that times out adds where the app was: `when the wait timed out the app was on
 'home'; state: {…}` (the state cut at 1,000 characters; the report has the response whole). A
-step the app does not answer within the step timeout asks for its state once more, for at most
-5 s, and adds either `asked for its state after the timeout, the app answered: it was on …` or
-that it did not answer either.
+step the app does not answer within the step timeout asks for its state once more, with at most
+5 s for the whole exchange, and adds either `asked for its state after the timeout, the app
+answered: it was on …` or that it did not answer either. That answer is in no report: a long
+state there ends `… (cut)`.
 
 ### --report
 
