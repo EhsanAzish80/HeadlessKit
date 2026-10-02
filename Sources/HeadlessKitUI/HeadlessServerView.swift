@@ -143,7 +143,8 @@ extension View {
 	}
 
 	/// Both modifiers, with the launch's views mode as a parameter. `views` is read only when
-	/// `requested`: a UI launch never reads the headless arguments.
+	/// `requested`: a UI launch never reads the headless arguments. `controller` and `liveSettle`
+	/// are parameters for tests, which serve from a controller of their own and count the default.
 	@ViewBuilder
 	func headless(
 		views: @autoclosure () -> HeadlessViews,
@@ -151,21 +152,23 @@ extension View {
 		endpointFile: URL,
 		onStatus: @escaping @MainActor (HeadlessStatus) -> Void,
 		settle: (@MainActor () async throws -> Void)?,
+		liveSettle: @escaping @MainActor () async throws -> Void = HeadlessServerView.liveSettle,
+		controller: HeadlessController = .shared,
 		application: @escaping @MainActor () throws -> any HeadlessApplication
 	) -> some View {
 		if requested {
 			switch views() {
 			case .replaced:
-				HeadlessServerView(controller: .shared, configuration: .init(
+				HeadlessServerView(controller: controller, configuration: .init(
 					appMoves: HeadlessLaunch.current.appMoves, endpointFile: endpointFile, onStatus: onStatus, settle: settle, application: application
 				))
 			case .live:
 				// Behind the view and hidden: it takes no space and draws nothing, and its `.task`,
 				// which starts the server, still runs.
 				background {
-					HeadlessServerView(controller: .shared, configuration: .init(
+					HeadlessServerView(controller: controller, configuration: .init(
 						appMoves: HeadlessLaunch.current.appMoves, endpointFile: endpointFile, onStatus: onStatus,
-						settle: settle ?? HeadlessServerView.liveSettle, application: application
+						settle: settle ?? liveSettle, application: application
 					))
 					.hidden()
 					.accessibilityHidden(true)

@@ -11,6 +11,9 @@ import HeadlessKit
 import Network
 import SwiftUI
 import XCTest
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// The controller behind `HeadlessServerView`: one server per process, started once.
 @MainActor
@@ -136,9 +139,15 @@ final class HeadlessServerViewTests: XCTestCase {
 		return nil
 	}
 
+	/// How often the live default settle ran: the tests pass a counting one in its place.
+	private var defaultSettles = 0
+
 	private func modified(views: HeadlessViews, when requested: Bool = true, settle: (@MainActor () async throws -> Void)? = nil) -> some View {
 		let application = counter
-		return Text(verbatim: "content").headless(views: views, when: requested, endpointFile: endpointFile, onStatus: { _ in }, settle: settle, application: application)
+		return Text(verbatim: "content").headless(
+			views: views, when: requested, endpointFile: endpointFile, onStatus: { _ in }, settle: settle,
+			liveSettle: { [unowned self] in defaultSettles += 1 }, application: application
+		)
 	}
 
 	/// `replaced` discards the content for the server view; `live` keeps it and adds the server view.
@@ -171,38 +180,69 @@ final class HeadlessServerViewTests: XCTestCase {
 		XCTAssertEqual(read, 1)
 	}
 
-	/// Each mode's own settle: none for replaced views, as in 1.0.0, and the transition wait for
+	/// Each mode's own settle: none for replaced views, as in 1.0.0, and the live default for
 	/// live ones, since a pop's `.onDisappear` runs after the handler returned.
 	func testEachViewsModeHasItsOwnDefaultSettle() async throws {
 		XCTAssertNil(try XCTUnwrap(serverView(in: modified(views: .replaced))).configuration.settle)
+		XCTAssertEqual(defaultSettles, 0)
 		let live = try XCTUnwrap(serverView(in: modified(views: .live)))
-		let settle = try XCTUnwrap(live.configuration.settle, "live views settle by default")
-		try await settle() // Nothing is in transition here: it returns.
-		try await HeadlessServerView.liveSettle()
+		try await XCTUnwrap(live.configuration.settle, "live views settle by default")()
+		XCTAssertEqual(defaultSettles, 1, "the live session's settle is the live default")
 	}
 
-	/// The adopter's `settle` is the session's in both modes: the live default never runs beside it.
+	/// The adopter's `settle` is the session's in both modes, alone: the live default must not
+	/// run beside it, or every command would also pay the transition wait the adopter replaced.
 	func testAnAdoptersSettleReplacesTheLiveDefault() async throws {
 		for views in [HeadlessViews.replaced, .live] {
 			var settled = 0
 			let view = try XCTUnwrap(serverView(in: modified(views: views, settle: { settled += 1 })), "\(views)")
 			try await XCTUnwrap(view.configuration.settle, "\(views)")()
 			XCTAssertEqual(settled, 1, "\(views)")
+			XCTAssertEqual(defaultSettles, 0, "\(views): the default ran beside the adopter's")
 		}
 	}
 
-	/// A live session awaits its default settle after a handler and still answers.
-	func testALiveSessionServesWithItsDefaultSettle() async throws {
-		let view = try XCTUnwrap(serverView(in: modified(views: .live)))
-		await controller.start(view.configuration)
-		guard case .listening(let endpoint) = controller.status else {
-			return XCTFail("expected listening, got \(controller.status)")
-		}
-		let client = HeadlessClient(endpoint: endpoint)
-		let response = try await client.send(.perform(action: "increment", arguments: [:]))
-		XCTAssertTrue(response.ok, "\(response)")
-		await client.close()
+	/// The live default itself. `swift test` runs on macOS, where there is no UIKit and the default
+	/// is the drained main queue: this proves that it suspends until what was already enqueued
+	/// has run, and so fails if the function is emptied. It cannot prove the iOS half, the wait
+	/// for a view controller's transition: that needs a Simulator, and is what CounterApp's
+	/// `live-views` scenario asserts (`scripts/check-example.sh`), where a pop's `.onDisappear`
+	/// must show in the response of the command that popped.
+	func testTheLiveDefaultSettleWaitsForTheMainQueue() async throws {
+		var ran = false
+		DispatchQueue.main.async { ran = true }
+		try await HeadlessServerView.liveSettle()
+		XCTAssertTrue(ran, "returned before the main queue drained")
 	}
+
+	#if canImport(AppKit)
+	/// Mounted for real, in a window: live views run the content's `.onAppear` and the hidden
+	/// server view still starts the server; replaced views start the server and run nothing of
+	/// the content.
+	func testMountedLiveViewsRunTheContentAndStartTheServer() async throws {
+		for (views, expected) in [(HeadlessViews.live, 1), (.replaced, 0)] {
+			let controller = HeadlessController()
+			var appeared = 0
+			let application = counter
+			let root = Text(verbatim: "content")
+				.onAppear { appeared += 1 }
+				.headless(views: views, when: true, endpointFile: endpointFile, onStatus: { _ in }, settle: nil, controller: controller, application: application)
+			let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+			window.isReleasedWhenClosed = false
+			window.contentView = NSHostingView(rootView: root)
+			window.orderFront(nil)
+			defer {
+				window.close()
+				controller.server?.stop()
+			}
+			let listening = try await HeadlessWait.until(timeout: .seconds(10)) {
+				if case .listening = controller.status { true } else { false }
+			}
+			XCTAssertTrue(listening, "\(views): the server view's .task did not start the server, \(controller.status)")
+			XCTAssertEqual(appeared, expected, "\(views)")
+		}
+	}
+	#endif
 
 	/// Both spellings compile beside the 1.0.0 ones, which `SourceCompatibility100Tests` holds; not
 	/// requested, the modifier is the view itself.
