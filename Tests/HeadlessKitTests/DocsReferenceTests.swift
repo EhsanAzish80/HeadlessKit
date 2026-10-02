@@ -123,7 +123,33 @@ final class DocsReferenceTests: XCTestCase {
 		try assertMentions(kinds, in: "docs/SCENARIOS.md", as: { "`\($0)`" }, what: "the expectation")
 	}
 
+	/// `HeadlessViews`' cases, which an adopter otherwise guesses: each as `.name` in docs/API.md,
+	/// beside the property that reports the launch's.
+	func testAPIReferenceNamesEveryHeadlessViewsCase() throws {
+		let launch = try Self.text("Sources/HeadlessKit/HeadlessLaunch.swift")
+		let body = try XCTUnwrap(try Self.captures(#"public enum HeadlessViews[^{]*\{([\s\S]*?)\n\}"#, in: launch).first, "no HeadlessViews in HeadlessLaunch.swift")
+		let cases = try Self.captures(#"case (\w+)"#, in: body)
+		XCTAssertEqual(cases.compactMap(HeadlessViews.init(rawValue:)).count, cases.count, "\(cases)")
+		try assertMentions(cases, in: "docs/API.md", as: { "`.\($0)`" }, what: "the views mode")
+		try assertMentions(cases, in: "docs/API.md", as: { "case \($0)" }, what: "the printed case")
+		try assertMentions(["HeadlessLaunch.current.views"], in: "docs/API.md", as: { "`\($0)`" }, what: "the property")
+	}
+
 	// MARK: - README.md
+
+	/// Every key `headless.json` accepts has its row in the README's table.
+	func testREADMENamesEveryProjectFileKey() throws {
+		try assertMentions(HeadlessProjectFile.keys.sorted(), in: "README.md", as: { "| `\($0)` |" }, what: "the headless.json key")
+	}
+
+	/// Every option `help` lists is named in the README.
+	func testREADMENamesEveryOption() throws {
+		let usage = HeadlessToolCommand.usage(invocation: "headless", upOptions: [])
+		let options = Set(try Self.captures(#"(?m)^\s+(--[a-z][a-z-]*)"#, in: usage)).sorted()
+		XCTAssertTrue(options.contains("--step-timeout") && options.contains("--launch"), "\(options)")
+		// Not always at the start of a code span: `exec --no-actions <command>`.
+		try assertMentions(options, in: "README.md", as: { "\($0)" }, what: "the option")
+	}
 
 	/// The command names in `help`'s COMMANDS section: each line indented two spaces, its first word.
 	func testREADMENamesEveryCommand() throws {

@@ -75,7 +75,8 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		init?(intValue: Int) { nil }
 	}
 
-	private static let keys: Set<String> = ["app", "build", "bundleIdentifier", "devicePrefix", "scenarios", "map", "launch", "stepTimeout"]
+	/// Every key the file may hold. Not private: `DocsReferenceTests` holds the README to it.
+	static let keys: Set<String> = ["app", "build", "bundleIdentifier", "devicePrefix", "scenarios", "map", "launch", "stepTimeout"]
 
 	/// Relative paths resolve against the directory `load` read the file from, else the working directory.
 	public init(from decoder: any Decoder) throws {

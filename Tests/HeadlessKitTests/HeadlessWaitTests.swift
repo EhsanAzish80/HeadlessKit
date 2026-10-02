@@ -151,6 +151,27 @@ final class HeadlessWaitTests: XCTestCase {
 		XCTAssertFalse(unchanged)
 	}
 
+	/// Compile-only, for the forms docs/API.md names: the parameters are `@MainActor` function
+	/// types, which are `@Sendable`, so a closure stored as `() -> Void` is passed through a
+	/// literal that calls it; one stored as `@MainActor () -> Void` and a method reference convert
+	/// as they are in the Swift 6 language mode, which this package builds in.
+	func testUntilChangedTakesAStoredClosureThroughALiteral() async throws {
+		@MainActor final class Model {
+			var attempts = 0
+			var onTap: () -> Void = {}
+			var onMainTap: @MainActor () -> Void = {}
+			func tap() { attempts += 1 }
+		}
+		let model = Model()
+		model.onTap = { model.attempts += 1 }
+		model.onMainTap = { model.attempts += 1 }
+		let throughALiteral = try await HeadlessWait.untilChanged(timeout: .seconds(5), { model.attempts }, after: { model.onTap() })
+		let isolated = try await HeadlessWait.untilChanged(timeout: .seconds(5), { model.attempts }, after: model.onMainTap)
+		let method = try await HeadlessWait.untilChanged(timeout: .seconds(5), { model.attempts }, after: model.tap)
+		XCTAssertEqual([throughALiteral, isolated, method], [true, true, true])
+		XCTAssertEqual(model.attempts, 3)
+	}
+
 	/// A task already cancelled runs no trigger: the side effect is not started for nobody.
 	func testUntilChangedInACancelledTaskDoesNotRunTheTrigger() async {
 		var value = 0
