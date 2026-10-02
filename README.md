@@ -518,6 +518,9 @@ adapter reaches it. This section is about SwiftUI: a UIKit app keeps its views
 - **The clock is the dependency adopters skip.** An app that reads `Date()` gives a scenario
   nothing exact to expect: "tomorrow at 3 pm" becomes a regular expression, and the run differs
   at midnight and at a month's end. Give the app one clock that a headless launch pins.
+- **A launch argument substitutes a dependency, never a state.** One that puts the app where no
+  user path leads makes scenarios that test the override. Reach the state as a user does, or
+  leave it out.
 - **Persistence and `relaunch`.** A scenario's `relaunch` terminates the app with
   `simctl terminate` and launches it again with its data. Do not count on a graceful shutdown:
   before a `relaunch`, wait with a wait condition until the app's writes have landed.
@@ -919,7 +922,10 @@ HeadlessAction("tick") { [meeting] arguments in
 ```
 
 When the model itself starts the loop, give it a flag that a headless launch sets to leave the
-loop off ([gated](#what-you-add-for-headless-must-be-gated)). An app that already has a clock type substitutes the clock instead.
+loop off ([gated](#what-you-add-for-headless-must-be-gated)). A timer inside a library's view
+(a toast that hides itself) is the same case: replaced, it never fires, and the toast stays in
+state for good. Give its expiry a model method that the view's timer and an action both call,
+and assert nothing on a toast still being shown. An app that already has a clock type substitutes the clock instead.
 
 ## Drive it from the command line
 

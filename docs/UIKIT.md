@@ -233,6 +233,11 @@ these same events.
 | taps a table row | `tableView.delegate?.tableView?(tableView, didSelectRowAt: indexPath)` |
 | swipes to delete a row | `tableView.dataSource?.tableView?(tableView, commit: .delete, forRowAt: indexPath)` |
 | drags a row | `tableView.dataSource?.tableView?(tableView, moveRowAt: from, to: to)` |
+| taps a `UIButton` wired to `.primaryActionTriggered` (a `UIAction`, `UIButton(primaryAction:)`) | `button.sendActions(for: .touchUpInside)`, as for any button: it sends the primary action too. `.primaryActionTriggered` alone would skip a `.touchUpInside` action. (Run with closure actions on iOS 27.0.) |
+| types in a `UISearchBar` | set `searchBar.text`, then `searchBar.delegate?.searchBar?(searchBar, textDidChange: text)`; for the Search key, `searchBar.delegate?.searchBarSearchButtonClicked?(searchBar)`. Setting `text` calls no delegate. |
+| taps a tab | `tabs.selectedIndex = index`. Setting it calls no delegate: when the app has a `UITabBarControllerDelegate`, follow with `tabs.delegate?.tabBarController?(tabs, didSelect: controller)`. |
+| swipes a sheet down | Offered only while `sheet.isModalInPresentation == false`. Keep `sheet.presentationController` and its `delegate`, call `sheet.dismiss(animated: true)` and `try await HeadlessUIKit.settle()`, then `delegate?.presentationControllerDidDismiss?(presentation)`: a dismissal made in code does not call it. |
+| uses a system controller (`EKEventEditViewController`, a calendar chooser) | Its controls are out of reach. The route is the cast, and an action calls the delegate method the app implements, as the controller would: `editor.editViewDelegate?.eventEditViewController(editor, didCompleteWith: .canceled)`. Offer only what the controller does nothing for itself, a cancel: its own save is not the adapter's to re-enact, and the system UI stays untested. |
 
 The bar button, as the example writes it:
 
@@ -281,6 +286,19 @@ HeadlessAction("confirm") { [alert, counter] _ in
 	return nil
 }
 ```
+
+**Several alerts of one class on one controller.** A cast to `UIAlertController` cannot tell
+them apart. Let the presenting code say which one it is, with a constant both sides use
+(`alert.title == AlertTitle.reset`, or an `accessibilityIdentifier` set on `alert.view` where
+it is presented), never a title copied into the adapter. An alert the adapter does not know
+must not read as the screen under it.
+
+**Backgrounding.** If your tool has no background step, a handler can post what the app's
+observers wait for:
+`NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: UIApplication.shared)`.
+That runs those observers and nothing else: no app or scene delegate callback, no `scenePhase`
+change, `applicationState` stays `.active`, and nothing is suspended. A scenario on it proves
+the observer's work (a save), not the app in the background: say so in the action's summary.
 
 ### Reaching private controls
 
@@ -332,6 +350,36 @@ What it does not wait for:
 
 A handler that starts one of those waits for its own named condition with
 [`HeadlessWait.until`](API.md#headlesswait).
+
+**A chain of `UIView.animate` calls** has no condition to name until the app counts them. Wrap
+the call once, gated, and have the handler wait for the count:
+
+```swift
+#if DEBUG
+@MainActor
+enum HeadlessAnimations { static var pending = 0 }
+#endif
+
+extension UIView {
+	/// In place of `UIView.animate`. In Release it is that call and nothing more.
+	static func animateCounted(withDuration duration: TimeInterval, animations: @escaping () -> Void, completion: ((Bool) -> Void)? = nil) {
+		#if DEBUG
+		HeadlessAnimations.pending += 1
+		#endif
+		animate(withDuration: duration, animations: animations) { finished in
+			completion?(finished)                // may start the chain's next animation …
+			#if DEBUG
+			HeadlessAnimations.pending -= 1      // … so the count falls only after it has
+			#endif
+		}
+	}
+}
+
+// The handler, after the tap:
+guard try await HeadlessWait.until(timeout: .seconds(5), { HeadlessAnimations.pending == 0 }) else {
+	throw HeadlessError(.timeout, "the board was still animating after 5 s")
+}
+```
 
 `settle` returns only after two samples in a row found every controller idle, with one turn of
 the main queue between them: what a finished transition's completion enqueued runs in that turn,
