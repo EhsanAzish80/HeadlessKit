@@ -39,7 +39,7 @@ cd Examples/CounterApp && swift run --package-path ../.. headless test
 
 `scripts/check-example.sh`, from the kit's root, does the same. It builds the `headless` tool and
 the example app, then runs the example's one scenario on a Simulator device named
-`headlesskit-counter-a`, which it creates and erases; the tool uses only devices named
+`headlesskit-counter-a`, which it creates when missing and erases; the tool uses only devices named
 `headlesskit-counter-*` here. Once both are built, the scenario takes 30 to 40 s and the whole
 command under a minute, most of it the first boot of the freshly erased device.
 `scripts/check-example.sh UIKitCounterApp` runs the UIKit example the same way.
@@ -77,7 +77,8 @@ struct CounterScreen: HeadlessScreen {
    [Adopt in a SwiftUI app](#adopt-in-a-swiftui-app).
 
 3. Beside the Xcode project, describe the app in `headless.json`. This is `Examples/CounterApp`'s,
-   without its `map` key ([headless.json](#headlessjson)):
+   without its `map` key ([headless.json](#headlessjson)). Without a map, `test --lint` checks
+   no route or action name: a misspelt action then fails only in the run:
 
 ```json
 {
@@ -194,8 +195,13 @@ file does not have yet; the sections sit inside `objects = { … }`.
 - The five ids are any 24 hexadecimal characters that no other object in the file uses.
 - A project file from before Swift packages may need a newer format: if Xcode rejects the entries,
   set `objectVersion = 52;` or higher at the top of the file.
-- Then resolve: `xcodebuild -resolvePackageDependencies -project <App>.xcodeproj`. It uses the
-  GitHub credentials above.
+- Resolving is optional: the next build resolves the package. To do it on its own, run
+  `xcodebuild -resolvePackageDependencies -project <App>.xcodeproj`. It uses the GitHub
+  credentials above.
+- For a checkout on disk instead of the URL, the reference is an `XCLocalSwiftPackageReference`
+  with `relativePath = <path to the kit>;` in place of `repositoryURL` and `requirement`, and the
+  two product dependencies carry no `package =` line. The examples' project files are written
+  this way.
 
 ### Screens in a local Swift package
 
