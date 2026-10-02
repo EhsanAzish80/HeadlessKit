@@ -415,7 +415,8 @@ only compares what `read` returns. What `read` returns is the whole contract:
 - **It stays changed.** A flag that flips `false → true → false` between two polls is never seen
   to differ: do not read `isLoading`; put it in `until`.
 - An idempotent action, which leaves every value as it was, has nothing to read: add a counter
-  to the model, or await the method.
+  to the model, under `#if DEBUG`
+  ([gated](../README.md#what-you-add-for-headless-must-be-gated)), or await the method.
 
 The kit does not wait for "the tasks this action started": that needs Task introspection or
 swizzling, and it uses neither. [UIKIT.md](UIKIT.md#settling) has the pattern for a control.

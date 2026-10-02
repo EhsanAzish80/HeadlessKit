@@ -571,6 +571,9 @@ adapter reaches it. This section is about SwiftUI: a UIKit app keeps its views
   delegate, Scene-level modifiers such as `.onChange(of: scenePhase)`, SDK start-up, WebSocket
   tasks and sessions with their own configuration all run in a headless launch. Read them once
   and gate what must not contact a third party; the kit cannot show that nothing left the device.
+  **The stub sees `URLSession` only.** The iCloud key-value store (`NSUbiquitousKeyValueStore`)
+  and CloudKit are not `URLSession`: they are neither substituted nor among the stub's recorded
+  misses. Substitute the type of yours that wraps them.
 - **Foreground.** iOS may suspend a backgrounded app, so keep the app in the foreground in the
   Simulator while it is driven.
 
@@ -713,6 +716,8 @@ final class CountriesModel {
 ```
 
 - Move the `@State` into the model and bind the views to it; the adapter reads the same object.
+  The moved state ships in Release; what you add only for the adapter must not
+  ([What you add for headless must be gated](#what-you-add-for-headless-must-be-gated)).
 - **Nothing extracts it for you, in either views mode.** The kit does not read or drive a view's
   `@State`, `@Query`, `@FocusState` or a path a view owns: that would take view introspection.
   With replaced views the state has no instance at all; with
@@ -828,7 +833,7 @@ HeadlessAction("tick") { [meeting] arguments in
 ```
 
 When the model itself starts the loop, give it a flag that a headless launch sets to leave the
-loop off. An app that already has a clock type substitutes the clock instead.
+loop off ([gated](#what-you-add-for-headless-must-be-gated)). An app that already has a clock type substitutes the clock instead.
 
 ## Drive it from the command line
 
@@ -1082,6 +1087,15 @@ fails at "Validate plug-in" in a non-interactive build without `-skipPackagePlug
 a tool that scans the repository, such as a lint run-script phase, sees the package checkouts
 under an in-repository `-derivedDataPath`: exclude `.build` in that tool's configuration.
 
+### An unsigned build: entitlements and app groups
+
+A `build` argv with `CODE_SIGNING_ALLOWED=NO` makes an app without its entitlements: no app
+group, no iCloud container. The app's lookups for them then fail, and many apps fall back in
+silence, to another container or an in-memory store; in one adoption nothing persisted, and
+CloudKit raised an exception at launch. Leave signing on when the Simulator build works with
+it. Otherwise make the fallback explicit under `#if DEBUG`, report in `state()` which store is
+in use, and prove persistence with a `relaunch`, which an in-memory store fails.
+
 ### More than a file: conform to `HeadlessProject`
 
 A project that needs more writes its own tool: a macOS executable that links
@@ -1137,11 +1151,49 @@ type metadata, so gating the app's own calls alone would not remove the kit.
 - **Tests** build in Debug. A release test build needs the trait:
   `swift test -c release --traits HeadlessHost`.
 
+### What you add for headless must be gated
+
+The kit removes itself from Release; what you add to the app for it does not. State moved from a
+view into a model is the app's code now: it ships, and must behave as the `@State` did. What
+exists only so that the adapter can wait, read or substitute (a counter, a flag, a seam, an
+accessor) compiles under `#if DEBUG`, and Release stays as it was:
+
+```swift
+@MainActor @Observable
+final class Editor {
+	#if DEBUG
+	private(set) var saveAttempts = 0   // a counter only the adapter's wait reads
+	#endif
+
+	func saveTapped() {
+		#if DEBUG
+		saveAttempts += 1
+		#endif
+		Task { await save() }
+	}
+}
+
+@MainActor
+enum Sync {
+	#if DEBUG
+	static var isEnabled = HeadlessLaunch.isRequested == false   // a flag or a seam: a variable in Debug,
+	#else
+	static let isEnabled = true                                  // the constant it was in Release
+	#endif
+}
+```
+
+An accessor to a private control is a `#if DEBUG` extension
+([docs/UIKIT.md](docs/UIKIT.md#reaching-private-controls)). Never switch a service off with an
+ungated constant: `localOnly = true` takes sync and purchases out of Release too.
+
 ### Check it
 
 `scripts/check-footprint.sh <Release product> --control <Debug product>` reads every Mach-O file
 in a product (an `.app`, an `.xcarchive`, a directory or one file) and prints one line per file,
-then the totals. This is its output for `Examples/CounterApp`:
+then the totals. **It counts the kit's symbols and strings only**: a `PASS` says nothing about
+your own counters, flags and seams, whose gating is yours to review. This is its output for
+`Examples/CounterApp`:
 
 ```
 release: …/Release-iphonesimulator/CounterApp.app (1 Mach-O files)

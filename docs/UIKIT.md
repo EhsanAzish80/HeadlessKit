@@ -376,8 +376,9 @@ The three closures are closure literals here, and should be: a closure stored in
 
 The value read must belong to this operation and stay changed: a count per attempt, not
 `isLoading`, which may go `false → true → false` between two polls and is then never seen to
-change. When the model has no such value, add one, or await the model's own async method from
-the handler instead of pressing the button. The kit does not find "the tasks this action
+change. When the model has no such value, add one under `#if DEBUG`
+([gated](../README.md#what-you-add-for-headless-must-be-gated)), or await the model's own async
+method from the handler instead of pressing the button. The kit does not find "the tasks this action
 started": that would need Task introspection.
 
 **In the middle of a handler.** Call `try await HeadlessUIKit.settle()` yourself when a handler
@@ -457,7 +458,8 @@ the first to find it. The README's [The network](../README.md#what-headless-repl
 whole class.
 
 Anything else needs a seam in the app: a `static let` that becomes a `static var`, or a closure
-the launch replaces.
+the launch replaces, in Debug only
+([gated](../README.md#what-you-add-for-headless-must-be-gated)).
 
 ## When the app has no model layer
 
