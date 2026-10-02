@@ -124,6 +124,86 @@ final class HeadlessServerViewTests: XCTestCase {
 		await client.close()
 	}
 
+	// MARK: - -headlessViews
+
+	/// The first `Text` inside `view`: the content the modifier was applied to, when it kept it.
+	private func content(in view: Any, depth: Int = 0) -> Text? {
+		if let found = view as? Text { return found }
+		guard depth < 8 else { return nil }
+		for child in Mirror(reflecting: view).children {
+			if let found = content(in: child.value, depth: depth + 1) { return found }
+		}
+		return nil
+	}
+
+	private func modified(views: HeadlessViews, when requested: Bool = true, settle: (@MainActor () async throws -> Void)? = nil) -> some View {
+		let application = counter
+		return Text(verbatim: "content").headless(views: views, when: requested, endpointFile: endpointFile, onStatus: { _ in }, settle: settle, application: application)
+	}
+
+	/// `replaced` discards the content for the server view; `live` keeps it and adds the server view.
+	func testLiveViewsKeepTheContentAndReplacedOnesDiscardIt() throws {
+		let replaced = modified(views: .replaced)
+		XCTAssertNotNil(serverView(in: replaced))
+		XCTAssertNil(content(in: replaced), "replaced: nothing of the content is in the tree")
+
+		let live = modified(views: .live)
+		XCTAssertNotNil(content(in: live), "live: the content stays mounted")
+		let server = try XCTUnwrap(serverView(in: live), "live: the server view is beside the content")
+		XCTAssertEqual(server.configuration.endpointFile, endpointFile)
+
+		XCTAssertNotNil(content(in: modified(views: .live, when: false)))
+		XCTAssertNil(serverView(in: modified(views: .live, when: false)), "not requested: the mode is not read, and nothing is served")
+	}
+
+	/// A UI launch never reads the views mode: the launch arguments it comes from are read only
+	/// when headless mode was asked for.
+	func testTheViewsModeIsNotReadWhenNotRequested() {
+		var read = 0
+		func mode() -> HeadlessViews {
+			read += 1
+			return .live
+		}
+		let application = counter
+		_ = Text(verbatim: "content").headless(views: mode(), when: false, endpointFile: endpointFile, onStatus: { _ in }, settle: nil, application: application)
+		XCTAssertEqual(read, 0)
+		_ = Text(verbatim: "content").headless(views: mode(), when: true, endpointFile: endpointFile, onStatus: { _ in }, settle: nil, application: application)
+		XCTAssertEqual(read, 1)
+	}
+
+	/// Each mode's own settle: none for replaced views, as in 1.0.0, and the transition wait for
+	/// live ones, since a pop's `.onDisappear` runs after the handler returned.
+	func testEachViewsModeHasItsOwnDefaultSettle() async throws {
+		XCTAssertNil(try XCTUnwrap(serverView(in: modified(views: .replaced))).configuration.settle)
+		let live = try XCTUnwrap(serverView(in: modified(views: .live)))
+		let settle = try XCTUnwrap(live.configuration.settle, "live views settle by default")
+		try await settle() // Nothing is in transition here: it returns.
+		try await HeadlessServerView.liveSettle()
+	}
+
+	/// The adopter's `settle` is the session's in both modes: the live default never runs beside it.
+	func testAnAdoptersSettleReplacesTheLiveDefault() async throws {
+		for views in [HeadlessViews.replaced, .live] {
+			var settled = 0
+			let view = try XCTUnwrap(serverView(in: modified(views: views, settle: { settled += 1 })), "\(views)")
+			try await XCTUnwrap(view.configuration.settle, "\(views)")()
+			XCTAssertEqual(settled, 1, "\(views)")
+		}
+	}
+
+	/// A live session awaits its default settle after a handler and still answers.
+	func testALiveSessionServesWithItsDefaultSettle() async throws {
+		let view = try XCTUnwrap(serverView(in: modified(views: .live)))
+		await controller.start(view.configuration)
+		guard case .listening(let endpoint) = controller.status else {
+			return XCTFail("expected listening, got \(controller.status)")
+		}
+		let client = HeadlessClient(endpoint: endpoint)
+		let response = try await client.send(.perform(action: "increment", arguments: [:]))
+		XCTAssertTrue(response.ok, "\(response)")
+		await client.close()
+	}
+
 	/// Both spellings compile beside the 1.0.0 ones, which `SourceCompatibility100Tests` holds; not
 	/// requested, the modifier is the view itself.
 	func testTheModifierTakesASettleAndIsTheViewWhenNotRequested() {

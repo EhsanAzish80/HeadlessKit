@@ -91,34 +91,47 @@ public struct HeadlessServerView: View {
 	}
 }
 
+extension HeadlessServerView {
+
+	/// The `settle` a `-headlessViews live` session awaits when the adopter gave none.
+	///
+	/// A destination's `.onAppear` and `.task` run a few milliseconds after the model changes, but
+	/// a pop's or a dismissal's `.onDisappear` runs when the transition ends, about half a second
+	/// later: a drained main queue returns before it. So on iOS this waits until no view controller
+	/// is in transition, as a UIKit app's session does; SwiftUI's stacks and sheets are view
+	/// controllers there. Elsewhere it lets the main queue drain.
+	@MainActor
+	static func liveSettle() async throws {
+		#if canImport(UIKit)
+		try await HeadlessUIKit.settle()
+		#else
+		await HeadlessWait.mainQueueDrained()
+		#endif
+	}
+}
+
 extension View {
 
 	/// This view, or, when `requested`, a ``HeadlessServerView`` in its place.
 	///
 	/// For an app with one `App`: put it on the window's root view, inside `#if DEBUG`, since the
 	/// kit compiles to nothing in Release.
-	@ViewBuilder
+	///
+	/// A launch with `-headlessViews live` (``HeadlessViews/live``) keeps this view mounted and
+	/// serves beside it, so its own `.task`, `.onAppear` and `.onDisappear` run when the model
+	/// navigates. That session awaits a `settle` that waits for the transition to end.
 	public func headless(
 		when requested: Bool = HeadlessLaunch.isRequested,
 		endpointFile: URL = HeadlessEndpoint.defaultFile,
 		onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
 		application: @escaping @MainActor () throws -> any HeadlessApplication
 	) -> some View {
-		if requested {
-			switch HeadlessLaunch.current.views {
-			case .replaced:
-				HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, application: application)
-			case .live:
-				headlessBeside(HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, settle: Self.liveSettle, application: application))
-			}
-		} else {
-			self
-		}
+		headless(views: HeadlessLaunch.current.views, when: requested, endpointFile: endpointFile, onStatus: onStatus, settle: nil, application: application)
 	}
 
 	/// ``headless(when:endpointFile:onStatus:application:)`` for a session that awaits `settle` after
 	/// each action's handler, as ``HeadlessServerView/init(appMoves:endpointFile:onStatus:settle:application:)``.
-	@ViewBuilder
+	/// With `-headlessViews live`, this `settle` replaces that mode's own.
 	public func headless(
 		when requested: Bool = HeadlessLaunch.isRequested,
 		endpointFile: URL = HeadlessEndpoint.defaultFile,
@@ -126,33 +139,41 @@ extension View {
 		settle: @escaping @MainActor () async throws -> Void,
 		application: @escaping @MainActor () throws -> any HeadlessApplication
 	) -> some View {
+		headless(views: HeadlessLaunch.current.views, when: requested, endpointFile: endpointFile, onStatus: onStatus, settle: settle, application: application)
+	}
+
+	/// Both modifiers, with the launch's views mode as a parameter. `views` is read only when
+	/// `requested`: a UI launch never reads the headless arguments.
+	@ViewBuilder
+	func headless(
+		views: @autoclosure () -> HeadlessViews,
+		when requested: Bool,
+		endpointFile: URL,
+		onStatus: @escaping @MainActor (HeadlessStatus) -> Void,
+		settle: (@MainActor () async throws -> Void)?,
+		application: @escaping @MainActor () throws -> any HeadlessApplication
+	) -> some View {
 		if requested {
-			let server = HeadlessServerView(endpointFile: endpointFile, onStatus: onStatus, settle: settle, application: application)
-			switch HeadlessLaunch.current.views {
-			case .replaced: server
-			case .live: headlessBeside(server)
+			switch views() {
+			case .replaced:
+				HeadlessServerView(controller: .shared, configuration: .init(
+					appMoves: HeadlessLaunch.current.appMoves, endpointFile: endpointFile, onStatus: onStatus, settle: settle, application: application
+				))
+			case .live:
+				// Behind the view and hidden: it takes no space and draws nothing, and its `.task`,
+				// which starts the server, still runs.
+				background {
+					HeadlessServerView(controller: .shared, configuration: .init(
+						appMoves: HeadlessLaunch.current.appMoves, endpointFile: endpointFile, onStatus: onStatus,
+						settle: settle ?? HeadlessServerView.liveSettle, application: application
+					))
+					.hidden()
+					.accessibilityHidden(true)
+				}
 			}
 		} else {
 			self
 		}
-	}
-
-	/// The default `settle` of `-headlessViews live`. A drained main queue is enough for a push or a
-	/// presentation, whose `.onAppear` and `.task` run in the same update. A pop or a dismissal runs
-	/// `.onDisappear` when its transition ends, about half a second later, so on iOS the default
-	/// waits until no view controller is in transition (the spike measured both).
-	@MainActor private static func liveSettle() async throws {
-		#if canImport(UIKit)
-		try await HeadlessUIKit.settle()
-		#else
-		await HeadlessWait.mainQueueDrained()
-		#endif
-	}
-
-	/// `-headlessViews live`: this view, mounted, with the server view behind it and hidden. A hidden
-	/// view takes no space and draws nothing, and its `.task` still runs.
-	private func headlessBeside(_ server: HeadlessServerView) -> some View {
-		background { server.hidden().accessibilityHidden(true) }
 	}
 }
 

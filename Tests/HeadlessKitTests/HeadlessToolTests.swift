@@ -2768,6 +2768,8 @@ final class HeadlessProjectLimitsTests: XCTestCase {
 	func testLaunchArgumentsMayNotSetWhatTheToolSets() throws {
 		XCTAssertEqual(HeadlessSimulator.reservedArguments, ["-interface", "-headlessAppMoves"])
 		XCTAssertNoThrow(try HeadlessSimulator.refuseReservedArguments(["-mode", "fast"]))
+		// The views mode is the project's to pass: `"launch": {"arguments": ["-headlessViews", "live"]}`.
+		XCTAssertNoThrow(try HeadlessSimulator.refuseReservedArguments(["-headlessViews", "live"]))
 		for arguments in [["-headlessAppMoves", "oneHop"], ["-x", "1", "-interface", "ui"]] {
 			XCTAssertThrowsError(try HeadlessSimulator.refuseReservedArguments(arguments), "\(arguments)") { error in
 				XCTAssertEqual(HeadlessTool.exitCode(for: error), 64)
