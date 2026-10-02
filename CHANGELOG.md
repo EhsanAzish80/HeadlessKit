@@ -29,6 +29,24 @@ any unknown key is.
   and `HeadlessServerView(appMoves:endpointFile:onStatus:settle:application:)` make a session
   that awaits `settle` after each action's handler, as `HeadlessUIKit.serve` always did. The
   overloads without it are unchanged.
+- **`-headlessViews live`** keeps a SwiftUI app's views mounted and serves beside them, so their
+  own `.task`, `.onAppear` and `.onDisappear` run when the model navigates and the adapter stops
+  re-enacting them. It is a launch argument (`"launch": {"arguments": ["-headlessViews", "live"]}`),
+  read into `HeadlessLaunch.views` (`HeadlessViews.replaced`, the default, or `.live`); the
+  `.headless` call site and both its signatures are unchanged, and
+  `HeadlessLaunch(isRequested:appMoves:views:)` is an added initializer. A live session without
+  a `settle:` of its own awaits `HeadlessUIKit.settle()`, so `HeadlessKitUI` now links
+  `HeadlessKitUIKit`; a navigating command takes the transition's time, about 0.5 s. Handlers
+  must not call lifecycle bodies in this mode, and view `@State` stays unreadable. The transition wait and
+  its 10 s timeout are iOS's; on macOS the live default only drains the main queue. README
+  "Keep the views" lists the conditions and what was not tested.
+- **Two recipes, no API.** README "When the state is in the views" now covers a
+  `FetchDescriptor` shared by `@Query` and the adapter, focus kept as intent in the model, and
+  typed destinations, and says plainly that the kit extracts no view state in either views mode.
+  README "More than one position" and docs/moves.md say how a tab bar, per-tab stacks, sheets
+  and a split view fit one flat route: the other positions in `context()`, `narrowedTo:` for
+  the screen a pop uncovers, shared routes for identical destinations. A wildcard "whatever is
+  underneath" outcome stays refused.
 - **`exec wait route <name>`**, short for `exec wait route route=<name>`, which still reads.
 - **`ParameterSpec(…, minLength:)`** for a `string` parameter: the fewest Swift `Character`s it
   accepts, nothing trimmed. The session refuses a shorter value with `invalidArgument` before

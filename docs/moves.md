@@ -363,6 +363,33 @@ every response.
 
 Old clients cannot see alternatives or constraints; the session still enforces them.
 
+## More than one position
+
+A route is one name, and an app with a tab bar, a stack per tab and a sheet has several positions
+at once. The model above is unchanged by that; this is how to fit such an app into it (the
+README's "More than one position" has the adapter code).
+
+- **The route is the position the user is looking at**: the top of the selected tab's stack, or
+  the sheet over it. The other positions are reported in `context()`, not as routes: the
+  acceptance rule compares one landing with one outcome set, and stays that simple.
+- **A pop or a dismissal lands on what is underneath**, which the catalog cannot know. The entry
+  declares every route `back` can uncover; the live action narrows it with `narrowedTo:` to the
+  one underneath now, and the session holds the landing to that.
+- **No wildcard outcome.** An outcome meaning "whatever is underneath" was refused: its accepted
+  set is every route, so the landing check would pass for any screen, a wrong one included, and
+  the lint and the map's graph would have an edge to everywhere. The price is the enumeration
+  in the catalog.
+- **Identical destinations share a route across tabs**, with one catalog entry; a route per tab
+  only where the screens differ. That keeps a 29-destination app from declaring 29 routes per
+  tab.
+- **A split view is a container screen**: one route, both panes in `state()`, and actions named
+  for the pane they act in. Two routes at once would need two landings per action.
+- **Route equality cannot prove a pop** between two screens with the same route. A scenario
+  asserts the depth or the identity too, from `state()` or `context()`.
+
+Nothing here is enforced by the kit, and it saves no adapter lines: it settles the design
+question an adopter with tabs meets first.
+
 ## Known limits
 
 Accepted when the design was reviewed; adopters should know them.

@@ -3,7 +3,8 @@
 //  CounterApp
 //
 //  The app: a model and its views. Launched with `-interface headless`, a Debug build serves the
-//  same model over HeadlessKit instead of showing the views.
+//  same model over HeadlessKit instead of showing the views; with `-headlessViews live` as well,
+//  it keeps the views and serves beside them.
 //
 
 import Observation
@@ -22,12 +23,22 @@ final class Counter {
 	/// Whether the settings sheet is up. Navigation lives here, not in a view's `@State`, so the
 	/// headless adapter reads the same fact the view shows.
 	var isShowingSettings = false
+	/// How often the settings sheet came up and went away, counted by the sheet's own `.task`
+	/// and `.onDisappear`. Nothing else counts them: in a headless launch they stay 0 unless the
+	/// views are live (`-headlessViews live`).
+	private(set) var settingsShown = 0
+	private(set) var settingsHidden = 0
+	/// Whether the main view's `.onAppear` ran.
+	private(set) var hasAppeared = false
 
 	func increment() { count += step }
 	func reset() { count = 0 }
 	func setStep(_ value: Int) { step = min(max(value, Self.steps.lowerBound), Self.steps.upperBound) }
 	func openSettings() { isShowingSettings = true }
 	func closeSettings() { isShowingSettings = false }
+	func viewAppeared() { hasAppeared = true }
+	func settingsDidShow() { settingsShown += 1 }
+	func settingsDidHide() { settingsHidden += 1 }
 
 	/// A deep link: `counter://settings` shows the settings, and `counter://settings?step=3` sets
 	/// the step first. Any other URL is ignored.
@@ -54,6 +65,7 @@ struct CounterView: View {
 			Button("Settings", action: counter.openSettings)
 		}
 		.padding()
+		.onAppear(perform: counter.viewAppeared)
 		.sheet(isPresented: $counter.isShowingSettings) {
 			SettingsView(counter: counter)
 		}
@@ -73,6 +85,8 @@ struct SettingsView: View {
 			Button("Done", action: counter.closeSettings)
 		}
 		.padding()
+		.task { counter.settingsDidShow() }
+		.onDisappear(perform: counter.settingsDidHide)
 	}
 }
 

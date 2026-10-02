@@ -65,4 +65,51 @@ final class HeadlessLaunchTests: XCTestCase {
 		XCTAssertEqual(HeadlessLaunch(isRequested: true).arguments, ["-interface", "headless"], "the default rule needs no argument")
 		XCTAssertEqual(HeadlessLaunch(isRequested: true, appMoves: .off).arguments, ["-interface", "headless", "-headlessAppMoves", "off"])
 	}
+
+	// MARK: - -headlessViews
+
+	func testTheViewsAreReplacedUnlessTheLaunchAsksForLiveOnes() throws {
+		XCTAssertEqual(try launch(["-interface", "headless"]).views, .replaced, "absent: the default stays view-free")
+		XCTAssertEqual(try launch(["-interface", "headless", "-headlessViews", "replaced"]).views, .replaced)
+		let live = try launch(["-interface", "headless", "-headlessViews", "live"])
+		XCTAssertEqual(live.views, .live)
+		XCTAssertTrue(live.isRequested)
+		XCTAssertEqual(live.appMoves, .oneHop, "the views mode leaves the transition rule alone")
+		XCTAssertEqual(try launch(["-headlessViews", "live", "-interface", "headless", "-headlessAppMoves", "off"]), HeadlessLaunch(isRequested: true, appMoves: .off, views: .live), "in any order")
+		XCTAssertEqual(HeadlessLaunch(isRequested: true).views, .replaced, "the 1.0.0 initializer is view-free")
+	}
+
+	func testTheLastViewsModeWins() throws {
+		XCTAssertEqual(try launch(["-interface", "headless", "-headlessViews", "live", "-headlessViews", "replaced"]).views, .replaced)
+		XCTAssertEqual(try launch(["-interface", "headless", "-headlessViews", "replaced", "-headlessViews", "live"]).views, .live)
+	}
+
+	/// An unknown mode is never taken for one of the two: a run that meant live views and got the
+	/// status line would pass or fail for the wrong reason.
+	func testAMalformedViewsModeIsRefused() {
+		assertRefused(["-interface", "headless", "-headlessViews", "sometimes"])
+		assertRefused(["-interface", "headless", "-headlessViews", "Live"])
+		assertRefused(["-interface", "headless", "-headlessViews"])
+		assertRefused(["-interface", "headless", "-headlessViews", "-headlessAppMoves", "off"])
+		assertRefused(["-interface", "headless", "-headlessViews", "live", "-headlessViews", "sometimes"])
+		XCTAssertThrowsError(try launch(["-interface", "headless", "-headlessViews", "sometimes"])) { error in
+			XCTAssertEqual((error as? HeadlessRefusal)?.message, "-headlessViews needs replaced or live, got sometimes")
+		}
+	}
+
+	func testAUILaunchNeverReadsTheViewsMode() throws {
+		XCTAssertEqual(try launch(["-headlessViews", "sometimes"]), HeadlessLaunch(isRequested: false))
+		XCTAssertEqual(try launch(["-interface", "ui", "-headlessViews", "live"]), HeadlessLaunch(isRequested: false))
+	}
+
+	func testALiveLaunchReadsBackAsTheSameLaunch() throws {
+		let live = HeadlessLaunch(isRequested: true, views: .live)
+		XCTAssertEqual(live.arguments, ["-interface", "headless", "-headlessViews", "live"])
+		XCTAssertEqual(try launch(live.arguments), live)
+		let audit = HeadlessLaunch(isRequested: true, appMoves: .off, views: .live)
+		XCTAssertEqual(audit.arguments, ["-interface", "headless", "-headlessAppMoves", "off", "-headlessViews", "live"])
+		XCTAssertEqual(try launch(audit.arguments), audit)
+		XCTAssertEqual(HeadlessLaunch(isRequested: true, views: .replaced).arguments, ["-interface", "headless"], "the default mode needs no argument")
+		XCTAssertEqual(HeadlessLaunch(isRequested: false, views: .live).arguments, [], "a UI launch needs none")
+	}
 }

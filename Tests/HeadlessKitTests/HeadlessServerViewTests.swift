@@ -11,6 +11,9 @@ import HeadlessKit
 import Network
 import SwiftUI
 import XCTest
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// The controller behind `HeadlessServerView`: one server per process, started once.
 @MainActor
@@ -123,6 +126,123 @@ final class HeadlessServerViewTests: XCTestCase {
 		XCTAssertEqual(settled, 1, "awaited after the handler")
 		await client.close()
 	}
+
+	// MARK: - -headlessViews
+
+	/// The first `Text` inside `view`: the content the modifier was applied to, when it kept it.
+	private func content(in view: Any, depth: Int = 0) -> Text? {
+		if let found = view as? Text { return found }
+		guard depth < 8 else { return nil }
+		for child in Mirror(reflecting: view).children {
+			if let found = content(in: child.value, depth: depth + 1) { return found }
+		}
+		return nil
+	}
+
+	/// How often the live default settle ran: the tests pass a counting one in its place.
+	private var defaultSettles = 0
+
+	private func modified(views: HeadlessViews, when requested: Bool = true, settle: (@MainActor () async throws -> Void)? = nil) -> some View {
+		let application = counter
+		return Text(verbatim: "content").headless(
+			views: views, when: requested, endpointFile: endpointFile, onStatus: { _ in }, settle: settle,
+			liveSettle: { [unowned self] in defaultSettles += 1 }, application: application
+		)
+	}
+
+	/// `replaced` discards the content for the server view; `live` keeps it and adds the server view.
+	func testLiveViewsKeepTheContentAndReplacedOnesDiscardIt() throws {
+		let replaced = modified(views: .replaced)
+		XCTAssertNotNil(serverView(in: replaced))
+		XCTAssertNil(content(in: replaced), "replaced: nothing of the content is in the tree")
+
+		let live = modified(views: .live)
+		XCTAssertNotNil(content(in: live), "live: the content stays mounted")
+		let server = try XCTUnwrap(serverView(in: live), "live: the server view is beside the content")
+		XCTAssertEqual(server.configuration.endpointFile, endpointFile)
+
+		XCTAssertNotNil(content(in: modified(views: .live, when: false)))
+		XCTAssertNil(serverView(in: modified(views: .live, when: false)), "not requested: the mode is not read, and nothing is served")
+	}
+
+	/// A UI launch never reads the views mode: the launch arguments it comes from are read only
+	/// when headless mode was asked for.
+	func testTheViewsModeIsNotReadWhenNotRequested() {
+		var read = 0
+		func mode() -> HeadlessViews {
+			read += 1
+			return .live
+		}
+		let application = counter
+		_ = Text(verbatim: "content").headless(views: mode(), when: false, endpointFile: endpointFile, onStatus: { _ in }, settle: nil, application: application)
+		XCTAssertEqual(read, 0)
+		_ = Text(verbatim: "content").headless(views: mode(), when: true, endpointFile: endpointFile, onStatus: { _ in }, settle: nil, application: application)
+		XCTAssertEqual(read, 1)
+	}
+
+	/// Each mode's own settle: none for replaced views, as in 1.0.0, and the live default for
+	/// live ones, since a pop's `.onDisappear` runs after the handler returned.
+	func testEachViewsModeHasItsOwnDefaultSettle() async throws {
+		XCTAssertNil(try XCTUnwrap(serverView(in: modified(views: .replaced))).configuration.settle)
+		XCTAssertEqual(defaultSettles, 0)
+		let live = try XCTUnwrap(serverView(in: modified(views: .live)))
+		try await XCTUnwrap(live.configuration.settle, "live views settle by default")()
+		XCTAssertEqual(defaultSettles, 1, "the live session's settle is the live default")
+	}
+
+	/// The adopter's `settle` is the session's in both modes, alone: the live default must not
+	/// run beside it, or every command would also pay the transition wait the adopter replaced.
+	func testAnAdoptersSettleReplacesTheLiveDefault() async throws {
+		for views in [HeadlessViews.replaced, .live] {
+			var settled = 0
+			let view = try XCTUnwrap(serverView(in: modified(views: views, settle: { settled += 1 })), "\(views)")
+			try await XCTUnwrap(view.configuration.settle, "\(views)")()
+			XCTAssertEqual(settled, 1, "\(views)")
+			XCTAssertEqual(defaultSettles, 0, "\(views): the default ran beside the adopter's")
+		}
+	}
+
+	/// The live default itself. `swift test` runs on macOS, where there is no UIKit and the default
+	/// is the drained main queue: this proves that it suspends until what was already enqueued
+	/// has run, and so fails if the function is emptied. It cannot prove the iOS half, the wait
+	/// for a view controller's transition: that needs a Simulator, and is what CounterApp's
+	/// `live-views` scenario asserts (`scripts/check-example.sh`), where a pop's `.onDisappear`
+	/// must show in the response of the command that popped.
+	func testTheLiveDefaultSettleWaitsForTheMainQueue() async throws {
+		var ran = false
+		DispatchQueue.main.async { ran = true }
+		try await HeadlessServerView.liveSettle()
+		XCTAssertTrue(ran, "returned before the main queue drained")
+	}
+
+	#if canImport(AppKit)
+	/// Mounted for real, in a window: live views run the content's `.onAppear` and the hidden
+	/// server view still starts the server; replaced views start the server and run nothing of
+	/// the content.
+	func testMountedLiveViewsRunTheContentAndStartTheServer() async throws {
+		for (views, expected) in [(HeadlessViews.live, 1), (.replaced, 0)] {
+			let controller = HeadlessController()
+			var appeared = 0
+			let application = counter
+			let root = Text(verbatim: "content")
+				.onAppear { appeared += 1 }
+				.headless(views: views, when: true, endpointFile: endpointFile, onStatus: { _ in }, settle: nil, controller: controller, application: application)
+			let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+			window.isReleasedWhenClosed = false
+			window.contentView = NSHostingView(rootView: root)
+			window.orderFront(nil)
+			defer {
+				window.close()
+				controller.server?.stop()
+			}
+			let listening = try await HeadlessWait.until(timeout: .seconds(10)) {
+				if case .listening = controller.status { true } else { false }
+			}
+			XCTAssertTrue(listening, "\(views): the server view's .task did not start the server, \(controller.status)")
+			XCTAssertEqual(appeared, expected, "\(views)")
+		}
+	}
+	#endif
 
 	/// Both spellings compile beside the 1.0.0 ones, which `SourceCompatibility100Tests` holds; not
 	/// requested, the modifier is the view itself.

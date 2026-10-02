@@ -35,7 +35,9 @@ let package = Package(
 		.target(name: "HeadlessScenario", dependencies: ["HeadlessKit"]),
 		// The in-app wiring for a SwiftUI app: the status view that owns the server. Separate, so
 		// the other products stay free of SwiftUI.
-		.target(name: "HeadlessKitUI", dependencies: ["HeadlessKit", "HeadlessKitTransport"]),
+		// HeadlessKitUIKit, for the transition wait a `-headlessViews live` session settles on: on iOS
+		// SwiftUI's stacks and sheets are view controllers. That module is empty on macOS.
+		.target(name: "HeadlessKitUI", dependencies: ["HeadlessKit", "HeadlessKitTransport", "HeadlessKitUIKit"]),
 		// The in-app wiring for a UIKit app: serving, and settling after an action. Empty where there
 		// is no UIKit, macOS included.
 		.target(name: "HeadlessKitUIKit", dependencies: ["HeadlessKit", "HeadlessKitTransport"]),
