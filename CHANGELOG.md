@@ -187,12 +187,20 @@ any unknown key is.
 - **`narrowedTo:` keeps the catalog's `when`.** A narrowed outcome given without a condition
   takes the entry's for the same target, so responses no longer drop it.
 - **`test --coverage`** adds two lines: the expected errors no handler produced, by the check
-  that refused them (`StepReport.rejectedBy`, new and optional), and the map's app moves no run
-  observed.
+  that refused them (`StepReport.rejectedBy`, new and optional; for a `perform` and a `goto`
+  only, since nothing records whether a `wait`'s predicate ran), and the map's app moves no run
+  observed. A move that only may have happened (an action landed past two outcomes that both
+  have a move there) is listed as possible, not credited.
 - **Not added:** comparison expectations (`greaterThan`, `lessThan`): `Expectation` is a public
-  enum, and a new case breaks an adopter's exhaustive `switch`, so they would need a major version; a
-  nondeterministic count is asserted with `matches` or a model boolean, a date with a pinned
-  clock. `background` / `foreground` steps and shared scenario setup are not added either.
+  enum, and a new case breaks an adopter's exhaustive `switch`, so they would need a major version.
+  `matches` is no substitute for a number: it reads strings only and fails on a JSON number, so
+  a nondeterministic count is asserted through a boolean or a string the model exposes; a date
+  with a pinned clock. `background` / `foreground` steps: the host can deliver the real events
+  (launch another app, then the app again), but the app is suspended and silent in between and
+  nothing tells the host its background work is done, so a step could assert nothing there.
+  Shared setup between scenarios: it is a change to the scenario format (a key, file
+  resolution, lint and `${…}` rules across files), and the state it was wanted for lives in an
+  app-group container, which `stage` cannot reach: staging into app groups is its own change.
 
 ## 1.1.0 (2026-10-02)
 

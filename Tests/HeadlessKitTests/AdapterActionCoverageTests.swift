@@ -232,6 +232,8 @@ final class AdapterActionCoverageTests: XCTestCase {
 			let app = self.app()
 			app.screens["home"]?.removeAll { $0.name == "refresh" }
 			app.screens["home"]?.append(HeadlessAction("refresh") { _ in throw HeadlessError(.invalidArgument, "the app said no") })
+			// The app's own code, and no `execution` says it ran: a wait is never called refused.
+			app.conditions = [WaitCondition("ready", summary: "") { _ in throw HeadlessError(.invalidArgument, "the app's predicate said no") }]
 			return app
 		}
 		let report = try await run(#"""
@@ -242,18 +244,19 @@ final class AdapterActionCoverageTests: XCTestCase {
 		  { "perform": { "action": "pin" }, "expect": [ { "error": "unknownAction" } ] },
 		  { "wait": { "condition": "nope" }, "expect": [ { "error": "unknownCondition" } ] },
 		  { "perform": { "action": "refresh" }, "expect": [ { "error": "invalidArgument" } ] },
+		  { "wait": { "condition": "ready" }, "expect": [ { "error": "invalidArgument" } ] },
 		  { "perform": { "action": "count", "arguments": { "by": 2 } } } ]
 		"""#, make: rejecting)
 		XCTAssertEqual(report.steps.map(\.rejectedBy), [
-			"minimum/maximum", "the type", "an undeclared name", "a missing required value", "unknownAction", "unknownCondition", nil, nil
+			"minimum/maximum", "the type", "an undeclared name", "a missing required value", "unknownAction", nil, nil, nil, nil
 		], report.failures.joined(separator: "\n"))
 		XCTAssertNotNil(report.steps[6].execution, "the handler ran: its refusal is the app's")
 		let text = AdapterActionCoverage(map: Self.map, reports: [report]).report()
 		XCTAssertTrue(text.contains("""
 			  expected errors refused before a handler ran: minimum/maximum (s steps[0]), the type (s steps[1]), an undeclared name (s steps[2]), \
-			a missing required value (s steps[3]), unknownAction (s steps[4]), unknownCondition (s steps[5]) (the session's check answered
+			a missing required value (s steps[3]), unknownAction (s steps[4]) (the session's check answered
 			"""), text)
-		XCTAssertFalse(text.contains("steps[6]"), text)
+		XCTAssertFalse(text.contains("steps[5]") || text.contains("steps[6]") || text.contains("steps[7]"), "a wait, the session's refusal or the predicate's, and a handler's refusal: \(text)")
 	}
 
 	/// A refused step that failed its scenario is a failure to fix, not an expected error: it is

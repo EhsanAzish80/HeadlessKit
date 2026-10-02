@@ -585,7 +585,8 @@ report. `--report` and `--lint` cannot be combined.
 A step report has `phase`, `index`, `name`, `installation`, `command`, `route` (after the step),
 `failures`, `bestEffort`, `skipped`, `execution` when a handler ran, `action` for a `perform` (the
 action's name, substituted when its `${…}` resolved), `errorCode` when the app answered with an
-error, `rejectedBy` when the session refused the step before any handler ran (the check that
+error, `rejectedBy` when the session refused a `perform` or a `goto` before any handler ran (never
+for a `wait`: its predicate is the app's code, and nothing records whether it ran; the check that
 refused it: `unknownAction`, a parameter's `allowed`, `minLength`, `maxLength`, `minimum/maximum`,
 `the type`, `a missing required value`, `an undeclared name`, or else the error's code),
 `durationSeconds` (the step's wall time, a `relaunch`'s launch included), and, for a failed step

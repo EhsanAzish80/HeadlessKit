@@ -268,7 +268,7 @@ public struct ScenarioRunner: Sendable {
 
 	/// The codes with which the session refuses a command before any code of the app runs for it.
 	private static let refusals: Set<HeadlessError.Code> = [
-		.unknownAction, .invalidArgument, .invalidDeclaration, .unreachable, .unknownCondition
+		.unknownAction, .invalidArgument, .invalidDeclaration, .unreachable
 	]
 
 	/// Which check refused `request` before a handler ran (``StepReport/rejectedBy``), or `nil` when
@@ -278,6 +278,12 @@ public struct ScenarioRunner: Sendable {
 	/// arguments sent are checked here against its parameters, as the session checked them. The
 	/// app's own message is not used: it may quote a value.
 	static func rejection(of request: Command, in response: Response) -> String? {
+		// A `wait` is left out: its predicate is the app's code, it may throw any of these codes,
+		// and nothing records that it ran. A `perform` and a `goto` have `execution` when a handler did.
+		switch request {
+		case .perform, .goto: break
+		case .help, .state, .map, .wait: return nil
+		}
 		guard let code = response.error?.code, response.execution == nil, refusals.contains(code) else { return nil }
 		guard code == .invalidArgument, case .perform(let action, let arguments) = request,
 			  let spec = response.actions.first(where: { $0.name == action }),
