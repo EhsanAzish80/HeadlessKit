@@ -102,7 +102,7 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		self.navigationMap = try path("map")
 		let launch = try container.decodeIfPresent(JSONValue.self, forKey: Key(stringValue: "launch")) ?? .object([:])
 		guard let launchDefaults = launch.objectValue else {
-			throw HeadlessUsageError("\"launch\" must be an object: the launch block every launch starts from, got \(launch.jsonString)")
+			throw HeadlessUsageError("\"launch\" must be an object: the launch block every launch starts from, got \(HeadlessProjectDefaults.kind(of: launch))")
 		}
 		self.launchDefaults = launchDefaults
 		self.directory = directory
@@ -273,7 +273,7 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 			HeadlessProjectDefaults.Invalid(description: "launch stage: \(reason)")
 		}
 		guard let entries = stage.objectValue else {
-			throw invalid("must be an object mapping a destination in the app's data container to a source file or directory, got \(stage.jsonString)")
+			throw invalid("must be an object mapping a destination in the app's data container to a source file or directory, got \(HeadlessProjectDefaults.kind(of: stage))")
 		}
 		guard entries.isEmpty == false else { return [] }
 		guard let root = realPath(directory.path) else {
@@ -285,7 +285,7 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 			}
 			_ = try relativeComponents(destination, refuse: { refuse("the destination \($0)") })
 			guard let source = entries[destination]?.stringValue else {
-				throw refuse("the source must be a string (a file or directory relative to \(directory.path)), got \(entries[destination]?.jsonString ?? "nothing")")
+				throw refuse("the source must be a string (a file or directory relative to \(directory.path)), got \(entries[destination].map(HeadlessProjectDefaults.kind(of:)) ?? "nothing")")
 			}
 			guard source.isEmpty == false else {
 				throw refuse("the source is empty")
