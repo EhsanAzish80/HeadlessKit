@@ -216,7 +216,7 @@ file does not have yet; the sections sit inside `objects = { … }`.
   			};
   ```
 
-  `branch = main;` reads without quotes; quote a name that holds a `-`, as Xcode does. A
+  `branch = main;` needs no quotes; Xcode writes a name that holds a `-` in quotes, as above. A
   revision is the full 40-character commit hash. A branch moves: the build takes what
   `Package.resolved` recorded until the packages are resolved again. In a `Package.swift` the
   same two are `.package(url: …, branch: "main")` and `.package(url: …, revision: "<hash>")`.
@@ -968,9 +968,14 @@ a `wait` step's failure says so. When it passes, the step fails with what the to
   gave up: `up` leaves the app running. `exec` did not launch the app and knows no pid, so the
   command it prints finds the process by the device's path:
   `sample $(pgrep -f '<device UDID>/.*\.app/<executable>( |$)') 3`.
-- **Every later step waits again.** After a timeout the tool has dropped that connection. Each
-  later step for the installation, a teardown step included, connects again and waits out the
-  timeout once more while the app stays blocked.
+- **Each teardown step waits again.** The run's steps stop at the first failure, but teardown
+  still runs. The tool dropped the connection when the step timed out, so each teardown step
+  for that installation connects again and waits out the timeout once more while the app stays
+  blocked.
+- **A launch is not a step.** The step timeout bounds commands sent to an app that serves. An
+  app that hangs before it serves fails its launch instead: the tool waits 120 s for it to
+  listen (`did not accept a connection within 120 s`), and for one that accepted the connection
+  and never answered the handshake, the client's 660 s.
 - A `HeadlessProject` of your own returns `stepTimeout`; a `HeadlessClient` of your own takes
   the limit per command, `send(_:timeout:)`, or for all of them, `requestTimeout:`
   ([docs/API.md](docs/API.md#driving-it-in-process-inprocessdriver)).
@@ -1024,8 +1029,8 @@ block, where every launch gets them:
 ```
 
 `-AppleLocale` takes a locale identifier. `-AppleLanguages` takes a list, and the parentheses
-are part of the value: `"(en)"`, or `"(de, en)"`; a bare `"en"` is not read as a list and
-leaves the device's languages as they were. A scenario that states its own `arguments` replaces
+are part of the value, `"(en)"`: a bare `"en"` is not read as a list and leaves the device's
+languages as they were. With this pair the same price reads `€1,000,000.00`. A scenario that states its own `arguments` replaces
 the project's whole, so it restates the two.
 
 Two things a `build` argv may need. A build with a build-tool plugin (the SwiftLint plugin, say)
