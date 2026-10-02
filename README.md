@@ -265,8 +265,11 @@ alternative when a package has little to expose.
 
 - Every place that names the kit (the Xcode project and each `Package.swift`) must state the same
   requirement, or the packages do not resolve.
-- A view model held in a view's `@State` has no instance in headless mode: the adapter or the
-  facade owns one, or the app hoists it.
+- A view model held in a view's `@State` has no instance the adapter can reach. Hoist it into a
+  model the view and the adapter share
+  ([When the state is in the views](#when-the-state-is-in-the-views)). An adapter or a facade
+  that owns a second instance is the last resort: it re-enacts what the view does with its own,
+  and it forecloses live views, where the view's instance is the one on screen.
 - A package that links the kit carries it into every Debug target that links the package, a
   widget or an extension included. Release stays empty; to keep such a target clean in Debug too,
   put the adapter in a target the extension does not link.
@@ -512,6 +515,9 @@ adapter reaches it. This section is about SwiftUI: a UIKit app keeps its views
   }
   ```
 
+- **The clock is the dependency adopters skip.** An app that reads `Date()` gives a scenario
+  nothing exact to expect: "tomorrow at 3 pm" becomes a regular expression, and the run differs
+  at midnight and at a month's end. Give the app one clock that a headless launch pins.
 - **Persistence and `relaunch`.** A scenario's `relaunch` terminates the app with
   `simctl terminate` and launches it again with its data. Do not count on a graceful shutdown:
   before a `relaunch`, wait with a wait condition until the app's writes have landed.
@@ -634,6 +640,21 @@ HeadlessAction("back") { [library] _ in
 - **An `.onAppear` that navigates** (a signed-out tab that raises a sheet whenever it appears) is
   the same case with more callers: one model method, called by the view, by the `application`
   closure when that screen is the first, and by every handler that lands there.
+- **An arrival the app makes on its own** (a deep link, a push after sign-in) has no handler to
+  call the destination's load, and `currentScreen()` must not: it only reads
+  ([docs/API.md](docs/API.md#headlessapplication)). Call the load where the app makes the move,
+  with replaced views only, and give the scenario a wait condition for its end:
+
+  ```swift
+  .onOpenURL { url in
+  	router.open(url)
+  	#if DEBUG
+  	if HeadlessLaunch.isRequested, HeadlessLaunch.current.views == .replaced {
+  		Task { await router.loadTop() }   // the destination's .task, which no view runs
+  	}
+  	#endif
+  }
+  ```
 - **What stays unobservable.** A handler returns once the load has finished, so a response never
   shows the loading state in between. Keep the load's status in the model anyway (`isLoaded`, an
   error), so `state()` can report how it ended.
@@ -667,7 +688,25 @@ What holds in this mode, and what it costs:
 - **An adapter is written for one mode.** With live views, a handler changes the model and stops:
   it must not call a lifecycle body, and the `application` closure must not start the root view's
   load, or that work runs twice. With replaced views they must, as above. An adapter that serves
-  both branches on `HeadlessLaunch.current.views`.
+  both branches on `HeadlessLaunch.current.views`. One that serves a single mode refuses the
+  other, so a launch in the wrong mode stops with the reason
+  ([An app that will not serve](#drive-it-from-the-command-line)):
+
+  ```swift
+  .headless {
+  	guard HeadlessLaunch.current.views == .live else {
+  		throw HeadlessRefusal("this adapter reads the live views: launch with -headlessViews live")
+  	}
+  	return AppHeadless(navigation: navigation)
+  }
+  ```
+- **A SwiftUI `@main` whose screens are UIKit controllers** (in `UIViewControllerRepresentable`s)
+  needs this mode: replaced, the controllers are never made. Serve with `.headless`, launch
+  live, and write the screens by [docs/UIKIT.md](docs/UIKIT.md)'s patterns: casts for the route,
+  what a control sends for an action, and dismiss, settle, then the shared method for an alert
+  button. `import HeadlessKitUIKit` is sanctioned there, for `HeadlessUIKit.settle()`: add that
+  product to the target too. (It resolves without, since `HeadlessKitUI` depends on it; link
+  what you import.) Do not call `HeadlessUIKit.serve` as well.
 - **On iOS, the session waits for the transition.** `.onAppear` and `.task` of a destination run
   within milliseconds of the model change, but `.onDisappear` of a popped or dismissed view runs
   when the transition ends, about half a second later. So without a `settle:` of your own, a
@@ -693,11 +732,12 @@ What holds in this mode, and what it costs:
 - **Work a `.task` starts and does not finish** before the transition ends (a network load) is
   not waited for. Give it a wait condition, or have the handler use `HeadlessWait.untilChanged`.
 - **The app must be frontmost.** Transitions do not run in a backgrounded scene.
-- **Not tested.** `@Query` and SwiftData, `@FocusState` and the keyboard, alerts and confirmation
-  dialogs, `fullScreenCover`, `TabView`, `NavigationSplitView`, more than one window, a runtime
-  other than iOS 27 in the Simulator (a device, macOS), and a transition longer than the
-  iOS settle's 10 s timeout. It was run on a `NavigationStack` with a path in a model,
-  `.sheet(item:)` and `.sheet(isPresented:)`.
+- **Not tested.** `@Query` and SwiftData, `@FocusState` and the keyboard, confirmation dialogs,
+  `fullScreenCover`, `TabView`, more than one window, a runtime other than iOS 27 in the
+  Simulator (a device, macOS), and a transition longer than the iOS settle's 10 s timeout. It
+  was run on a `NavigationStack` with a path in a model, `.sheet(item:)` and
+  `.sheet(isPresented:)`. `NavigationSplitView`, alerts and UIKit pushes inside a sheet worked
+  in one adoption on iOS 27.0; no test of the kit holds them.
 
 
 ### When the state is in the views
@@ -718,6 +758,46 @@ final class CountriesModel {
 - Move the `@State` into the model and bind the views to it; the adapter reads the same object.
   The moved state ships in Release; what you add only for the adapter must not
   ([What you add for headless must be gated](#what-you-add-for-headless-must-be-gated)).
+- **A computed property keeps the view's body as it was.** Where the `@State` stood, a shim of
+  the same name forwards to the model, so every read and assignment in the body still compiles.
+  Only a `$searchText` binding changes, to `$model.searchText`:
+
+  ```swift
+  struct LogView: View {
+  	@Bindable var model: LogModel
+
+  	// Was `@State private var searchText = ""`.
+  	private var searchText: String {
+  		get { model.searchText }
+  		nonmutating set { model.searchText = newValue }
+  	}
+  	// body: `Button("Clear") { searchText = "" }` is untouched.
+  }
+  ```
+- **A view model per destination**, made in the destination's `@State`, moves to the model that
+  owns the path: made for a pushed value, dropped when it is popped, and the one instance the
+  view and the adapter both ask for. Hoist logic the same way: a button's body becomes a model
+  method that the view and the handler call, never a copy in the handler.
+
+  ```swift
+  @MainActor @Observable
+  final class Navigation {
+  	var path: [Post] = [] {
+  		didSet { models = models.filter { path.contains($0.key) } }   // a popped screen's model goes
+  	}
+  	@ObservationIgnored private var models: [Post: CommentsModel] = [:]
+
+  	func comments(for post: Post) -> CommentsModel {
+  		if let model = models[post] { return model }
+  		let model = CommentsModel(post: post)
+  		models[post] = model
+  		return model
+  	}
+  }
+
+  // The view:     .navigationDestination(for: Post.self) { CommentsView(model: navigation.comments(for: $0)) }
+  // The adapter:  navigation.path.last.map(navigation.comments(for:))
+  ```
 - **Nothing extracts it for you, in either views mode.** The kit does not read or drive a view's
   `@State`, `@Query`, `@FocusState` or a path a view owns: that would take view introspection.
   With replaced views the state has no instance at all; with
@@ -738,7 +818,10 @@ final class CountriesModel {
   ```
 
   The container's `mainContext` is reachable from the composition root; `.headless` does not
-  have to move inside a view for it.
+  have to move inside a view for it. Core Data's **`@FetchRequest`** is the same case: one
+  factory, `static func recent() -> NSFetchRequest<Entry>`, for the view's
+  `@FetchRequest(fetchRequest: Entry.recent())` and the adapter's
+  `try container.viewContext.fetch(Entry.recent())`, never a predicate restated in the adapter.
 - **Focus is intent.** `@FocusState` cannot leave the view. Keep the field the app wants focused
   in the model, and let the view mirror it both ways; the adapter reads and sets the model's:
 
@@ -806,6 +889,9 @@ the sheet over it. `currentScreen()` derives it from the model as before.
 - **A split view is one container screen.** Both panes are on screen at once, so the route names
   the container (`mail`), `state()` reports both panes, and the actions say which pane they act
   in: `sidebar-select`, `detail-archive`.
+- **A screen that hosts another screen's model** (a browser with a comments sheet over it) is
+  still two routes. The sheet's screen reads its model through the host (`browser.comments`),
+  the instance the view shows; the adapter makes no second one.
 - **Assert more than the route.** Two `profile` screens deep, `back` lands on `profile` again:
   route equality cannot prove a pop. Assert the depth or the identity as well, from `state()` or
   `/context/navigation/stacks/<tab>`.

@@ -23,7 +23,11 @@ The app as the session drives it. `@MainActor` and `AnyObject`: a class, read on
 | `var navigationMap: NavigationMap` | `.empty` | Once, on first use; the session keeps that value. The handshake, `goto`, `wait route`, `map` and every action's resolution and landing check use it. |
 
 `currentScreen()` derives the screen from the app's own state on every call. Keep no separate
-navigation stack in the adapter: it would drift from the app. In a SwiftUI app served with
+navigation stack in the adapter: it would drift from the app. **It only reads.** It runs for
+every response, a `state` and each poll of `wait route` included, so a load or a navigation
+started from it would run at times nobody chose; the README's
+[Loads on appear](../README.md#loads-on-appear-on-disappear-and-at-launch) says where an
+arrival's work goes. In a SwiftUI app served with
 `.headless`, views do not run in headless mode (unless the launch keeps them,
 [`-headlessViews live`](#views-replaced-or-live)), so every navigation fact the adapter reads (a
 selected tab, a navigation path, a sheet's flag) must live in a model, not in a view's `@State`.
@@ -417,6 +421,34 @@ only compares what `read` returns. What `read` returns is the whole contract:
 - An idempotent action, which leaves every value as it was, has nothing to read: add a counter
   to the model, under `#if DEBUG`
   ([gated](../README.md#what-you-add-for-headless-must-be-gated)), or await the method.
+
+An app with no per-attempt counter can read a **composite**, several values of which the
+operation always changes at least one:
+
+```swift
+guard try await HeadlessWait.untilChanged(
+	timeout: .seconds(10),
+	{ [String(feed.posts.count), feed.posts.last?.id ?? "", feed.errorMessage ?? ""] },
+	after: { feed.loadNextPageTapped() },
+	until: { feed.isLoading == false }
+) else { throw HeadlessError(.timeout, "the next page did not load within 10 s") }
+```
+
+It fits an operation that cannot end as it began (a page appended, a row added). One that can
+(a refresh that returns the same list, a retry with the same error) has no fingerprint: add the
+counter.
+
+**Three wait traps**, in a handler's wait and in a wait condition alike:
+
+- **The wrong store.** A `persisted` condition that reads `UserDefaults` while the feature
+  writes elsewhere (the iCloud key-value store, a database) holds at once and proves nothing.
+  Read the store the feature writes.
+- **A condition a concurrent effect can un-satisfy.** "The last fetch was for the selected day"
+  turns false for good when the action starts two fetches and the other one ends last. Wait
+  for a fact that only moves forward: as many fetches finished as were started.
+- **An app that never rests.** "Nothing is in flight" holds at once between two moves of a game
+  the computer plays against itself, and never where something always runs. Wait for a named
+  result (the move count reached N), not for rest.
 
 The kit does not wait for "the tasks this action started": that needs Task introspection or
 swizzling, and it uses neither. [UIKIT.md](UIKIT.md#settling) has the pattern for a control.
