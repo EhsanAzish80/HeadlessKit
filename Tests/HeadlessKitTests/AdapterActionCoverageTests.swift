@@ -312,6 +312,30 @@ final class AdapterActionCoverageTests: XCTestCase {
 		let own = coverage([step("state", route: "home"), step("perform", action: "save", route: "saving", execution: ("save", "home"))])
 		XCTAssertEqual(own.observedAppMoves, [])
 
+		// Two outcomes, each with a move to where the action landed: which one it took is not in
+		// the report, so neither move is credited; both are listed as possible.
+		let forked = NavigationMap(routes: [
+			RouteDeclaration(route: "home", summary: "", actions: [ActionSpec("go", summary: "", outcomes: [.route("a"), .route("b"), .route("d")])]),
+			RouteDeclaration(route: "a", summary: "", actions: [], appMoves: [.route("c")]),
+			RouteDeclaration(route: "b", summary: "", actions: [], appMoves: [.route("c")]),
+			RouteDeclaration(route: "c", summary: "", actions: []),
+			RouteDeclaration(route: "d", summary: "", actions: [], appMoves: [.route("home")])
+		])
+		let ambiguous = AdapterActionCoverage(map: forked, reports: [report([step("perform", action: "go", route: "c", execution: ("go", "home"))])])
+		XCTAssertEqual(ambiguous.observedAppMoves, [], "a → c or b → c: one happened, and neither is known to have")
+		XCTAssertEqual(ambiguous.possibleAppMoves.map(\.description).sorted(), ["a → c", "b → c"])
+		XCTAssertTrue(ambiguous.report().contains("""
+			  app moves never observed: a → c (possible: an action landed there, and another move explains it too), \
+			b → c (possible: an action landed there, and another move explains it too), d → home (a move is seen
+			"""), ambiguous.report())
+		// The same landing, seen between two answers as well: that one is observed, the other is not.
+		let resolved = AdapterActionCoverage(map: forked, reports: [report([
+			step("perform", action: "go", route: "c", execution: ("go", "home")),
+			step("state", route: "a"), step("state", route: "c")
+		])])
+		XCTAssertEqual(resolved.observedAppMoves.map(\.description), ["a → c"])
+		XCTAssertEqual(resolved.possibleAppMoves.map(\.description), ["b → c"])
+
 		let all = AdapterActionCoverage(map: Self.map, reports: [report([step("state", route: "home")])])
 		XCTAssertFalse(all.report().contains("app moves"), "a map without app moves says nothing about them")
 	}

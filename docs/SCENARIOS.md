@@ -624,7 +624,7 @@ in this order, each pair once, in map order:
 | `executed but not declared` | A handler ran for a pair the map file's catalog lacks: the map file is stale; regenerate it with `exec --format declaration map`. |
 | `unanswered` | A `perform` the app never answered, by action name. |
 | `expected errors refused before a handler ran` | Not pairs: steps that passed because the app answered with the error they expect, where no handler ran (`rejectedBy`), grouped by the check that refused them, each as `<scenario> steps[n]`. The session's check answered, not the app. |
-| `app moves never observed` | Not pairs: the map's app moves (`launching → home`) that no run showed. A move is seen when one answer has the app on its origin and the same installation's next command starts on its target, or when an action lands on its target though the action's own outcomes end on its origin. A move before an installation's first answer is not seen. |
+| `app moves never observed` | Not pairs: the map's app moves (`launching → home`) that no run showed. A move is seen when one answer has the app on its origin and the same installation's next command starts on its target, or when an action lands on its target though the only one of its outcomes with a move there ends on its origin. When several outcomes have one, which the action took is not known: those moves stay on the line, marked `(possible: …)`. A move before an installation's first answer is not seen. |
 
 It is adapter action coverage: it says which declared actions the scenarios drove, not which
 controls the UI has. An entry the app no longer offers reads as never executed until the map file

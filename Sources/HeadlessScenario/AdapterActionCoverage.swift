@@ -54,9 +54,13 @@ package struct AdapterActionCoverage: Equatable, Sendable {
 	/// The map's app moves, in map order.
 	package let declaredAppMoves: [AppMove]
 	/// The declared app moves a run showed: the app was on `from` in one answer and on `to` at the
-	/// start of the next command of the same installation, or an action landed on `to` when its
-	/// own outcomes end on `from`.
+	/// start of the next command of the same installation, or an action landed on `to` when the
+	/// only one of its outcomes with a move there ends on `from`.
 	package let observedAppMoves: Set<AppMove>
+	/// Declared app moves that may have happened and were not seen to: an action landed past its
+	/// outcomes, and more than one of them has a move to where it landed. The report does not say
+	/// which outcome the action took, so none of those moves is credited.
+	package let possibleAppMoves: Set<AppMove>
 
 	/// An expected error that is no evidence about the app: its step, and the check that answered.
 	package struct RefusedStep: Equatable, Sendable {
@@ -114,6 +118,7 @@ package struct AdapterActionCoverage: Equatable, Sendable {
 		let moves = Set(declaredAppMoves)
 		var refused: [RefusedStep] = []
 		var observed: Set<AppMove> = []
+		var possible: Set<AppMove> = []
 		for report in reports {
 			// Where each installation's last answer left the app; nothing before its first answer, nor
 			// after a relaunch or a step the app did not answer.
@@ -134,7 +139,14 @@ package struct AdapterActionCoverage: Equatable, Sendable {
 					let outcomes = map.catalogEntry(execution.action, on: execution.origin)?.outcomes ?? []
 					let targets = Set(outcomes.map { $0.target(from: execution.origin) })
 					if let landed = step.route, targets.contains(landed) == false {
-						targets.forEach { note($0, landed) }
+						// One outcome with a move there: the action took it. Several: any of them may
+						// have been the one, and which is not in the report.
+						let explaining = targets.filter { $0 != landed && moves.contains(AppMove(from: $0, to: landed)) }
+						if explaining.count == 1 {
+							explaining.forEach { note($0, landed) }
+						} else {
+							possible.formUnion(explaining.map { AppMove(from: $0, to: landed) })
+						}
 					}
 				} else {
 					note(last[installation], step.route)
@@ -144,6 +156,7 @@ package struct AdapterActionCoverage: Equatable, Sendable {
 		}
 		refusedBeforeHandler = refused
 		observedAppMoves = observed
+		possibleAppMoves = possible.subtracting(observed)
 		self.executed = executed
 		self.rejected = rejected
 		self.skipped = skipped
@@ -210,8 +223,9 @@ package struct AdapterActionCoverage: Equatable, Sendable {
 			let steps = refusedBeforeHandler.filter { $0.check == check }.map { "\($0.scenario) \($0.location)" }
 			return "\(check) (\(steps.joined(separator: ", ")))"
 		}, note: " (the session's check answered, not the app: such a step is no evidence about the app)")
-		add("app moves never observed", declaredAppMoves.filter { observedAppMoves.contains($0) == false }.map(\.description),
-			note: " (a move is seen between two answers of one installation; one before the first answer is not)")
+		add("app moves never observed", declaredAppMoves.filter { observedAppMoves.contains($0) == false }.map { move in
+			possibleAppMoves.contains(move) ? "\(move) (possible: an action landed there, and another move explains it too)" : move.description
+		}, note: " (a move is seen between two answers of one installation; one before the first answer is not)")
 		return lines.joined(separator: "\n")
 	}
 
