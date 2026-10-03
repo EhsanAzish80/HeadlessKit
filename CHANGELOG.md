@@ -23,8 +23,9 @@ protocol version 1.
   through one alias of its own that is `UIView` in Release (`#if DEBUG … typealias CountedView =
   HeadlessUIView #else typealias CountedView = UIView #endif`), so its call sites need no `#if`
   and a Release build still carries nothing of the kit. It replaces the recipe in
-  docs/UIKIT.md. `UIKitCounterApp`'s `add` now animates its label in a chain, and its scenario
-  reads the label in the same response.
+  docs/UIKIT.md. `UIKitCounterApp`'s `add` now animates its label in a chain whose second
+  completion raises a counter, and its scenario reads both in the same response; a completion
+  UIKit never calls leaves the count raised for the rest of the process.
 - **`test --lint` warns on a `goto` only an action with several targets can take**: the run
   refuses such a `goto` as `unreachable` unless the screen narrows the action with
   `narrowedTo:`, which no scenario or map file shows. A warning, never a failure; it needs a

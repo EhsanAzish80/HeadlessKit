@@ -47,8 +47,10 @@ import UIKit
 ///
 /// What it does not count: an animation started with `UIView.animate` directly, a property
 /// animator, a layer animation, and `UIView` methods this type does not have (keyframes, the
-/// `springDuration:` spring, `transition(from:to:duration:options:completion:)`). An animation
-/// whose completion UIKit never calls keeps the count up, and the settle fails with a timeout.
+/// `springDuration:` spring, `transition(from:to:duration:options:completion:)`).
+///
+/// The count has no other way down than the completion: if UIKit never calls one, the count stays
+/// raised for the rest of the process, and every settle after it waits its whole timeout and fails.
 @MainActor
 public enum HeadlessUIView {
 

@@ -418,9 +418,11 @@ CountedView.animate(withDuration: 0.15, animations: { self.label.alpha = 0 }) { 
 }
 ```
 
-`#if DEBUG` must be true exactly where the app links the kit, as for `serve`. An animation whose
-completion UIKit never calls keeps the count up, and `settle` then fails with `timeout`.
-UIKitCounterApp's `add` is such a chain, and its scenario checks the label in the same response.
+`#if DEBUG` must be true exactly where the app links the kit, as for `serve`. The count has no
+other way down than the completion: if UIKit never calls one, the count stays raised for the rest
+of the process, and every `settle` after it waits its whole `timeout` and fails with `timeout`.
+UIKitCounterApp's `add` is such a chain: its scenario checks, in the same response, the label set
+in the first completion and a counter the second completion raises.
 
 `settle` returns only after two samples in a row found every controller idle, with one turn of
 the main queue between them: what a finished transition's completion enqueued runs in that turn,

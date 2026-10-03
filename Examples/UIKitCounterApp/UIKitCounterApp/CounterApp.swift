@@ -69,16 +69,21 @@ final class CounterViewController: UIViewController {
 		addButton.setTitle("Add \(counter.step)", for: .normal)
 	}
 
+	/// How many adds have finished their whole animation: the second link's completion counts it.
+	private(set) var finishedAdds = 0
+
 	/// Adds on the next turn of the main queue, as an app does when its work comes back from
 	/// somewhere else: the tap has returned before the count changes. The label fades out, shows
 	/// the new count only once it is gone, and fades back in: a chain of two animations, the second
-	/// started in the first one's completion.
+	/// started in the first one's completion, and counted done in the second one's.
 	@objc private func add() {
 		DispatchQueue.main.async { [self] in
 			counter.increment()
 			CountedView.animate(withDuration: 0.15, animations: { self.countLabel.alpha = 0 }) { _ in
 				self.render()
-				CountedView.animate(withDuration: 0.15, delay: 0, options: [.curveEaseOut], animations: { self.countLabel.alpha = 1 })
+				CountedView.animate(withDuration: 0.15, delay: 0, options: [.curveEaseOut], animations: { self.countLabel.alpha = 1 }) { _ in
+					self.finishedAdds += 1
+				}
 			}
 		}
 	}
@@ -93,7 +98,8 @@ final class CounterViewController: UIViewController {
 	/// What the alert's Reset button does.
 	func confirmReset() {
 		counter.reset()
-		render()
+		// Zero duration, counted like any other: its completion lowers the count.
+		CountedView.animate(withDuration: 0, animations: { self.countLabel.alpha = 1 }) { _ in self.render() }
 	}
 
 	@objc private func openSettings() {
