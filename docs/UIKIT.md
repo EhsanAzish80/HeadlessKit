@@ -365,46 +365,64 @@ What it waits for, and nothing else:
   `DispatchQueue.main.async` or a binding scheduled on the main queue, as
   `HeadlessWait.mainQueueDrained()` does;
 - view-controller transitions: a push or a pop, a presentation or a dismissal, a controller moving
-  to or from its parent.
+  to or from its parent;
+- animations started through `HeadlessUIView`, each until its completion has run.
 
 What it does not wait for:
 
 - work on a background queue;
 - a timer;
-- an animation that is not a view-controller transition (`UIView.animate`, a layer animation).
+- an animation started any other way: `UIView.animate` called directly, a property animator, a
+  layer animation.
 
 A handler that starts one of those waits for its own named condition with
 [`HeadlessWait.until`](API.md#headlesswait).
 
-**A chain of `UIView.animate` calls** has no condition to name until the app counts them. Wrap
-the call once, gated, and have the handler wait for the count:
+### Counted animations
+
+`HeadlessUIView` has `UIView`'s animation class methods, with their labels and defaults, and
+counts each animation until its completion has run: `animate(withDuration:animations:)`,
+`animate(withDuration:animations:completion:)`,
+`animate(withDuration:delay:options:animations:completion:)`, the
+`usingSpringWithDamping:initialSpringVelocity:` spring, and `transition(with:duration:options:animations:completion:)`.
+The count falls only after the completion has run, so a chain (the next animation started in a
+completion) never reads as idle between two links. `settle` waits until the count is 0, within
+its `timeout`.
+
+The animations block is non-escaping, as `UIView` takes it from the iOS 27.2 SDK on: there a call
+site compiles the same against both names, implicit `self` and a forwarded non-escaping closure
+included. An earlier SDK's `UIView` takes it escaping, so there a call site that relies on implicit
+`self` builds in Debug and fails in Release: write `self.`.
+
+The kit is not in a Release build, so the app names the type once, through an alias that is
+`UIView` itself in Release:
 
 ```swift
+// CountedView.swift: the app's only file that knows about it.
+import UIKit
 #if DEBUG
-@MainActor
-enum HeadlessAnimations { static var pending = 0 }
+import HeadlessKitUIKit
+typealias CountedView = HeadlessUIView
+#else
+typealias CountedView = UIView
 #endif
+```
 
-extension UIView {
-	/// In place of `UIView.animate`. In Release it is that call and nothing more.
-	static func animateCounted(withDuration duration: TimeInterval, animations: @escaping () -> Void, completion: ((Bool) -> Void)? = nil) {
-		#if DEBUG
-		HeadlessAnimations.pending += 1
-		#endif
-		animate(withDuration: duration, animations: animations) { finished in
-			completion?(finished)                // may start the chain's next animation …
-			#if DEBUG
-			HeadlessAnimations.pending -= 1      // … so the count falls only after it has
-			#endif
-		}
-	}
-}
+Then replace `UIView.animate` by name at each call site that a response must wait for, with no
+`#if` there: in Release each is the plain `UIView` call, and the footprint check finds nothing.
 
-// The handler, after the tap:
-guard try await HeadlessWait.until(timeout: .seconds(5), { HeadlessAnimations.pending == 0 }) else {
-	throw HeadlessError(.timeout, "the board was still animating after 5 s")
+```swift
+CountedView.animate(withDuration: 0.15, animations: { self.label.alpha = 0 }) { _ in
+	self.render()
+	CountedView.animate(withDuration: 0.15) { self.label.alpha = 1 }
 }
 ```
+
+`#if DEBUG` must be true exactly where the app links the kit, as for `serve`. The count has no
+other way down than the completion: if UIKit never calls one, the count stays raised for the rest
+of the process, and every `settle` after it waits its whole `timeout` and fails with `timeout`.
+UIKitCounterApp's `add` is such a chain: its scenario checks, in the same response, the label set
+in the first completion and a counter the second completion raises.
 
 `settle` returns only after two samples in a row found every controller idle, with one turn of
 the main queue between them: what a finished transition's completion enqueued runs in that turn,
@@ -413,9 +431,10 @@ so a transition that starts on the next layout pass has started.
 
 `root` is the controller whose hierarchy is watched; `nil` is the root view controller of every
 window of every connected window scene and, for an app without scenes, of the app delegate's
-window. `timeout` bounds the waiting between samples while a controller is in transition, never
-the thing waited for: when one is still in transition after it, `settle` throws a `HeadlessError`
-with the code `timeout` that names the controller, and the command answers with that error. It
+window. `timeout` bounds the waiting between samples while a controller is in transition or a
+counted animation runs, never the thing waited for: when one still is after it, `settle` throws a
+`HeadlessError` with the code `timeout` that names the controller or the count, and the command
+answers with that error. It
 cannot pre-empt work that is blocking the main queue: a turn of the main queue returns only when
 that work has run.
 

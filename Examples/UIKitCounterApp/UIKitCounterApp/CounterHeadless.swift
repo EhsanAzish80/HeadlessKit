@@ -65,7 +65,10 @@ struct CounterScreen: HeadlessScreen {
 	let counter: CounterViewController
 	var route: Route { Route(CounterRoute.counter) }
 	func state() -> JSONValue {
-		["count": .number(Double(counter.counter.count)), "step": .number(Double(counter.counter.step)), "label": .string(counter.countLabel.text ?? "")]
+		[
+			"count": .number(Double(counter.counter.count)), "step": .number(Double(counter.counter.step)),
+			"label": .string(counter.countLabel.text ?? ""), "finishedAdds": .number(Double(counter.finishedAdds))
+		]
 	}
 
 	static let catalog: [ActionSpec] = [

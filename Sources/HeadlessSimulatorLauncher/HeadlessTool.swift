@@ -163,7 +163,19 @@ public enum HeadlessTool {
 		/// The project's build, with installation `a`'s simulator as the destination, resolved only
 		/// when the build asks for it.
 		private func build() async throws {
-			try await project.build(destination: { try simulator("a").buildDestination() })
+			guard let file = project as? HeadlessProjectFile else {
+				return try await project.build(destination: { try simulator("a").buildDestination() })
+			}
+			try file.runBuild(try await resolvedCheckingCheckouts(file), output: nil)
+		}
+
+		/// A `headless.json` build's argv, its destination resolved once, after a line for each of the
+		/// package checkouts it builds from that was modified (`HeadlessProjectFile.modifiedCheckoutWarnings`).
+		/// The look never fails or holds up the build beyond its budget.
+		private func resolvedCheckingCheckouts(_ file: HeadlessProjectFile) async throws -> [String] {
+			let arguments = try await file.resolvedBuildCommand(destination: { try simulator("a").buildDestination() })
+			file.modifiedCheckoutWarnings(in: arguments, scan: environment.checkoutScan).forEach(write)
+			return arguments
 		}
 
 		/// `test`'s build. A `headless.json` build is quiet when it succeeds: one line says it runs,
@@ -171,17 +183,18 @@ public enum HeadlessTool {
 		/// other project's `build` is its own code, and prints as it always did.
 		private func buildForTest() async throws {
 			guard let file = project as? HeadlessProjectFile else { return try await build() }
+			let arguments = try await resolvedCheckingCheckouts(file)
 			write("Building…")
 			let log = FileManager.default.temporaryDirectory.appendingPathComponent("headless-build-\(UUID().uuidString).log")
 			guard FileManager.default.createFile(atPath: log.path, contents: nil), let output = try? FileHandle(forWritingTo: log) else {
-				return try await build() // Nowhere to keep the output: let it through.
+				return try file.runBuild(arguments, output: nil) // Nowhere to keep the output: let it through.
 			}
 			defer {
 				try? output.close()
 				try? FileManager.default.removeItem(at: log) // Best-effort cleanup of a temp file.
 			}
 			do {
-				try await file.build(destination: { try simulator("a").buildDestination() }, output: output)
+				try file.runBuild(arguments, output: output)
 			} catch {
 				let text = ((try? String(decoding: Data(contentsOf: log), as: UTF8.self)) ?? "").trimmingCharacters(in: .newlines)
 				if text.isEmpty == false { write(text) }
@@ -282,11 +295,13 @@ public enum HeadlessTool {
 			}
 			// Without a map no route is checked before the run; the schema, the pointers and the
 			// placeholders still are, and the runner checks routes after each launch.
-			let outcomes = (map ?? HeadlessRouteLint(map: .empty)).check(paths)
+			let checker = map ?? HeadlessRouteLint(map: .empty)
+			let outcomes = checker.check(paths)
 			let failing = outcomes.filter { $0.passed == false }
 			if lint {
-				let warnings = outcomes.map(printLint).reduce(0, +)
-				// Warnings never fail the check: they point at steps that assert nothing.
+				let warnings = outcomes.map { printLint($0, map: checker.map) }.reduce(0, +)
+				// Warnings never fail the check: they point at steps that assert nothing, or that the
+				// run may refuse.
 				let warned = warnings == 0 ? "" : " \(warnings) warning\(warnings == 1 ? "" : "s")."
 				if map == nil {
 					write(#"Route and action checks skipped: no navigation map is configured (headless.json "map")."#)
@@ -461,16 +476,16 @@ public enum HeadlessTool {
 		}
 
 		/// `✓ <scenario>`, or `✗ <scenario>` and each failure on its own indented line; then, for a
-		/// file that reads, each warning (`ScenarioLint.warnings`) as `warning: …`. Returns how many
-		/// warnings it printed.
-		private func printLint(_ outcome: HeadlessRouteLint.Outcome) -> Int {
+		/// file that reads, each warning (`ScenarioLint.warnings`, with `map`'s catalog) as
+		/// `warning: …`. Returns how many warnings it printed.
+		private func printLint(_ outcome: HeadlessRouteLint.Outcome, map: NavigationMap) -> Int {
 			write("\(outcome.passed ? "✓" : "✗") \(outcome.name)")
 			HeadlessReportText.indented(outcome.failures, by: "   ").forEach(write)
 			// A file that fails is fixed first: what it would assert once it runs is not known yet.
 			guard outcome.passed, case .checked(let file, let scenario, _) = outcome else { return 0 }
 			// The file again, as plain JSON: only there is `"expect": []` told from no `expect`.
 			let document = (try? Data(contentsOf: file)).flatMap { try? HeadlessCoding.makeDecoder().decode(JSONValue.self, from: $0) }
-			let warnings = ScenarioLint.warnings(in: scenario, document: document)
+			let warnings = ScenarioLint.warnings(in: scenario, document: document, map: map)
 			HeadlessReportText.indented(warnings.map { "warning: \($0)" }, by: "   ").forEach(write)
 			return warnings.count
 		}

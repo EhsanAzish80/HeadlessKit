@@ -215,6 +215,35 @@ final class ActionLintTests: XCTestCase {
 		XCTAssertEqual(try failures(#"[ { "expect": [ { "route": "home" } ] }, { "goto": "drawer" } ]"#, map: twoWays), [])
 	}
 
+	/// What the step above passes with, it is warned of: only `start` leads from `detail` to
+	/// `record`, and it can also land on `denied`, so the run refuses the `goto` unless the screen
+	/// narrows `start`. One start with a single-target way there, and no warning.
+	func testAGotoOnlyAnActionWithSeveralTargetsCanTakeIsWarnedOf() throws {
+		func warnings(_ steps: String, map: NavigationMap = ActionLintTests.map) throws -> [String] {
+			let json = #"{ "schemaVersion": 1, "name": "s", "installations": { "a": {} }, "steps": \#(steps) }"#
+			let scenario = try HeadlessCoding.makeDecoder().decode(Scenario.self, from: Data(json.utf8))
+			XCTAssertEqual(HeadlessRouteLint(map: map).failures(in: scenario), [], "a warning is never a failure")
+			return ScenarioLint.warnings(in: scenario, map: map)
+		}
+		let detail = #"{ "expect": [ { "route": "detail" } ] }"#
+		XCTAssertEqual(try warnings(#"[ \#(detail), { "name": "record", "goto": "record" } ]"#), [
+			"steps[1] \"record\": goto 'record' can only take 'start', which can also land elsewhere: goto takes it only while the screen narrows it to 'record' (narrowedTo:), and is refused as unreachable otherwise; narrow it in the adapter, or use perform"
+		])
+		XCTAssertEqual(try warnings(#"[ \#(detail), { "goto": "form" }, { "goto": "detail" } ]"#), [], "single-target ways")
+		XCTAssertEqual(try warnings(#"[ \#(detail), { "goto": "record", "expect": [ { "error": "unreachable" } ] } ]"#), [], "a step that expects the refusal")
+		XCTAssertEqual(try warnings(#"[ \#(detail), { "perform": { "action": "start" }, "expect": [ { "route": "record" } ] } ]"#), [])
+		// Without a catalog nothing says what an action can land on.
+		XCTAssertEqual(try warnings(#"[ \#(detail), { "goto": "record" } ]"#, map: .empty), [])
+		let alsoDirect = NavigationMap(routes: [
+			RouteDeclaration(route: "home", summary: "", actions: [ActionSpec("open", summary: "", outcomes: [.route("drawer"), .stays])]),
+			RouteDeclaration(route: "menu", summary: "", actions: [ActionSpec("open", summary: "", outcomes: [.route("drawer")])]),
+			RouteDeclaration(route: "drawer", summary: "", actions: [])
+		])
+		XCTAssertEqual(try warnings(#"[ { "goto": "drawer" } ]"#, map: alsoDirect), [], "from menu, goto can take 'open' as it stands")
+		XCTAssertEqual(try warnings(#"[ { "expect": [ { "route": "home" } ] }, { "goto": "drawer" } ]"#, map: alsoDirect).count, 1,
+			"staying is a second target")
+	}
+
 	/// A `goto` filled in at run time can land anywhere: neither its expectation nor the next step is
 	/// judged against where the app was. A `wait route` filled in at run time moves nothing, so the
 	/// next step is still judged against the routes the app could be on.

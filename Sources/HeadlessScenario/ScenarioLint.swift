@@ -68,8 +68,11 @@ package enum ScenarioLint {
 	///   with it.
 	/// - a last step that acts (`perform`, `openURL`) and neither expects nor captures: nothing
 	///   after it reads what it did.
-	package static func warnings(in scenario: Scenario, document: JSONValue? = nil) -> [String] {
+	/// - with a catalog in `map`, what ``ActionLint/warnings(in:map:)`` finds: a `goto` that only
+	///   an action with several targets can take.
+	package static func warnings(in scenario: Scenario, document: JSONValue? = nil, map: NavigationMap = .empty) -> [String] {
 		var warnings: [String] = []
+		let actions = ActionLint.warnings(in: scenario, map: map)
 		for (phase, steps) in [("steps", scenario.steps), ("teardown", scenario.teardown)] {
 			let written = document?.objectValue?[phase]?.arrayValue ?? []
 			for (index, step) in steps.enumerated() {
@@ -81,6 +84,9 @@ package enum ScenarioLint {
 					warnings.append("\(location): the step has no command, no expect and no capture: it does nothing")
 				} else if assertsNothing, phase == "steps", index == steps.count - 1, step.perform != nil || step.openURL != nil {
 					warnings.append("\(location): the scenario ends on a step that nothing checks: add an expect, or a step that reads what it did")
+				}
+				if phase == "steps" {
+					warnings += actions[index].map { "\(location): \($0)" }
 				}
 			}
 		}
