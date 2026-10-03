@@ -19,13 +19,26 @@ package enum ActionLint {
 	/// Each step's failures, without its location, one array per step: `steps` then `teardown`.
 	/// Nothing without a catalog: the map then says nothing about actions.
 	package static func failures(in scenario: Scenario, map: NavigationMap) -> (steps: [[String]], teardown: [[String]]) {
+		let checked = check(scenario, map: map)
+		return (checked.steps, checked.teardown)
+	}
+
+	/// Each step's warnings, without its location, one array per step of `steps`: what the catalog
+	/// allows and the run may still refuse. Today one: a `goto` that only an action with several
+	/// targets can take (``Lint/gotoWarnings(_:starts:)``). Nothing without a catalog.
+	package static func warnings(in scenario: Scenario, map: NavigationMap) -> [[String]] {
+		check(scenario, map: map).warnings
+	}
+
+	private static func check(_ scenario: Scenario, map: NavigationMap) -> (steps: [[String]], teardown: [[String]], warnings: [[String]]) {
 		guard map.hasCatalog else {
-			return (scenario.steps.map { _ in [] }, scenario.teardown.map { _ in [] })
+			return (scenario.steps.map { _ in [] }, scenario.teardown.map { _ in [] }, scenario.steps.map { _ in [] })
 		}
 		let lint = Lint(map: map)
 		// Per installation; absent is every route, as at the start of the scenario.
 		var candidates: [String: Set<Route>] = [:]
 		var steps: [[String]] = []
+		var warnings: [[String]] = []
 		for step in scenario.steps {
 			let installation = try? scenario.installation(for: step, label: "")
 			let starts = installation.flatMap { candidates[$0] } ?? lint.everyRoute
@@ -34,6 +47,8 @@ package enum ActionLint {
 				failures += lint.startDependent(step, starts: starts, catalogWideFailed: failures.isEmpty == false)
 			}
 			steps.append(failures)
+			// A step that fails is fixed first, and one that may fail on purpose is left alone.
+			warnings.append(failures.isEmpty && isUnconditional(step) ? lint.gotoWarnings(step, starts: starts) : [])
 			if let installation {
 				// A step that fails here cannot pass, so what it expects says nothing about where the
 				// app is next: judged from there, one mistake would be reported again on every later step.
@@ -41,7 +56,7 @@ package enum ActionLint {
 			}
 		}
 		// The teardown runs from wherever the steps stopped: only the catalog-wide checks apply.
-		return (steps, scenario.teardown.map(lint.catalogWide))
+		return (steps, scenario.teardown.map(lint.catalogWide), warnings)
 	}
 
 	/// Whether the step's outcome is known to be a success when the run goes on: no `unless`, not
@@ -139,6 +154,26 @@ package enum ActionLint {
 			return expectedRoutes(of: step).filter { starts.contains($0) == false }.map {
 				"expect route '\($0)' cannot hold: the app can only be on \(list(starts)) here"
 			}
+		}
+
+		/// A `goto` the catalog allows that the run refuses unless the live screen narrows an action:
+		/// every action on the routes it can leave by that can land on the target can land elsewhere
+		/// too, and `goto` takes only an action whose one target is the route (`unreachable`
+		/// otherwise). A refinement (`narrowedTo:`) is live, in the adapter, and neither a scenario nor
+		/// a map file shows it, so this is a warning, never a failure.
+		func gotoWarnings(_ step: Step, starts: Set<Route>) -> [String] {
+			guard let goto = step.goto, let target = literal(goto.rawValue) else { return [] }
+			let origins = gotoOrigins(target, from: starts)
+			var several: Set<String> = []
+			for origin in origins {
+				for entry in gotoEntries(target, from: origin, takenOnly: true) {
+					guard Set((entry.outcomes ?? []).map { $0.target(from: origin) }) != [target] else { return [] }
+					several.insert(entry.name)
+				}
+			}
+			guard several.isEmpty == false else { return [] }
+			let names = several.sorted().map { "'\($0)'" }.joined(separator: ", ")
+			return ["goto '\(target)' can only take \(names), which can also land elsewhere: goto takes it only while the screen narrows it to '\(target)' (narrowedTo:), and is refused as unreachable otherwise; narrow it in the adapter, or use perform"]
 		}
 
 		/// Where the app can be after `step`, from `starts`, before its own moves are added. Every

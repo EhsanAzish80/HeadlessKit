@@ -422,8 +422,8 @@ key on a step (`steps[6]: bestEffort is only allowed in teardown`). Only a file 
 
 `--lint` also prints **warnings**, which never fail the check, for a file that passes it: a step
 whose `expect` is written out and empty (`"expect": []`), a step with no command, no `expect` and
-no `capture`, and a last step that acts (`perform`, `openURL`) while nothing reads what it did.
-Each is `   warning: steps[0]: expect is empty, so the step asserts nothing: …` under its file,
+no `capture`, a last step that acts (`perform`, `openURL`) while nothing reads what it did, and,
+with a catalog, a `goto` that only an action with several targets can take (below). Each is `   warning: steps[0]: expect is empty, so the step asserts nothing: …` under its file,
 and the summary ends with their count: `All 3 scenario(s) passed the check. 1 warning.` A step
 that only moves the app along (a `perform` or a `goto` before the step that expects) is not
 warned about.
@@ -469,7 +469,11 @@ Not checked: an action name that contains `${…}`; a value that contains `${…
 present and is left to the run (argument names are never substituted); and every step that
 expects an `error`, which may test a refusal on purpose. What depends on the run (substituted
 values, an action's `narrowedTo:`, the app's own timing) is checked by the app when the step
-runs. In an app whose routes mostly declare app moves, such as a prompt that can appear over any
+runs. One case is warned of instead: a start-dependent `goto` whose every way there, from the
+routes it can leave by, is an action that can also land elsewhere. `goto` takes only an action
+with the one target, so the run refuses it as `unreachable` unless the screen narrows the action
+with `narrowedTo:`: `warning: steps[1]: goto 'record' can only take 'start', which can also land
+elsewhere: …`. In an app whose routes mostly declare app moves, such as a prompt that can appear over any
 screen, the start-dependent checks rarely fire; the catalog-wide ones still do.
 
 ```

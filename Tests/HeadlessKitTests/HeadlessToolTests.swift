@@ -956,6 +956,67 @@ final class HeadlessQuietBuildTests: XCTestCase {
 		XCTAssertEqual(verbose.lines, [], "and announces nothing")
 	}
 
+	/// A package checkout in the build's own derived data that something rewrote is named before
+	/// the build, by `build` and by `test`; a clean one, and a directory without its own `.git`,
+	/// are not. The checkouts are real git repositories, read by real git.
+	func testABuildWarnsOfModifiedPackageCheckoutsFirst() async throws {
+		let checkouts = directory.appendingPathComponent("dd/SourcePackages/checkouts", isDirectory: true)
+		func git(_ arguments: String..., in checkout: URL) throws {
+			_ = try SystemProcesses().run(executable: "/usr/bin/git", arguments: ["-C", checkout.path] + arguments)
+		}
+		for name in ["Clean", "Rewritten"] {
+			let checkout = checkouts.appendingPathComponent(name, isDirectory: true)
+			try FileManager.default.createDirectory(at: checkout, withIntermediateDirectories: true)
+			try Data("let a = 1\n".utf8).write(to: checkout.appendingPathComponent("A.swift"))
+			try Data("let b = 1\n".utf8).write(to: checkout.appendingPathComponent("B.swift"))
+			try git("init", "-q", in: checkout)
+			try git("add", ".", in: checkout)
+			try git("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x", in: checkout)
+		}
+		try Data("let a = 2\n".utf8).write(to: checkouts.appendingPathComponent("Rewritten/A.swift"))
+		try Data("let b = 2\n".utf8).write(to: checkouts.appendingPathComponent("Rewritten/B.swift"))
+		try Data("untracked\n".utf8).write(to: checkouts.appendingPathComponent("Clean/New.swift"))
+		// Not a checkout of its own: git would read an enclosing repository.
+		try FileManager.default.createDirectory(at: checkouts.appendingPathComponent("NoGit"), withIntermediateDirectories: true)
+		try write(#"{ "app": "App.app", "build": ["sh", "-c", "echo built", "-derivedDataPath", "dd"] }"#)
+		let scenario = try writeScenario()
+		let project = try HeadlessProjectFile.load(from: directory)
+		let warning = "warning: the package checkout Rewritten has 2 modified files, which the build uses as they are: "
+			+ "a build phase may have rewritten the checkout (a lint or format step such as `swiftlint --fix` that does not exclude \(checkouts.standardizedFileURL.path)). "
+			+ "`git -C \(checkouts.appendingPathComponent("Rewritten").standardizedFileURL.path) status` lists the changes; "
+			+ "`git -C \(checkouts.appendingPathComponent("Rewritten").standardizedFileURL.path) checkout .` undoes them"
+		func environment(_ output: OutputLines) -> HeadlessToolEnvironment {
+			// git for real; anything else is the simulator's, which this test does not need.
+			var environment = HeadlessToolEnvironment(processes: FakeProcesses { arguments in
+				arguments.first == "-C" ? try SystemProcesses().run(executable: "/usr/bin/git", arguments: arguments) : deviceList([])
+			}, isProcessRunning: { _ in true }, write: output.write)
+			environment.scenarioLauncher = FakeLauncher()
+			return environment
+		}
+
+		let built = OutputLines()
+		_ = try await capturingStandardOutput {
+			try await HeadlessTool.run(["build"], project: project, environment: environment(built))
+		}
+		XCTAssertEqual(built.lines, [warning])
+
+		let tested = OutputLines()
+		_ = try await capturingStandardOutput {
+			try await HeadlessTool.run(["test", scenario], project: project, environment: environment(tested))
+		}
+		let building = try XCTUnwrap(tested.lines.firstIndex(of: "Building…"), "\(tested.lines)")
+		XCTAssertEqual(tested.lines.filter { $0.hasPrefix("warning:") }, [warning])
+		XCTAssertEqual(tested.lines.firstIndex(of: warning), building - 1, "just before the build")
+
+		// The cloned packages' own directory, when the build names one, is where the checkouts are.
+		XCTAssertEqual(
+			HeadlessProjectFile.checkoutsDirectory(of: ["xcodebuild", "-derivedDataPath", "dd", "-clonedSourcePackagesDirPath", "/tmp/sp"], in: directory)?.path,
+			"/tmp/sp/checkouts"
+		)
+		XCTAssertNil(HeadlessProjectFile.checkoutsDirectory(of: ["xcodebuild", "build"], in: directory), "Xcode's shared DerivedData is not the tool's")
+		XCTAssertNil(HeadlessProjectFile.checkoutsDirectory(of: ["xcodebuild", "-derivedDataPath"], in: directory))
+	}
+
 	func testTestPrintsTheWholeBuildOutputWhenTheBuildFails() async throws {
 		try write(#"{ "app": "App.app", "build": ["sh", "-c", "echo build-says-out; echo build-says-err >&2; exit 3"] }"#)
 		let scenario = try writeScenario()
@@ -3535,6 +3596,32 @@ extension HeadlessSimulatorTests {
 			"✓ empty",
 			"   warning: steps[0]: expect is empty, so the step asserts nothing: say what must hold, or leave expect out",
 			#"Route and action checks skipped: no navigation map is configured (headless.json "map")."#,
+			"All 1 scenario(s) passed the check. 1 warning."
+		])
+	}
+
+	/// `--lint` reads the configured map's catalog for its warnings too: a `goto` only an action
+	/// with two targets can take passes the check, with a warning.
+	func testLintWarnsOnAGotoOnlyAnActionWithTwoTargetsCanTake() async throws {
+		let map = NavigationMap(routes: [
+			RouteDeclaration(route: "home", summary: "", actions: [ActionSpec("open", summary: "", outcomes: [.route("detail"), .route("denied")])]),
+			RouteDeclaration(route: "detail", summary: "", actions: []),
+			RouteDeclaration(route: "denied", summary: "", actions: [])
+		])
+		let mapFile = directory.appendingPathComponent("map.json")
+		try HeadlessCoding.makeEncoder().encode(map).write(to: mapFile)
+		let file = directory.appendingPathComponent("open.json")
+		try Data(#"""
+		{ "schemaVersion": 1, "name": "open", "installations": { "a": {} },
+		  "steps": [ { "expect": [ { "route": "home" } ] }, { "goto": "detail", "expect": [ { "route": "detail" } ] } ] }
+		"""#.utf8).write(to: file)
+		let output = OutputLines()
+		var project = ToolTestProject(app: directory)
+		project.navigationMap = mapFile
+		try await HeadlessTool.run(["test", "--lint", file.path], project: project, environment: environment(FakeProcesses(), output))
+		XCTAssertEqual(output.lines, [
+			"✓ open",
+			"   warning: steps[1]: goto 'detail' can only take 'open', which can also land elsewhere: goto takes it only while the screen narrows it to 'detail' (narrowedTo:), and is refused as unreachable otherwise; narrow it in the adapter, or use perform",
 			"All 1 scenario(s) passed the check. 1 warning."
 		])
 	}

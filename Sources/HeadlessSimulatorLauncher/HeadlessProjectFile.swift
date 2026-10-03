@@ -167,6 +167,47 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		}
 	}
 
+	/// One warning per package checkout of the build's own that has modified files, before the build
+	/// uses them: an app's lint or format build phase run over every source it can see (`swiftlint
+	/// --fix`) rewrites the packages' checkouts too. The build then compiles what was rewritten.
+	///
+	/// The build's own checkouts are `checkouts` in the directory the "build" argv names with
+	/// `-clonedSourcePackagesDirPath`, else in `SourcePackages` of its `-derivedDataPath`; one that
+	/// names neither uses Xcode's shared DerivedData, which is not the tool's to read. A checkout is
+	/// modified when `git status` lists a tracked file as changed; one without its own `.git` is
+	/// passed over, since git would read an enclosing repository, and so is one git cannot read.
+	func modifiedCheckoutWarnings(processes: any ProcessRunning) -> [String] {
+		guard let checkouts = buildCommand.flatMap({ Self.checkoutsDirectory(of: $0, in: directory) }),
+			  let entries = try? FileManager.default.contentsOfDirectory(at: checkouts, includingPropertiesForKeys: nil) else { return [] }
+		// Named under `checkouts` as the build command spells it: the listing resolves symlinks.
+		let names = entries.map(\.lastPathComponent).sorted()
+		return names.map { checkouts.appendingPathComponent($0, isDirectory: true) }.compactMap { checkout in
+			guard FileManager.default.fileExists(atPath: checkout.appendingPathComponent(".git").path),
+				  let status = try? processes.run(executable: "/usr/bin/git", arguments: ["-C", checkout.path, "status", "--porcelain", "--untracked-files=no"]) else { return nil }
+			let files = String(decoding: status, as: UTF8.self).split(whereSeparator: \.isNewline).count
+			guard files > 0 else { return nil }
+			return "warning: the package checkout \(checkout.lastPathComponent) has \(files) modified file\(files == 1 ? ", which the build uses as it is" : "s, which the build uses as they are"): "
+				+ "a build phase may have rewritten the checkout (a lint or format step such as `swiftlint --fix` that does not exclude \(checkouts.path)). "
+				+ "`git -C \(checkout.path) status` lists the changes; `git -C \(checkout.path) checkout .` undoes them"
+		}
+	}
+
+	/// Where the build command keeps its package checkouts: the `-clonedSourcePackagesDirPath`
+	/// directory's `checkouts`, else `SourcePackages/checkouts` in the `-derivedDataPath`, each
+	/// relative to `directory`; nil when it names neither.
+	static func checkoutsDirectory(of command: [String], in directory: URL) -> URL? {
+		func value(of option: String) -> String? {
+			command.firstIndex(of: option).flatMap { command.index(after: $0) < command.endIndex ? command[command.index(after: $0)] : nil }
+		}
+		if let cloned = value(of: "-clonedSourcePackagesDirPath") {
+			return URL(fileURLWithPath: cloned, relativeTo: directory).appendingPathComponent("checkouts", isDirectory: true).standardizedFileURL
+		}
+		if let derived = value(of: "-derivedDataPath") {
+			return URL(fileURLWithPath: derived, relativeTo: directory).appendingPathComponent("SourcePackages/checkouts", isDirectory: true).standardizedFileURL
+		}
+		return nil
+	}
+
 	struct BuildFailed: Error, CustomStringConvertible {
 		let status: Int32
 		var description: String { "build failed with exit code \(status)" }
