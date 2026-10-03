@@ -4,7 +4,7 @@ This project follows [Semantic Versioning](https://semver.org). From 1.0.0 on, o
 version breaks the Swift API. The wire protocol has its own version, `HeadlessProtocol.version`:
 every 1.x release speaks version 1.
 
-## 1.3.0 (unreleased)
+## 1.3.0 (2026-10-03)
 
 Follow-ups from the blind re-adoptions of 1.2.0 (aiarcheology#1026). No breaking change; wire
 protocol version 1.
