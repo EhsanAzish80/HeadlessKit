@@ -15,8 +15,9 @@ protocol version 1.
   `animate(withDuration:animations:completion:)`,
   `animate(withDuration:delay:options:animations:completion:)`, the
   `usingSpringWithDamping:initialSpringVelocity:` spring and
-  `transition(with:duration:options:animations:completion:)`, with their labels and defaults,
-  each animation counted until its completion has run. `HeadlessUIKit.settle`, and with it the
+  `transition(with:duration:options:animations:completion:)`, with their labels and defaults and
+  a non-escaping animations block (as `UIView` from the iOS 27.2 SDK on), each animation counted
+  until its completion has run. `HeadlessUIKit.settle`, and with it the
   live views' default settle, now also waits until no counted animation runs, within its
   timeout; a chain started in a completion is never read as idle. The app reaches the type
   through one alias of its own that is `UIView` in Release (`#if DEBUG … typealias CountedView =

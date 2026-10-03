@@ -389,6 +389,11 @@ The count falls only after the completion has run, so a chain (the next animatio
 completion) never reads as idle between two links. `settle` waits until the count is 0, within
 its `timeout`.
 
+The animations block is non-escaping, as `UIView` takes it from the iOS 27.2 SDK on: there a call
+site compiles the same against both names, implicit `self` and a forwarded non-escaping closure
+included. An earlier SDK's `UIView` takes it escaping, so there a call site that relies on implicit
+`self` builds in Debug and fails in Release: write `self.`.
+
 The kit is not in a Release build, so the app names the type once, through an alias that is
 `UIView` itself in Release:
 
