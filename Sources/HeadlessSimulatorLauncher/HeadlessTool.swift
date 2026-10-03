@@ -163,15 +163,19 @@ public enum HeadlessTool {
 		/// The project's build, with installation `a`'s simulator as the destination, resolved only
 		/// when the build asks for it.
 		private func build() async throws {
-			warnOfModifiedCheckouts()
-			try await project.build(destination: { try simulator("a").buildDestination() })
+			guard let file = project as? HeadlessProjectFile else {
+				return try await project.build(destination: { try simulator("a").buildDestination() })
+			}
+			try file.runBuild(try await resolvedCheckingCheckouts(file), output: nil)
 		}
 
-		/// Before a `headless.json` build: a line for each of its package checkouts that was modified
-		/// (`HeadlessProjectFile.modifiedCheckoutWarnings`). Never a failure.
-		private func warnOfModifiedCheckouts() {
-			guard let file = project as? HeadlessProjectFile else { return }
-			file.modifiedCheckoutWarnings(processes: environment.processes).forEach(write)
+		/// A `headless.json` build's argv, its destination resolved once, after a line for each of the
+		/// package checkouts it builds from that was modified (`HeadlessProjectFile.modifiedCheckoutWarnings`).
+		/// The look never fails or holds up the build beyond its budget.
+		private func resolvedCheckingCheckouts(_ file: HeadlessProjectFile) async throws -> [String] {
+			let arguments = try await file.resolvedBuildCommand(destination: { try simulator("a").buildDestination() })
+			file.modifiedCheckoutWarnings(in: arguments, scan: environment.checkoutScan).forEach(write)
+			return arguments
 		}
 
 		/// `test`'s build. A `headless.json` build is quiet when it succeeds: one line says it runs,
@@ -179,19 +183,18 @@ public enum HeadlessTool {
 		/// other project's `build` is its own code, and prints as it always did.
 		private func buildForTest() async throws {
 			guard let file = project as? HeadlessProjectFile else { return try await build() }
-			warnOfModifiedCheckouts()
+			let arguments = try await resolvedCheckingCheckouts(file)
 			write("Building…")
 			let log = FileManager.default.temporaryDirectory.appendingPathComponent("headless-build-\(UUID().uuidString).log")
 			guard FileManager.default.createFile(atPath: log.path, contents: nil), let output = try? FileHandle(forWritingTo: log) else {
-				// Nowhere to keep the output: let it through. The checkouts were looked at above.
-				return try await project.build(destination: { try simulator("a").buildDestination() })
+				return try file.runBuild(arguments, output: nil) // Nowhere to keep the output: let it through.
 			}
 			defer {
 				try? output.close()
 				try? FileManager.default.removeItem(at: log) // Best-effort cleanup of a temp file.
 			}
 			do {
-				try await file.build(destination: { try simulator("a").buildDestination() }, output: output)
+				try file.runBuild(arguments, output: output)
 			} catch {
 				let text = ((try? String(decoding: Data(contentsOf: log), as: UTF8.self)) ?? "").trimmingCharacters(in: .newlines)
 				if text.isEmpty == false { write(text) }

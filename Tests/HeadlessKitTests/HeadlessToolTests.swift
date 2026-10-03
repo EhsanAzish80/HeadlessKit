@@ -956,11 +956,9 @@ final class HeadlessQuietBuildTests: XCTestCase {
 		XCTAssertEqual(verbose.lines, [], "and announces nothing")
 	}
 
-	/// A package checkout in the build's own derived data that something rewrote is named before
-	/// the build, by `build` and by `test`; a clean one, and a directory without its own `.git`,
-	/// are not. The checkouts are real git repositories, read by real git.
-	func testABuildWarnsOfModifiedPackageCheckoutsFirst() async throws {
-		let checkouts = directory.appendingPathComponent("dd/SourcePackages/checkouts", isDirectory: true)
+	/// Real git repositories under `checkouts`: `Clean` (one untracked file, which does not count),
+	/// `Rewritten` (two tracked files changed), and `NoGit`, not a checkout of its own.
+	private func plantCheckouts(in checkouts: URL) throws {
 		func git(_ arguments: String..., in checkout: URL) throws {
 			_ = try SystemProcesses().run(executable: "/usr/bin/git", arguments: ["-C", checkout.path] + arguments)
 		}
@@ -978,18 +976,28 @@ final class HeadlessQuietBuildTests: XCTestCase {
 		try Data("untracked\n".utf8).write(to: checkouts.appendingPathComponent("Clean/New.swift"))
 		// Not a checkout of its own: git would read an enclosing repository.
 		try FileManager.default.createDirectory(at: checkouts.appendingPathComponent("NoGit"), withIntermediateDirectories: true)
+	}
+
+	/// The warning for `plantCheckouts`' `Rewritten`.
+	private func rewrittenWarning(in checkouts: URL) -> String {
+		let checkout = checkouts.appendingPathComponent("Rewritten").standardizedFileURL.path
+		return "warning: the package checkout Rewritten has 2 modified files, which the build uses as they are: "
+			+ "a build phase may have rewritten the checkout (a lint or format step such as `swiftlint --fix` that does not exclude \(checkouts.standardizedFileURL.path)). "
+			+ "`git -C \(checkout) status` lists the changes; `git -C \(checkout) checkout .` undoes them"
+	}
+
+	/// A package checkout in the build's own derived data that something rewrote is named before
+	/// the build, by `build` and by `test`; a clean one, and a directory without its own `.git`,
+	/// are not. The checkouts are real git repositories, read by real git.
+	func testABuildWarnsOfModifiedPackageCheckoutsFirst() async throws {
+		let checkouts = directory.appendingPathComponent("dd/SourcePackages/checkouts", isDirectory: true)
+		try plantCheckouts(in: checkouts)
 		try write(#"{ "app": "App.app", "build": ["sh", "-c", "echo built", "-derivedDataPath", "dd"] }"#)
 		let scenario = try writeScenario()
 		let project = try HeadlessProjectFile.load(from: directory)
-		let warning = "warning: the package checkout Rewritten has 2 modified files, which the build uses as they are: "
-			+ "a build phase may have rewritten the checkout (a lint or format step such as `swiftlint --fix` that does not exclude \(checkouts.standardizedFileURL.path)). "
-			+ "`git -C \(checkouts.appendingPathComponent("Rewritten").standardizedFileURL.path) status` lists the changes; "
-			+ "`git -C \(checkouts.appendingPathComponent("Rewritten").standardizedFileURL.path) checkout .` undoes them"
+		let warning = rewrittenWarning(in: checkouts)
 		func environment(_ output: OutputLines) -> HeadlessToolEnvironment {
-			// git for real; anything else is the simulator's, which this test does not need.
-			var environment = HeadlessToolEnvironment(processes: FakeProcesses { arguments in
-				arguments.first == "-C" ? try SystemProcesses().run(executable: "/usr/bin/git", arguments: arguments) : deviceList([])
-			}, isProcessRunning: { _ in true }, write: output.write)
+			var environment = HeadlessToolEnvironment(processes: FakeProcesses { _ in deviceList([]) }, isProcessRunning: { _ in true }, write: output.write)
 			environment.scenarioLauncher = FakeLauncher()
 			return environment
 		}
@@ -1015,6 +1023,54 @@ final class HeadlessQuietBuildTests: XCTestCase {
 		)
 		XCTAssertNil(HeadlessProjectFile.checkoutsDirectory(of: ["xcodebuild", "build"], in: directory), "Xcode's shared DerivedData is not the tool's")
 		XCTAssertNil(HeadlessProjectFile.checkoutsDirectory(of: ["xcodebuild", "-derivedDataPath"], in: directory))
+	}
+
+	/// The scan reads the argv the build runs: a `-derivedDataPath` that names `{destination}` is
+	/// looked at under the device's UDID, and the destination is resolved once for both.
+	func testTheCheckoutScanReadsTheBuildsResolvedArguments() async throws {
+		let checkouts = directory.appendingPathComponent(".build/U-1/SourcePackages/checkouts", isDirectory: true)
+		try plantCheckouts(in: checkouts)
+		try write(#"{ "app": "App.app", "build": ["sh", "-c", "echo built", "-derivedDataPath", ".build/{destination}"] }"#)
+		let project = try HeadlessProjectFile.load(from: directory)
+		let processes = FakeProcesses { arguments in
+			arguments.dropFirst().first == "list" ? deviceList([("headless-a", "U-1")]) : Data()
+		}
+		let output = OutputLines()
+		let shown = try await capturingStandardOutput {
+			try await HeadlessTool.run(["build"], project: project, environment: HeadlessToolEnvironment(processes: processes, isProcessRunning: { _ in true }, write: output.write))
+		}
+		XCTAssertEqual(output.lines, [rewrittenWarning(in: checkouts)])
+		XCTAssertTrue(shown.contains("built"), "the build ran: \(shown)")
+		XCTAssertEqual(processes.simctl.filter { $0.first == "list" }.count, 1, "the destination, resolved once: \(processes.simctl)")
+	}
+
+	/// A `git` that does not answer holds the build up for the scan's budget only: it is
+	/// terminated, the build goes ahead, and a line says what was not looked at. It is asked with
+	/// `--no-optional-locks`. The stand-in is a script that records its arguments and sleeps.
+	func testTheCheckoutScanHasABudgetAndNeverStopsTheBuild() async throws {
+		let checkouts = directory.appendingPathComponent("dd/SourcePackages/checkouts", isDirectory: true)
+		try plantCheckouts(in: checkouts)
+		let stalled = directory.appendingPathComponent("stalled-git")
+		let pidFile = directory.appendingPathComponent("git.pid")
+		let argumentsFile = directory.appendingPathComponent("git.arguments")
+		try Data("#!/bin/sh\necho \"$@\" > '\(argumentsFile.path)'\necho $$ > '\(pidFile.path)'\nexec sleep 30\n".utf8).write(to: stalled)
+		try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stalled.path)
+		try write(#"{ "app": "App.app", "build": ["sh", "-c", "echo built", "-derivedDataPath", "dd"] }"#)
+		let project = try HeadlessProjectFile.load(from: directory)
+		let output = OutputLines()
+		var environment = HeadlessToolEnvironment(processes: FakeProcesses { _ in deviceList([]) }, isProcessRunning: { _ in true }, write: output.write)
+		environment.checkoutScan = CheckoutScan(git: stalled.path, budget: .milliseconds(300))
+		let clock = ContinuousClock()
+		let started = clock.now
+		let shown = try await capturingStandardOutput {
+			try await HeadlessTool.run(["build"], project: project, environment: environment)
+		}
+		XCTAssertLessThan(clock.now - started, .seconds(5), "the build did not wait for git")
+		XCTAssertTrue(shown.contains("built"), "the build ran: \(shown)")
+		XCTAssertEqual(output.lines, ["warning: 3 of 3 package checkouts in \(checkouts.standardizedFileURL.path) were not looked at for modified files within 0.3 seconds; the build goes ahead"])
+		let pid = try XCTUnwrap(Int32(String(decoding: Data(contentsOf: pidFile), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
+		XCTAssertTrue(kill(pid, 0) != 0 && errno == ESRCH, "the overdue git was terminated")
+		XCTAssertTrue(String(decoding: try Data(contentsOf: argumentsFile), as: UTF8.self).hasPrefix("--no-optional-locks -C "))
 	}
 
 	func testTestPrintsTheWholeBuildOutputWhenTheBuildFails() async throws {

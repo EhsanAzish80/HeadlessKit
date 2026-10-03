@@ -34,6 +34,8 @@ struct HeadlessToolEnvironment: Sendable {
 	var write: @Sendable (String) -> Void
 	/// The pause between attempts of a `simctl` step a freshly erased device may fail.
 	var settlingDelay: Duration = .seconds(2)
+	/// The look for modified package checkouts before a `headless.json` build, and its budget.
+	var checkoutScan = CheckoutScan()
 	/// Runs `test`'s scenarios instead of the simulators, for tests.
 	var scenarioLauncher: (any InstallationLauncher)?
 	/// One line of standard error: a note that must not join a command's output on stdout.

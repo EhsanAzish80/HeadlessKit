@@ -31,7 +31,10 @@ protocol version 1.
   map with a catalog.
 - **`headless build` and `test` warn before building** when a package checkout under the build
   command's `-derivedDataPath` (or `-clonedSourcePackagesDirPath`) has modified tracked files,
-  as an app's `swiftlint --fix` phase left about 80 in one adoption. The build goes ahead.
+  as an app's `swiftlint --fix` phase left about 80 in one adoption. The path is read from the
+  argv the build runs, `{destination}` resolved. The look (`git --no-optional-locks status`) has
+  2 s in all: a `git` still running then is terminated, a line says what was not looked at, and
+  the build goes ahead, as it does after any warning.
 
 **Docs**
 

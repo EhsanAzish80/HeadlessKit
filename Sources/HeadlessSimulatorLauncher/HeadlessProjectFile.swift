@@ -145,11 +145,21 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 	/// `output` instead of passed through, when one is given: `test` keeps a build that succeeds
 	/// quiet. A file's handle, never a pipe: nothing reads it while the build runs.
 	func build(destination: () async throws -> String, output: FileHandle?) async throws {
+		try runBuild(try await resolvedBuildCommand(destination: destination), output: output)
+	}
+
+	/// The "build" argv with every "{destination}" replaced: `destination` is asked for only when
+	/// an element names it, and once. What the build runs and what the checkout scan reads.
+	func resolvedBuildCommand(destination: () async throws -> String) async throws -> [String] {
 		guard let buildCommand else {
 			throw HeadlessUsageError("no build is configured; add \"build\" to \(Self.fileName), or build the app yourself and run `\(invocation) test --no-build`")
 		}
 		let usesDestination = buildCommand.contains { $0.contains(Self.destinationPlaceholder) }
-		let arguments = Self.substitute(buildCommand, destination: usesDestination ? try await destination() : "")
+		return Self.substitute(buildCommand, destination: usesDestination ? try await destination() : "")
+	}
+
+	/// Runs `arguments`, a `resolvedBuildCommand(destination:)`, as `build(destination:output:)` does.
+	func runBuild(_ arguments: [String], output: FileHandle?) throws {
 		let task = Process()
 		// `env` finds a bare program name on PATH, as a shell would, without a shell's parsing.
 		task.executableURL = URL(fileURLWithPath: "/usr/bin/env")
@@ -171,25 +181,29 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 	/// uses them: an app's lint or format build phase run over every source it can see (`swiftlint
 	/// --fix`) rewrites the packages' checkouts too. The build then compiles what was rewritten.
 	///
-	/// The build's own checkouts are `checkouts` in the directory the "build" argv names with
-	/// `-clonedSourcePackagesDirPath`, else in `SourcePackages` of its `-derivedDataPath`; one that
-	/// names neither uses Xcode's shared DerivedData, which is not the tool's to read. A checkout is
-	/// modified when `git status` lists a tracked file as changed; one without its own `.git` is
-	/// passed over, since git would read an enclosing repository, and so is one git cannot read.
-	func modifiedCheckoutWarnings(processes: any ProcessRunning) -> [String] {
-		guard let checkouts = buildCommand.flatMap({ Self.checkoutsDirectory(of: $0, in: directory) }),
+	/// `arguments` is the build's argv as it runs (`resolvedBuildCommand(destination:)`). Its own
+	/// checkouts are `checkouts` in the directory it names with `-clonedSourcePackagesDirPath`, else
+	/// in `SourcePackages` of its `-derivedDataPath`; one that names neither uses Xcode's shared
+	/// DerivedData, which is not the tool's to read. A checkout is modified when `git status` lists a
+	/// tracked file as changed; one without its own `.git`, or that git cannot read, is passed over.
+	/// The look has `scan`'s budget (`CheckoutScan`); past it, one line says what was not looked at.
+	func modifiedCheckoutWarnings(in arguments: [String], scan: CheckoutScan) -> [String] {
+		guard let checkouts = Self.checkoutsDirectory(of: arguments, in: directory),
 			  let entries = try? FileManager.default.contentsOfDirectory(at: checkouts, includingPropertiesForKeys: nil) else { return [] }
 		// Named under `checkouts` as the build command spells it: the listing resolves symlinks.
 		let names = entries.map(\.lastPathComponent).sorted()
-		return names.map { checkouts.appendingPathComponent($0, isDirectory: true) }.compactMap { checkout in
-			guard FileManager.default.fileExists(atPath: checkout.appendingPathComponent(".git").path),
-				  let status = try? processes.run(executable: "/usr/bin/git", arguments: ["-C", checkout.path, "status", "--porcelain", "--untracked-files=no"]) else { return nil }
-			let files = String(decoding: status, as: UTF8.self).split(whereSeparator: \.isNewline).count
-			guard files > 0 else { return nil }
+		let findings = scan.findings(names.map { checkouts.appendingPathComponent($0, isDirectory: true) })
+		var warnings: [String] = findings.compactMap { checkout, finding in
+			guard case .modified(let files) = finding, files > 0 else { return nil }
 			return "warning: the package checkout \(checkout.lastPathComponent) has \(files) modified file\(files == 1 ? ", which the build uses as it is" : "s, which the build uses as they are"): "
 				+ "a build phase may have rewritten the checkout (a lint or format step such as `swiftlint --fix` that does not exclude \(checkouts.path)). "
 				+ "`git -C \(checkout.path) status` lists the changes; `git -C \(checkout.path) checkout .` undoes them"
 		}
+		let looked = findings.filter { $0.finding != .overdue }.count
+		if looked < names.count {
+			warnings.append("warning: \(names.count - looked) of \(names.count) package checkouts in \(checkouts.path) were not looked at for modified files within \(scan.budget); the build goes ahead")
+		}
+		return warnings
 	}
 
 	/// Where the build command keeps its package checkouts: the `-clonedSourcePackagesDirPath`
