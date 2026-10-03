@@ -10,7 +10,7 @@ carries nothing of the kit.
 | `HeadlessKitTransport` | Network.framework | `HeadlessServer` (loopback JSON Lines) and `HeadlessClient` |
 | `HeadlessScenario` | `HeadlessKit` | Declarative JSON scenarios, `ScenarioRunner` and `HeadlessRouteLint` |
 | `HeadlessKitUI` | SwiftUI | `.headless(when:)` and `HeadlessServerView`: the in-app wiring for a SwiftUI app |
-| `HeadlessKitUIKit` | UIKit | `HeadlessUIKit.serve` and `HeadlessUIKit.settle`: the in-app wiring for a UIKit app |
+| `HeadlessKitUIKit` | UIKit | `HeadlessUIKit.serve`, `HeadlessUIKit.settle` and the counted `HeadlessUIView` animations: the in-app wiring for a UIKit app |
 | `HeadlessSimulatorLauncher` | `HeadlessKitTransport`, `HeadlessScenario` | macOS host library: `HeadlessProject` and `HeadlessTool` drive an app in the Simulator |
 | `headless` (executable) | `HeadlessSimulatorLauncher` | The command line over `headless.json`: build, up, exec, down, reset, test, help |
 
@@ -27,6 +27,13 @@ one status line, so the views do not run and the adapter drives the model; launc
 ([Keep the views](#keep-the-views--headlessviews-live)). A UIKit app keeps its
 views on screen, and the adapter drives the live view controllers: see
 [docs/UIKIT.md](docs/UIKIT.md).
+
+**What adopting costs depends on where the state is.** The adapter reads and drives models. An
+app whose state is in models needs the adapter and little else. An app whose state is all view
+`@State` (loads, search text, navigation paths, query results) must first move it into models the
+views bind to, and that is most of the work: in one such app, about 1,100 lines of state moved for
+14 routes ([When the state is in the views](#when-the-state-is-in-the-views)). Live views do not
+avoid it: the kit still reads only what the adapter reads.
 
 This README gets a SwiftUI app from zero to a passing scenario. Three references hold the detail:
 [docs/API.md](docs/API.md), the adapter API (parameters, errors, wait conditions, the navigation
@@ -94,11 +101,6 @@ struct CounterScreen: HeadlessScreen {
 }
 ```
 
-   **Before the first build, exclude `.build` from every tool of the app that scans or rewrites
-   the repository.** A lint run-script phase sees the package checkouts under `.build/headless`,
-   and one that fixes (`swiftlint --fix`) rewrote about 80 files there in one adoption, the
-   kit's among them.
-
 4. Write a scenario in `HeadlessScenarios/`, say `counter.json`:
 
 ```json
@@ -150,6 +152,12 @@ In an app's Xcode project, with no manifest:
 3. Add `HeadlessKit` and `HeadlessKitUI` to the app target only; in a UIKit app, `HeadlessKit` and
    `HeadlessKitUIKit`. Do not add them to a widget, extension or test target unless that target
    uses them.
+
+**Before the first build, exclude `.build` from every tool of the app that scans or rewrites the
+repository.** A lint run-script phase sees the package checkouts under `.build/headless`, and one
+that fixes (`swiftlint --fix`) rewrote about 80 files there in one adoption, the kit's among them.
+`headless build` and `test` warn before building when a checkout under the build's
+`-derivedDataPath` has modified files.
 
 Every 1.x release keeps the 1.0.0 Swift API ([Versioning](#versioning)), so the range is safe. To
 pin one release exactly, for a reproducible build, write `exact: "<version>"`, or Exact Version in
@@ -548,6 +556,37 @@ adapter reaches it. This section is about SwiftUI: a UIKit app keeps its views
 - **The clock is the dependency adopters skip.** An app that reads `Date()` gives a scenario
   nothing exact to expect: "tomorrow at 3 pm" becomes a regular expression, and the run differs
   at midnight and at a month's end. Give the app one clock that a headless launch pins.
+- **So is randomness.** A shuffled deck or a random opponent move gives a scenario nothing exact
+  to expect. Give the app one generator, and seed it in a headless launch:
+
+  ```swift
+  /// SplitMix64: the same seed, the same numbers, on every run.
+  struct SeededGenerator: RandomNumberGenerator {
+  	private var state: UInt64
+  	init(seed: UInt64) { state = seed }
+  	mutating func next() -> UInt64 {
+  		state &+= 0x9E37_79B9_7F4A_7C15
+  		var z = state
+  		z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+  		z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+  		return z ^ (z >> 31)
+  	}
+  }
+
+  final class Game {
+  	private var random: any RandomNumberGenerator
+  	init(random: any RandomNumberGenerator = SystemRandomNumberGenerator()) { self.random = random }
+  	func deal() -> [Int] { Array(1...52).shuffled(using: &random) }
+  }
+
+  // At the composition root, beside the clock:
+  var game = Game()
+  #if DEBUG
+  if HeadlessLaunch.isRequested { game = Game(random: SeededGenerator(seed: 42)) }
+  #endif
+  ```
+
+  Draw every random value through it, `Int.random(in:using:)` included.
 - **A launch argument substitutes a dependency, never a state.** One that puts the app where no
   user path leads makes scenarios that test the override. Reach the state as a user does, or
   leave it out.

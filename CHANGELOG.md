@@ -4,6 +4,44 @@ This project follows [Semantic Versioning](https://semver.org). From 1.0.0 on, o
 version breaks the Swift API. The wire protocol has its own version, `HeadlessProtocol.version`:
 every 1.x release speaks version 1.
 
+## 1.3.0 (unreleased)
+
+Follow-ups from the blind re-adoptions of 1.2.0 (aiarcheology#1026). No breaking change; wire
+protocol version 1.
+
+**Added**
+
+- **`HeadlessUIView`** in `HeadlessKitUIKit`: `UIView`'s `animate(withDuration:animations:)`,
+  `animate(withDuration:animations:completion:)`,
+  `animate(withDuration:delay:options:animations:completion:)`, the
+  `usingSpringWithDamping:initialSpringVelocity:` spring and
+  `transition(with:duration:options:animations:completion:)`, with their labels and defaults,
+  each animation counted until its completion has run. `HeadlessUIKit.settle`, and with it the
+  live views' default settle, now also waits until no counted animation runs, within its
+  timeout; a chain started in a completion is never read as idle. The app reaches the type
+  through one alias of its own that is `UIView` in Release (`#if DEBUG … typealias CountedView =
+  HeadlessUIView #else typealias CountedView = UIView #endif`), so its call sites need no `#if`
+  and a Release build still carries nothing of the kit. It replaces the recipe in
+  docs/UIKIT.md. `UIKitCounterApp`'s `add` now animates its label in a chain, and its scenario
+  reads the label in the same response.
+- **`test --lint` warns on a `goto` only an action with several targets can take**: the run
+  refuses such a `goto` as `unreachable` unless the screen narrows the action with
+  `narrowedTo:`, which no scenario or map file shows. A warning, never a failure; it needs a
+  map with a catalog.
+- **`headless build` and `test` warn before building** when a package checkout under the build
+  command's `-derivedDataPath` (or `-clonedSourcePackagesDirPath`) has modified tracked files,
+  as an app's `swiftlint --fix` phase left about 80 in one adoption. The build goes ahead.
+
+**Docs**
+
+- The warning to keep lint and format tools out of `.build` moved from Quick start into Install.
+- README: a seeded random number generator beside the clock advice, and, where an adopter
+  decides, what an all-`@State` SwiftUI app costs (about 1,100 lines of state moved for 14
+  routes in one adoption).
+- The "device is still settling" launch retry stays. No readiness signal was found that removes
+  it: waiting for SpringBoard's startup notification left 4 retries in 10 fresh launches,
+  against 6 in 10 without (`SimulatorSettling`).
+
 ## 1.2.0 (2026-10-02)
 
 Library support for the limits the adoptions kept meeting (aiarcheology#1022), and the
