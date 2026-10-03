@@ -70,11 +70,16 @@ final class CounterViewController: UIViewController {
 	}
 
 	/// Adds on the next turn of the main queue, as an app does when its work comes back from
-	/// somewhere else: the tap has returned before the count changes.
+	/// somewhere else: the tap has returned before the count changes. The label fades out, shows
+	/// the new count only once it is gone, and fades back in: a chain of two animations, the second
+	/// started in the first one's completion.
 	@objc private func add() {
 		DispatchQueue.main.async { [self] in
 			counter.increment()
-			render()
+			CountedView.animate(withDuration: 0.15, animations: { self.countLabel.alpha = 0 }) { _ in
+				self.render()
+				CountedView.animate(withDuration: 0.15, delay: 0, options: [.curveEaseOut], animations: { self.countLabel.alpha = 1 })
+			}
 		}
 	}
 

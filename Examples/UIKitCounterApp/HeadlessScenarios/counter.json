@@ -4,7 +4,7 @@
 	"installations": { "a": {} },
 	"steps": [
 		{ "on": "a", "expect": [ { "route": "counter" }, { "equals": { "pointer": "/state/count", "value": 0 } } ] },
-		{ "name": "the tap's main-queue hop has landed in the same response", "on": "a", "perform": { "action": "add" },
+		{ "name": "the tap's main-queue hop and the label's animation chain have landed in the same response", "on": "a", "perform": { "action": "add" },
 			"expect": [ { "equals": { "pointer": "/state/count", "value": 1 } }, { "equals": { "pointer": "/state/label", "value": "1" } } ] },
 		{ "on": "a", "perform": { "action": "add" },
 			"expect": [ { "equals": { "pointer": "/state/count", "value": 2 } } ] },

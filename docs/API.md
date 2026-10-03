@@ -615,7 +615,7 @@ What `.headless` does with the view it is applied to is the launch's choice, `-h
 | `-headlessViews` | The view | The session's `settle` when you pass none |
 |-|-|-|
 | `replaced`, or absent | Discarded: a `HeadlessServerView` stands in its place and nothing of it runs. | None: a response is read as soon as the handler returns. |
-| `live` | Kept and mounted; the server view is behind it, hidden. Its `.task`, `.onAppear` and `.onDisappear` run as the model navigates. | Where there is UIKit (iOS), `HeadlessUIKit.settle()`: until no view controller is in transition, failing with `timeout` after 10 s. On macOS, only `HeadlessWait.mainQueueDrained()`: no transition is observed and there is no timeout. |
+| `live` | Kept and mounted; the server view is behind it, hidden. Its `.task`, `.onAppear` and `.onDisappear` run as the model navigates. | Where there is UIKit (iOS), `HeadlessUIKit.settle()`: until no view controller is in transition and no `HeadlessUIView` animation runs, failing with `timeout` after 10 s. On macOS, only `HeadlessWait.mainQueueDrained()`: no transition is observed and there is no timeout. |
 
 A `settle:` you pass is the session's in both modes. The mode is read only when the modifier's
 `when` is true; `HeadlessServerView` used directly is always the status line. `HeadlessKitUI`
@@ -664,7 +664,8 @@ HeadlessUIKit.serve { try AppHeadless(window: window) }
 | Member | What it does |
 |-|-|
 | `HeadlessUIKit.serve(when:appMoves:endpointFile:onStatus:application:)` | Starts the process's one server when the launch asked for headless mode, keeps it for the process's life, reports `HeadlessStatus` to `onStatus` (by default it prints the line), and honors `HeadlessRefusal`. Its session awaits `settle` after each action's handler. |
-| `HeadlessUIKit.settle(in:timeout:)` | Waits until the blocks already on the main queue have run and no view controller is in transition, on two samples a main-queue turn apart. Throws `timeout` when a controller is still in transition after `timeout`; it cannot pre-empt work that is blocking the main queue. |
+| `HeadlessUIKit.settle(in:timeout:)` | Waits until the blocks already on the main queue have run, no view controller is in transition and no `HeadlessUIView` animation is running, on two samples a main-queue turn apart. Throws `timeout` when one still is after `timeout`; it cannot pre-empt work that is blocking the main queue. |
+| `HeadlessUIView` | `UIView`'s `animate(withDuration:…)` and `transition(with:…)` class methods with their labels and defaults, each animation counted until its completion has run, for `settle`. Reached through an app alias that is `UIView` in Release ([UIKIT.md](UIKIT.md#counted-animations)). |
 
 [UIKIT.md](UIKIT.md) has the full declarations, where to call `serve`, how to derive the route
 from view controllers, what an action calls for each control, and what `settle` does not wait for.
