@@ -13,7 +13,8 @@ Remove private data from logs and scenarios. For security concerns, use the
 
 ## Test a change
 
-Start from `main` on a Mac with Xcode selected. Run these checks from the repository root.
+Create a topic branch from the branch you plan to target. On a Mac with Xcode selected,
+run these checks from the repository root.
 The lint commands check the example scenarios without starting a Simulator.
 
 ```sh
@@ -32,6 +33,9 @@ scripts/check-example.sh UIKitCounterApp --session auto
 ```
 
 ## Open a pull request
+
+Changes to `main` and `develop` go through pull requests. The maintainer
+(`@aiarcheology`) reviews contributions to both branches.
 
 Explain the behavior change and list the checks you ran. Include a regression test for
 a fix and update the [guide](README.md) or relevant reference for a public change.
