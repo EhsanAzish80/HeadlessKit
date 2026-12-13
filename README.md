@@ -1038,6 +1038,8 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
 and target selection. Put `--session <name>`, `--endpoint <file>` or `--device <UDID> <bundle> <port>`
 immediately after the command. `up --session auto` creates a disposable device. Save the returned
 session name and use `down --session <name>` to remove it. `test --session auto` cleans up at exit.
+If your project defines its own `--session` option for `up`, select the Simulator first with
+`up --simulator-session agent-1 --session app-value`.
 
 - `--state <name>` selects the installation for `up`, `open`, `down`, `reset` and commands on a running Simulator app. The default is `a`. Names are
   1 to 40 lowercase letters, digits or `-`.

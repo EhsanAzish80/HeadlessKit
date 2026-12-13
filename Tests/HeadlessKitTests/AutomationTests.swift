@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 import HeadlessKit
 @testable import HeadlessKitTransport
-import HeadlessScenario
+@testable import HeadlessScenario
 @testable import HeadlessSimulatorLauncher
 
 @MainActor
@@ -47,6 +47,73 @@ final class AutomationTests: XCTestCase {
 		try original.shutdown()
 		let own = try XCTUnwrap(original.environment.processes as? FakeProcesses)
 		XCTAssertEqual(own.simctl.filter { $0.first == "delete" }, [["delete", "original"]])
+	}
+
+	func testUnavailableReplacementSurvivesWatchDownAndAutomaticCleanup() async throws {
+		let session = UUID().uuidString.lowercased()
+		let name = "headless-session.\(session).a"
+		let record = FileManager.default.temporaryDirectory.appendingPathComponent("headless-auto-\(session)-a")
+		try Data("original".utf8).write(to: record)
+		defer { try? FileManager.default.removeItem(at: record) }
+		let fake = FakeProcesses { _ in
+			Data(#"{"devices":{"old":[{"name":"\#(name)","udid":"other","state":"Shutdown","isAvailable":false}]}}"#.utf8)
+		}
+		let project = ToolTestProject(app: directory)
+		let env = HeadlessToolEnvironment(session: session, automaticSession: true, processes: fake,
+			isProcessRunning: { _ in true }, write: { _ in }, writeError: { _ in })
+		do {
+			try await HeadlessTool.run(["watch", "--session", session], project: project, environment: env)
+			XCTFail("watch found an unavailable device")
+		} catch is HeadlessUsageError {}
+		try await HeadlessTool.run(["down", "--session", session], project: project, environment: env)
+		try HeadlessSimulator(installation: "a", project: project, environment: env).cleanUpAutomaticDevice()
+		XCTAssertTrue(fake.simctl.allSatisfy { $0 == ["list", "devices", "-j"] }, "\(fake.simctl)")
+		XCTAssertEqual(try String(contentsOf: record, encoding: .utf8), "original")
+	}
+
+	func testCleanupRemovesOnlyTheRecordedUnavailableDevice() throws {
+		let session = UUID().uuidString.lowercased()
+		let name = "headless-session.\(session).a"
+		let record = FileManager.default.temporaryDirectory.appendingPathComponent("headless-auto-\(session)-a")
+		try Data("original".utf8).write(to: record)
+		defer { try? FileManager.default.removeItem(at: record) }
+		let fake = FakeProcesses { _ in
+			Data(#"""
+			{"devices":{"old":[
+				{"name":"\#(name)","udid":"original","state":"Shutdown","isAvailable":false},
+				{"name":"\#(name)","udid":"other","state":"Shutdown","isAvailable":false}
+			]}}
+			"""#.utf8)
+		}
+		let env = HeadlessToolEnvironment(session: session, automaticSession: true, processes: fake,
+			isProcessRunning: { _ in true }, write: { _ in }, writeError: { _ in })
+		let device = try HeadlessSimulator(installation: "a", project: ToolTestProject(app: directory), environment: env)
+		device.cleanUpAutomaticDevice()
+		XCTAssertEqual(fake.simctl, [["list", "devices", "-j"], ["delete", "original"]])
+		XCTAssertFalse(FileManager.default.fileExists(atPath: record.path))
+	}
+
+	func testFailedOwnershipWriteRollsBackNewDevice() throws {
+		let session = UUID().uuidString.lowercased()
+		let record = FileManager.default.temporaryDirectory.appendingPathComponent("headless-auto-\(session)-a")
+		// A directory cannot be replaced by the ownership file's atomic rename.
+		try FileManager.default.createDirectory(at: record, withIntermediateDirectories: false)
+		defer { try? FileManager.default.removeItem(at: record) }
+		let fake = FakeProcesses { args in
+			switch Array(args.prefix(3)) {
+			case ["simctl", "list", "devices"]: return Data(#"{"devices":{}}"#.utf8)
+			case ["simctl", "list", "runtimes"]:
+				return Data(#"{"runtimes":[{"identifier":"r","version":"27","isAvailable":true,"supportedDeviceTypes":[{"identifier":"d","productFamily":"iPhone"}]}]}"#.utf8)
+			case ["xcodebuild", "-version", "-sdk"]: return Data("27".utf8)
+			case ["simctl", "create", "headless-session.\(session).a"]: return Data("NEW".utf8)
+			default: return Data()
+			}
+		}
+		let env = HeadlessToolEnvironment(session: session, automaticSession: true, processes: fake,
+			isProcessRunning: { _ in true }, write: { _ in })
+		let device = try HeadlessSimulator(installation: "a", project: ToolTestProject(app: directory), environment: env)
+		XCTAssertThrowsError(try device.buildDestination())
+		XCTAssertEqual(fake.simctl.last, ["delete", "NEW"])
 	}
 
 	func testResetCannotInterruptAnActiveSession() async throws {
@@ -141,6 +208,45 @@ final class AutomationTests: XCTestCase {
 		XCTAssertEqual(app.counter.count, 6)
 	}
 
+	func testRecordingEscapesLiteralPlaceholders() async throws {
+		let endpoint = try await server.start()
+		let output = directory.appendingPathComponent("literals.json")
+		let recorder = ScenarioRecorder(endpoint: endpoint)
+		defer { try? recorder.cancel() }
+		try recorder.start(include: ["name"])
+		let literal = "customer=${customer} / $${env:TEST} / ${env:TEST}"
+		_ = try await attached(["exec", "perform", "rename", "name=\(literal)"])
+		_ = try await attached(["exec", "perform", "rename", "name=${customer}"])
+		try recorder.stop(to: output)
+		let scenario = try Scenario.load(contentsOf: output)
+		XCTAssertEqual(ScenarioLint.failures(in: scenario, map: app.navigationMap), [])
+		let substitution = Substitution(variables: ["customer": 42], environment: ["TEST": "replaced"])
+		let names = try scenario.steps.map { try substitution.apply(to: XCTUnwrap($0.perform?.arguments["name"])) }
+		XCTAssertEqual(names, [.string(literal), "${customer}"])
+		_ = try await attached(["run", output.path])
+	}
+
+	func testConcurrentRecordingUpdatesKeepEveryStepAndStopIsFinal() async throws {
+		let endpoint = HeadlessEndpoint(port: 1, token: UUID().uuidString)
+		let recorder = ScenarioRecorder(endpoint: endpoint, directory: directory)
+		try recorder.start(include: ["by"])
+		let response = Response(id: "1", route: "home", state: [:], actions: [], context: [:])
+		try await withThrowingTaskGroup(of: Void.self) { group in
+			for i in 0..<32 {
+				group.addTask {
+					try recorder.append(.perform(action: "increment", arguments: ["by": .number(Double(i))]), response: response)
+				}
+			}
+			try await group.waitForAll()
+		}
+		let output = directory.appendingPathComponent("steps.json")
+		try recorder.stop(to: output)
+		let steps = try Scenario.load(contentsOf: output).steps
+		XCTAssertEqual(steps.compactMap { $0.perform?.arguments["by"]?.intValue }.sorted(), Array(0..<32))
+		try recorder.append(.state, response: response)
+		XCTAssertFalse(FileManager.default.fileExists(atPath: recorder.file.path))
+	}
+
 	func testRecordingExcludesValuesAndFailedActionsByDefault() async throws {
 		let endpoint = try await server.start()
 		let recorder = ScenarioRecorder(endpoint: endpoint)
@@ -158,6 +264,18 @@ final class AutomationTests: XCTestCase {
 		XCTAssertFalse(text.contains("private-example"))
 		XCTAssertTrue(text.contains("${env:HEADLESS_STEP_0_ARG_0}"))
 		XCTAssertEqual(try Scenario.load(contentsOf: output).steps.count, 1)
+	}
+
+	func testArtifactsPublishPrivateFilesWithoutChangingSourcePermissions() throws {
+		let input = directory.appendingPathComponent("input")
+		try Data("example".utf8).write(to: input)
+		let manager = FileManager.default
+		try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: input.path)
+		let store = HeadlessArtifacts(directory: directory.appendingPathComponent("shared"))
+		let artifact = try store.file(for: store.store(input))
+		XCTAssertEqual(try manager.attributesOfItem(atPath: artifact.path)[.posixPermissions] as? Int, 0o600)
+		XCTAssertEqual(try manager.attributesOfItem(atPath: input.path)[.posixPermissions] as? Int, 0o644)
+		XCTAssertEqual(try manager.contentsOfDirectory(atPath: store.directory.path), [artifact.lastPathComponent])
 	}
 
 	func testArtifactsRoundTripWithoutJSONOrOverwriting() async throws {
@@ -201,6 +319,31 @@ final class AutomationTests: XCTestCase {
 		XCTAssertEqual(scenario?.value(at: "/result/isError"), false)
 		let failed = await mcp.reply(#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"headless_navigate","arguments":{"route":"missing"}}}"#)
 		XCTAssertEqual(failed?.value(at: "/result/isError"), true)
+	}
+
+	func testProjectSessionOptionRequiresExplicitSimulatorSelection() async throws {
+		let options = [HeadlessUpOption("session", help: "App session") { _, _ in }]
+		for words in [["up", "--session", "worker"], ["up", "--session=worker"]] {
+			XCTAssertThrowsError(try TargetOptions(words, upOptions: options)) { error in
+				XCTAssertTrue(String(describing: error).contains("--simulator-session"))
+			}
+		}
+		let processes = FakeProcesses()
+		let env = HeadlessToolEnvironment(processes: processes, isProcessRunning: { _ in true }, write: { _ in })
+		let project = ToolTestProject(app: directory, upOptions: options)
+		do {
+			try await HeadlessTool.run(["up", "--state", "b", "--session", "worker"], project: project, environment: env)
+			XCTFail("ambiguous option after --state")
+		} catch let error as HeadlessUsageError {
+			XCTAssertEqual(error.description, TargetOptions.ambiguousSession.description)
+		}
+		XCTAssertTrue(processes.calls.isEmpty)
+		let target = try TargetOptions(["up", "--simulator-session", "worker", "--session", "app"], upOptions: options)
+		XCTAssertEqual(target.session, "worker")
+		XCTAssertEqual(target.arguments, ["up", "--session", "app"])
+		XCTAssertEqual(try HeadlessToolCommand.parse(target.arguments, upOptions: options),
+			.up(installation: "a", appMoves: .oneHop, launchFile: nil, values: ["session": ["app"]]))
+		XCTAssertEqual(try TargetOptions(["exec", "--simulator-session", "worker", "state"]).session, "worker")
 	}
 
 	func testSessionNamesAndExclusiveLeases() throws {

@@ -1230,6 +1230,27 @@ final class HeadlessSimulatorTests: XCTestCase {
 		try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
 	}
 
+	func testInvalidInstallationDoesNotPreventOtherScenariosOrTheirReports() async throws {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		let reports = directory.appendingPathComponent("reports.json")
+		var args = ["test", "--no-build", "--report", reports.path]
+		for (name, installation) in [("invalid", "A"), ("valid", "a")] {
+			let url = directory.appendingPathComponent(name + ".json")
+			let scenario = Scenario(name: name, installations: [installation: Installation()], steps: [Step(expect: [.route("home")])])
+			try JSONEncoder().encode(scenario).write(to: url)
+			args.append(url.path)
+		}
+		do {
+			try await HeadlessTool.run(args, project: ToolTestProject(app: app), environment: environment(processes))
+			XCTFail("the invalid installation passed")
+		} catch is HeadlessTool.Reported {}
+		let results = try JSONDecoder().decode([ScenarioReport].self, from: Data(contentsOf: reports))
+		XCTAssertEqual(results.map(\.scenario), ["invalid", "valid"])
+		XCTAssertTrue(results.first?.setupFailure?.contains("not a usable installation name") == true)
+		XCTAssertEqual(results.last?.passed, true)
+	}
+
 	func testUpKeepsDeviceReplacementMessagesOutOfItsJSON() async throws {
 		let (launch, app) = try await launchingProcesses()
 		try makeApp(app)

@@ -399,6 +399,8 @@ Any string in a command (the `goto` route, the `perform` action and argument val
 condition and argument values, the `openURL` link) or in an expectation's `route`, `notRoute`, `equals` value or
 `matches` pattern may use (an `error` code is compared as written):
 
+- `$${` writes a literal `${`. For example, `$${customer}` sends the text `${customer}`
+  without reading a capture. The recorder escapes included strings automatically.
 - `${name}`: a variable an earlier step captured. A string that is exactly `${name}` takes the
   captured JSON value with its type, so `"value": "${step}"` compares as the number 3; inside a
   longer string it is inserted as text.

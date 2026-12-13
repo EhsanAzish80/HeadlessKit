@@ -17,11 +17,15 @@ struct TargetOptions {
 
 	init(_ words: [String], upOptions: [HeadlessUpOption] = []) throws {
 		arguments = words
-		guard let verb = words.first else { return }
-		if verb == "up", upOptions.contains(where: { "--" + $0.name == words.dropFirst().first }) { return }
-		let usage = HeadlessUsageError("put --session <name>, --endpoint <file> or --device <UDID> <bundle> <forwarded-port> immediately after the command")
-		switch words.dropFirst().first {
-		case "--session":
+		guard let verb = words.first, let first = words.dropFirst().first else { return }
+		let option = first.prefix { $0 != "=" }
+		if verb == "up", upOptions.contains(where: { "--" + $0.name == option }) {
+			if option == "--session" { throw Self.ambiguousSession }
+			return
+		}
+		let usage = HeadlessUsageError("put --session <name>, --simulator-session <name>, --endpoint <file> or --device <UDID> <bundle> <forwarded-port> immediately after the command")
+		switch first {
+		case "--session", "--simulator-session":
 			guard words.count >= 3 else { throw usage }
 			let name = words[2]
 			_ = try HeadlessSimulator.deviceName(for: name, prefix: "")
@@ -45,6 +49,8 @@ struct TargetOptions {
 		default: return
 		}
 	}
+
+	static let ambiguousSession = HeadlessUsageError("this project defines --session. Select the Simulator with --simulator-session <name> first, then pass the project's --session if needed.")
 
 	var attached: Bool { endpoint != nil || device != nil }
 

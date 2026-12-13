@@ -32,6 +32,11 @@ Use a distinct name per agent. A name uses the same letters, digits and hyphens 
 Named sessions keep their data across `down` and `up`. As with the default installation, `reset`
 and `test` erase data. Builds still use the project's configured output directory.
 
+`--simulator-session` is the explicit spelling of `--session` for Simulator selection.
+If a custom project defines an `up` option named `session`, select the Simulator first with
+`up --simulator-session agent-1 --session app-value`. A bare `up --session agent-1` is
+ambiguous in that project and fails before touching a device.
+
 `up --session auto` allocates a unique name. Use it with every subsequent command, including
 `down`, which removes the temporary device after checking its name and recorded UDID.
 `test --session auto` allocates devices for one run and removes them when the run finishes.
@@ -102,7 +107,8 @@ Pass that UUID as a string argument to an action. In the adapter,
 `try HeadlessArtifacts().file(for: id)` locates it. For output, call
 `try HeadlessArtifacts().store(resultURL)` and return the resulting ID. Fetch it with
 `headless download <id> --output ./result.jpg`. Downloads refuse existing files.
-The bytes stay outside JSON. Files remain beside the endpoint until the adapter calls
+The bytes stay outside JSON. The local store stages copies in a private directory and
+publishes them with owner-only read and write permissions. Files remain beside the endpoint until the adapter calls
 `try HeadlessArtifacts().remove(id)` or the installation is erased. For a custom endpoint,
 initialize the store with its parent directory. Use regular files and keep private data out
 of shared artifacts.
@@ -110,6 +116,8 @@ of shared artifacts.
 ## Recording and replay
 
 A recording belongs to the current process's endpoint. Stop it before restarting the app.
+Commands append their steps before releasing control of the app. A file lock serializes
+draft updates across processes. Included strings escape literal placeholder syntax on replay.
 `record cancel` discards it. Successful state, goto, wait and perform commands become steps with
 an assertion on the resulting route. The recorder excludes response bodies, failed commands,
 help, map, deep links and scenario runs. It keeps route names and replaces argument values by

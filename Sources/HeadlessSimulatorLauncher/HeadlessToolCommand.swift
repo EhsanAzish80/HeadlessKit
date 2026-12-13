@@ -236,6 +236,7 @@ enum HeadlessToolCommand: Equatable {
 			"OPTIONS:",
 			"  First option after the command (choose one):",
 			"    --session <name>     Isolated Simulator namespace. With up or test, auto creates disposable devices.",
+			"    --simulator-session <name>  Explicit spelling of --session. Required on up if the project defines --session.",
 			"    --endpoint <file>    Attach to a running app's local endpoint file.",
 			"    --device <UDID> <bundle> <port>  Attach via a locally forwarded physical device port.",
 			"  up, exec, open, down, reset, watch, mcp, run, record, upload, download:",
@@ -294,7 +295,7 @@ enum HeadlessToolCommand: Equatable {
 	/// value as the built-in, or never be reached.
 	/// `launch` is not among them: a project that had its own before the tool did keeps it, and the
 	/// tool's is hidden (`projectOwnsLaunch`).
-	static let reservedOptionNames: Set<String> = ["state", "app-moves", "help", "h"]
+	static let reservedOptionNames: Set<String> = ["state", "app-moves", "help", "h", "simulator-session"]
 
 	/// Refuses project options a command line could not tell apart: reserved, repeated, or not a
 	/// plain `--lowercase-name`.

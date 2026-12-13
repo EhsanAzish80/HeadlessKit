@@ -110,13 +110,15 @@ struct LiveTarget: Sendable {
 		do {
 			let command = convertingText ? try await HeadlessCommandLine.typed(parsed, via: driver) : parsed
 			let response = try await driver.send(command)
-			await client.close()
+			// Retain the controller until the step is saved, so the next command cannot
+			// overtake it when two attached clients run in separate processes.
 			// A recorder failure must not make a caller retry a command that already executed.
 			do {
 				try ScenarioRecorder(endpoint: await client.endpoint).append(command, response: response)
 			} catch {
 				FileHandle.standardError.write(Data("Recording failed for this step: \(error)\n".utf8))
 			}
+			await client.close()
 			return response
 		} catch {
 			await client.close()

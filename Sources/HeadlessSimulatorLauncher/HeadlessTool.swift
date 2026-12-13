@@ -84,6 +84,9 @@ public enum HeadlessTool {
 		let loaded = upProject ?? Result { try project() }
 		let upOptions = (try? loaded.get())?.upOptions ?? []
 		let command = try HeadlessToolCommand.parse(options.arguments, upOptions: upOptions)
+		if case .up(_, _, _, let values) = command, values["session"] != nil, options.session == nil {
+			throw TargetOptions.ambiguousSession
+		}
 		// Before the working directory is checked: help needs no project.
 		if command == .help {
 			let invocation = (try? loaded.get())?.invocation ?? "headless"
@@ -374,7 +377,12 @@ public enum HeadlessTool {
 			}
 			var names = Set(plan.runnable.flatMap { $0.installations.keys })
 			if !noBuild { names.insert("a") }
-			let leases = try environment.scenarioLauncher == nil ? names.sorted().map { try DeviceLease(simulator($0).deviceName) } : []
+			// Leave unusable installation names to the runner, which reports setup failures per
+			// scenario. A real lock failure must still stop the run before any device is touched.
+			let leases: [DeviceLease] = try environment.scenarioLauncher == nil ? names.sorted().compactMap { name in
+				do { return try DeviceLease(simulator(name).deviceName) }
+				catch is HeadlessSimulator.InvalidName { return nil }
+			} : []
 			defer { withExtendedLifetime(leases) {} }
 			defer {
 				if environment.automaticSession {

@@ -523,16 +523,32 @@ private struct UndeclaredRoutes: Error {
 	let failures: [String]
 }
 
+extension Scenario {
+	/// Encode literal command data for a single substitution pass. Object keys are never expanded.
+	package static func literal(_ text: String) -> String {
+		text.replacingOccurrences(of: "${", with: "$${", options: .literal)
+	}
+
+	package static func literal(_ value: JSONValue) -> JSONValue {
+		switch value {
+		case .string(let text): .string(literal(text))
+		case .array(let array): .array(array.map(literal))
+		case .object(let object): .object(object.mapValues(literal))
+		case .null, .number, .bool: value
+		}
+	}
+}
+
 /// `${name}` and `${env:NAME}` in scenario strings.
 struct Substitution {
 
 	let variables: [String: JSONValue]
 	let environment: [String: String]
 
-	/// A `${…}` placeholder; group 1 is the name.
+	/// A `${…}` placeholder (group 1 is its name) or an escaped opening delimiter (no group 1).
 	static let placeholder: NSRegularExpression = {
 		do {
-			return try NSRegularExpression(pattern: #"\$\{([^}]+)\}"#)
+			return try NSRegularExpression(pattern: #"\$\$\{|\$\{([^}]+)\}"#)
 		} catch {
 			preconditionFailure("The substitution pattern is a constant: \(error)")
 		}
@@ -577,9 +593,13 @@ struct Substitution {
 		var result = ""
 		var cursor = text.startIndex
 		for match in Self.placeholder.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-			guard let whole = Range(match.range, in: text), let name = Range(match.range(at: 1), in: text) else { continue }
+			guard let whole = Range(match.range, in: text) else { continue }
 			result += text[cursor..<whole.lowerBound]
-			result += render(try resolve(String(text[name])))
+			if let name = Range(match.range(at: 1), in: text) {
+				result += render(try resolve(String(text[name])))
+			} else {
+				result += render(.string("${"))
+			}
 			cursor = whole.upperBound
 		}
 		result += text[cursor...]

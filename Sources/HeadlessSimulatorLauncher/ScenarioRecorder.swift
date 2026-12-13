@@ -3,6 +3,7 @@
 
 import Foundation
 import CryptoKit
+import Darwin
 import HeadlessKit
 import HeadlessKitTransport
 import HeadlessScenario
@@ -21,11 +22,23 @@ struct ScenarioRecorder {
 		file = directory.appendingPathComponent("headless-record-\(key).json")
 	}
 
+	// The draft is replaced atomically, so lock a stable sibling inode across the whole
+	// read/modify/write operation. Closing the descriptor releases the lock on every exit.
+	private func withLock(_ update: () throws -> Void) throws {
+		let lock = file.appendingPathExtension("lock")
+		let fd = open(lock.path, O_RDWR | O_CREAT | O_EXLOCK | O_NOFOLLOW | O_CLOEXEC, 0o600)
+		guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+		defer { close(fd) }
+		try update()
+	}
+
 	func start(include: Set<String>) throws {
-		guard !FileManager.default.fileExists(atPath: file.path) else {
-			throw HeadlessUsageError("already recording. Use record stop or record cancel.")
+		try withLock {
+			guard !FileManager.default.fileExists(atPath: file.path) else {
+				throw HeadlessUsageError("already recording. Use record stop or record cancel.")
+			}
+			try save(Draft(include: include))
 		}
-		try save(Draft(include: include))
 	}
 
 	private func save(_ draft: Draft) throws {
@@ -39,42 +52,57 @@ struct ScenarioRecorder {
 
 	func append(_ command: Command, response: Response) throws {
 		guard response.ok, FileManager.default.fileExists(atPath: file.path) else { return }
-		var draft = try read()
-		let expect: [Expectation] = [.route(response.route)]
-		func arguments(_ values: [String: JSONValue]) -> [String: JSONValue] {
+		try withLock {
+			// A stop or cancel may have won the lock after the fast path above.
+			guard FileManager.default.fileExists(atPath: file.path) else { return }
+			var draft = try read()
+			guard let step = Self.step(for: command, route: response.route, draft: draft) else { return }
+			draft.steps.append(step)
+			try save(draft)
+		}
+	}
+
+	private static func step(for command: Command, route: Route, draft: Draft) -> Step? {
+		let expect: [Expectation] = [.route(Route(Scenario.literal(route.rawValue)))]
+		func arguments(_ values: [String: JSONValue], includeRoute: Bool = false) -> [String: JSONValue] {
 			var result = values
-			for (index, key) in values.keys.sorted().enumerated() where !draft.include.contains(key) {
-				result[key] = .string("${env:HEADLESS_STEP_\(draft.steps.count)_ARG_\(index)}")
+			for (index, key) in values.keys.sorted().enumerated() {
+				if draft.include.contains(key) || (includeRoute && key == "route") {
+					result[key] = values[key].map(Scenario.literal)
+				} else {
+					result[key] = .string("${env:HEADLESS_STEP_\(draft.steps.count)_ARG_\(index)}")
+				}
 			}
 			return result
 		}
-		let step: Step
 		switch command {
-		case .help, .map: return
-		case .state: step = Step(expect: expect)
-		case .goto(let route): step = Step(goto: route, expect: expect)
+		case .help, .map: return nil
+		case .state: return Step(expect: expect)
+		case .goto(let route): return Step(goto: Route(Scenario.literal(route.rawValue)), expect: expect)
 		case .perform(let action, let values):
-			step = Step(perform: Perform(action: action, arguments: arguments(values)), expect: expect)
+			return Step(perform: Perform(action: Scenario.literal(action), arguments: arguments(values)), expect: expect)
 		case .wait(let condition, let values, let timeout):
-			let args = condition == HeadlessSession.routeCondition ? values : arguments(values)
-			step = Step(wait: Wait(condition: condition, arguments: args, timeout: timeout), expect: expect)
+			let args = arguments(values, includeRoute: condition == HeadlessSession.routeCondition)
+			return Step(wait: Wait(condition: Scenario.literal(condition), arguments: args, timeout: timeout), expect: expect)
 		}
-		draft.steps.append(step)
-		try save(draft)
 	}
 
 	func stop(to destination: URL) throws {
-		let draft = try read()
-		let scenario = Scenario(name: destination.deletingPathExtension().lastPathComponent,
-			installations: ["a": Installation()], steps: draft.steps)
-		try scenario.validate()
-		let encoder = HeadlessCoding.makeEncoder()
-		encoder.outputFormatting.insert(.prettyPrinted)
-		try encoder.encode(scenario).write(to: destination, options: .withoutOverwriting)
-		try cancel()
+		try withLock {
+			let draft = try read()
+			let scenario = Scenario(name: destination.deletingPathExtension().lastPathComponent,
+				installations: ["a": Installation()], steps: draft.steps)
+			try scenario.validate()
+			let encoder = HeadlessCoding.makeEncoder()
+			encoder.outputFormatting.insert(.prettyPrinted)
+			try encoder.encode(scenario).write(to: destination, options: .withoutOverwriting)
+			try FileManager.default.removeItem(at: file)
+		}
 	}
 
-	func cancel() throws { try FileManager.default.removeItem(at: file) }
+	func cancel() throws {
+		try withLock { try FileManager.default.removeItem(at: file) }
+	}
 }
 
 #endif

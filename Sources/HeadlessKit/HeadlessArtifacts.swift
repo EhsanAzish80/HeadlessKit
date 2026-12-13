@@ -35,13 +35,15 @@ public struct HeadlessArtifacts: Sendable {
 		try manager.createDirectory(at: directory, withIntermediateDirectories: true)
 		let id = UUID().uuidString.lowercased()
 		let destination = directory.appendingPathComponent(try Self.filename(id))
-		try manager.copyItem(at: source, to: destination)
-		do {
-			try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
-		} catch {
-			try? manager.removeItem(at: destination)
-			throw error
-		}
+		// copyItem inherits the source permissions. Keep the copy private until its mode is
+		// final, then publish by moving it on the same volume.
+		let staging = directory.appendingPathComponent(".staging-\(UUID().uuidString)", isDirectory: true)
+		try manager.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+		defer { try? manager.removeItem(at: staging) }
+		let copy = staging.appendingPathComponent("payload")
+		try manager.copyItem(at: source, to: copy)
+		try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
+		try manager.moveItem(at: copy, to: destination)
 		return id
 	}
 
