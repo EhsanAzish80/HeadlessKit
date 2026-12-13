@@ -73,6 +73,9 @@ public struct ScenarioRunner: Sendable {
 			}
 		}
 
+		// Only installations that never started have nothing to clean up. A failed relaunch
+		// loses the driver, but the installation's cleanup must still be attempted and reported.
+		let launched = Set(run.drivers.keys)
 		if setupFailure == nil {
 			for (index, step) in scenario.steps.enumerated() {
 				let report = await execute(step, index: index, phase: "steps", run: &run)
@@ -85,7 +88,7 @@ public struct ScenarioRunner: Sendable {
 		// failure is reported as a warning rather than failing the run.
 		for (index, step) in scenario.teardown.enumerated() {
 			let installation = try? scenario.installation(for: step, label: "")
-			if let installation, run.drivers[installation] == nil { continue }
+			if let installation, launched.contains(installation) == false { continue }
 			run.teardown.append(await execute(step, index: index, phase: "teardown", run: &run))
 		}
 		for name in run.drivers.keys.sorted() {

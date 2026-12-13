@@ -18,6 +18,7 @@ import HeadlessScenario
 enum HeadlessToolCommand: Equatable {
 	case help
 	case build
+	case live(installation: String, operation: LiveOperation)
 	/// `launchFile` is the file `--launch` names, relative to the working directory, unread: its
 	/// launch block is the base. `values` are the project's `up` options as given, by option name,
 	/// not yet applied: the runner applies each once, with `launchBlock(base:values:upOptions:)`,
@@ -65,6 +66,12 @@ enum HeadlessToolCommand: Equatable {
 		case "exec":
 			let scanned = try scan(rest, options: [.state, .format, .noActions, .stepTimeout], positionals: .rest)
 			if scanned.isHelp { return .help }
+			if scanned.positionals == ["capabilities"] {
+				guard scanned.flags.isEmpty, scanned.single("format") == nil, scanned.single("step-timeout") == nil else {
+					throw HeadlessUsageError("exec capabilities takes only --state")
+				}
+				return .live(installation: scanned.state, operation: .capabilities)
+			}
 			let format = try scanned.single(OptionSpec.format.name).map { value in
 				guard let format = HeadlessExecFormat(rawValue: value) else {
 					throw HeadlessUsageError("--format expects \(HeadlessExecFormat.names), got '\(value)'")
@@ -79,6 +86,10 @@ enum HeadlessToolCommand: Equatable {
 				throw HeadlessUsageError("--no-actions leaves a member out of the JSON response; --format \(format.rawValue) prints none")
 			}
 			return .exec(installation: scanned.state, format: format, noActions: noActions, command: command, stepTimeout: try scanned.stepTimeout())
+		case "watch", "mcp", "run", "upload", "download", "record":
+			let scanned = try scan(rest, options: [.state], positionals: .rest)
+			if scanned.isHelp { return .help }
+			return .live(installation: scanned.state, operation: try LiveOperation.parse(verb, scanned.positionals))
 		case "down", "reset":
 			let scanned = try scan(rest, options: [.state], positionals: .none)
 			if scanned.isHelp { return .help }
@@ -126,7 +137,7 @@ enum HeadlessToolCommand: Equatable {
 				stepTimeout: stepTimeout
 			)
 		default:
-			throw HeadlessUsageError("unknown command '\(verb)'; use build, up, exec, open, down, reset, test or help")
+			throw HeadlessUsageError("unknown command '\(verb)'; use build, up, exec, open, down, reset, test or help for all commands")
 		}
 	}
 
@@ -178,7 +189,7 @@ enum HeadlessToolCommand: Equatable {
 	static func launchBlock(forTestInFile path: String) throws -> [String: JSONValue] {
 		let members = try launchDocument(inFile: path, holding: "a launch block")
 		guard members["installations"] == nil else {
-			throw HeadlessUsageError("--launch: \(path) is a scenario; test --launch takes a JSON file that is the launch block itself (arguments, environment, privacy, stage), which every scenario's installations then start from")
+			throw HeadlessUsageError("--launch: \(path) is a scenario; test --launch takes a JSON file that is the launch block itself (arguments, environment, privacy, stage, resources, requires), which every scenario's installations then start from")
 		}
 		return members
 	}
@@ -204,18 +215,30 @@ enum HeadlessToolCommand: Equatable {
 			"",
 			"COMMANDS:",
 			"  build   Build the app for installation a's simulator.",
+			"  device-port  Print the running device app's listener port. Use device-port <UDID> <bundle>.",
+			"  watch   Stream events until interrupted.",
+			"  mcp     Serve Model Context Protocol tools on stdin and stdout.",
+			"  run     Run one scenario file against the running app, keeping its data.",
+			"  upload  Copy a file to the app and print its artifact ID.",
+			"  download  Copy an artifact from the app. Use download <id> --output <file>.",
+			"  record  Record successful exec steps. Use start [--include <key,key>], stop --output <file> or cancel.",
 			"  up      Install and launch the headless app on an installation's own simulator, keeping its data.",
 			"  exec    Send one command: help, state, actions, map, goto <route>, perform <action> [k=v…], wait <condition> [k=v…] [timeout=s]",
 			"          (wait route <name> is short for wait route route=<name>).",
+			"          exec capabilities reports the platform and app features.",
 			"          Options go before the command: everything after it is passed to the app, e.g. exec --format dot map.",
 			"  open    Open a URL in the running app, as a deep link arrives: open <url>. Follow with exec wait.",
-			"  down    Quit the app and shut the installation's simulator down, keeping its data.",
+			"  down    Quit and shut down. Automatically allocated devices are removed.",
 			"  reset   Erase the installation's simulator: the next launch is a fresh install.",
 			"  test    Run scenarios (default: every *.json in the scenarios directory), each on fresh installations.",
 			"  help    Show this text.",
 			"",
 			"OPTIONS:",
-			"  up, exec, open, down, reset:",
+			"  First option after the command (choose one):",
+			"    --session <name>     Isolated Simulator namespace. With up or test, auto creates disposable devices.",
+			"    --endpoint <file>    Attach to a running app's local endpoint file.",
+			"    --device <UDID> <bundle> <port>  Attach via a locally forwarded physical device port.",
+			"  up, exec, open, down, reset, watch, mcp, run, record, upload, download:",
 			"    --state <name>        Installation name; its device is the device prefix + name. (default: a)",
 			"  up, test:",
 			"    --app-moves <mode>    oneHop (default) or off: off accepts only declared transitions, to audit the navigation map.",

@@ -244,9 +244,9 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 
 	// MARK: - Launch staging
 
-	/// The protocol's launch block plus "stage":
+	/// The protocol's launch block plus staging, Simulator resources and capability requirements.
 	/// `{"arguments": [String], "environment": {name: String}, "privacy": [String],
-	/// "stage": {destination: source}}`, all optional; any other key is refused.
+	/// "stage": {destination: source}, "resources": {...}, "requires": [String]}`. All are optional.
 	///
 	/// `options` is laid over the file's own "launch" (`effectiveLaunch(_:)`): a field `options`
 	/// leaves out is the project's, and a field it has replaces the project's whole.
@@ -270,12 +270,29 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 			throw HeadlessProjectDefaults.Invalid(description: "launch options must be an object")
 		}
 		var members = effectiveLaunch(given)
+		let resources = members.removeValue(forKey: "resources")
+		let requires = members.removeValue(forKey: "requires")
 		let unknown = Set(members.keys).subtracting(["arguments", "environment", "privacy", "stage"])
 		guard unknown.isEmpty else {
-			throw HeadlessProjectDefaults.Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); only \"arguments\", \"environment\", \"privacy\" and \"stage\" are accepted")
+			throw HeadlessProjectDefaults.Invalid(description: "unknown launch option(s): \(unknown.sorted().joined(separator: ", ")); use arguments, environment, privacy, stage, resources or requires")
 		}
 		let stage = members.removeValue(forKey: "stage")
 		var preparation = try HeadlessProjectDefaults.prepareLaunch(.object(members))
+		if let resources {
+			preparation.resources = try SimulatorResources(resources, directory: directory)
+			if let locale = preparation.resources?.locale {
+				guard !preparation.arguments.contains("-AppleLocale") else {
+					throw HeadlessUsageError("use only one of resources.locale and -AppleLocale")
+				}
+				preparation.arguments += ["-AppleLocale", locale]
+			}
+		}
+		if let requires {
+			guard let names = requires.arrayValue, names.allSatisfy({ $0.stringValue?.isEmpty == false }) else {
+				throw HeadlessUsageError("requires expects an array of capability names")
+			}
+			preparation.requiredCapabilities = names.compactMap(\.stringValue)
+		}
 		if let stage {
 			let entries = try Self.stagedEntries(stage, directory: directory)
 			if entries.isEmpty == false {
@@ -402,7 +419,7 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 	/// to itself), and inside the project directory; a directory must still hold no symlink.
 	///
 	/// A check, then a copy: it does not stop a writer that changes the source while it is copied.
-	private static func recheckSource(_ entry: StagedEntry, refuse: (String) -> HeadlessProjectDefaults.Invalid) throws {
+	static func recheckSource(_ entry: StagedEntry, refuse: (String) -> HeadlessProjectDefaults.Invalid) throws {
 		var status = stat()
 		guard lstat(entry.source, &status) == 0 else {
 			throw refuse("the source \(entry.source) no longer exists")

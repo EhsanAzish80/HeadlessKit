@@ -51,11 +51,39 @@ public enum HeadlessTool {
 		_ arguments: [String], project: @autoclosure () throws -> P, environment: HeadlessToolEnvironment,
 		isolation: isolated (any Actor)? = #isolation
 	) async throws {
+		if arguments.first == "device-port" {
+			guard arguments.count == 3, arguments.dropFirst().allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && !$0.contains("\0") }) else {
+				throw HeadlessUsageError("usage: device-port <UDID> <bundle>")
+			}
+			let device = DeviceFiles(udid: arguments[1], bundle: arguments[2], processes: environment.processes)
+			environment.write(String(try device.endpoint().port))
+			return
+		}
+		let upProject = arguments.first == "up" ? Result { try project() } : nil
+		let options = try TargetOptions(arguments, upOptions: (try? upProject?.get())?.upOptions ?? [])
+		var environment = environment
+		environment.session = options.session
+		environment.automaticSession = options.automatic
+		if options.attached {
+			let command = try HeadlessToolCommand.parse(options.arguments, upOptions: [])
+			switch command {
+			case .live("a", let operation):
+				let target = try options.attach(environment: environment, timeout: HeadlessProjectDefaults.stepTimeout)
+				try await target.run(operation, write: environment.write)
+			case .exec("a", let format, let noActions, let parsed, let timeout):
+				let target = try options.attach(environment: environment, timeout: timeout ?? HeadlessProjectDefaults.stepTimeout)
+				try await target.exec(parsed, format: format, noActions: noActions, write: environment.write)
+			case .help:
+				environment.write(HeadlessToolCommand.usage(invocation: "headless", upOptions: []))
+			default: throw HeadlessUsageError("an attached target supports exec, run, mcp, watch, record, upload and download on one installation")
+			}
+			return
+		}
 		// Read once, its failure kept: help lists the project's `up` options when it loads and prints
 		// without them when it does not; every other command needs it.
-		let loaded = Result { try project() }
+		let loaded = upProject ?? Result { try project() }
 		let upOptions = (try? loaded.get())?.upOptions ?? []
-		let command = try HeadlessToolCommand.parse(arguments, upOptions: upOptions)
+		let command = try HeadlessToolCommand.parse(options.arguments, upOptions: upOptions)
 		// Before the working directory is checked: help needs no project.
 		if command == .help {
 			let invocation = (try? loaded.get())?.invocation ?? "headless"
@@ -104,9 +132,20 @@ public enum HeadlessTool {
 		}
 
 		func run(_ command: HeadlessToolCommand) async throws {
+			let lease: DeviceLease?
+			switch command {
+			case .help, .test, .live(_, .watch): lease = nil
+			case .build: lease = try DeviceLease(simulator("a").deviceName)
+			case .up(let name, _, _, _), .exec(let name, _, _, _, _), .open(let name, _),
+				 .reset(let name), .down(let name), .live(let name, _):
+				lease = try DeviceLease(simulator(name).deviceName)
+			}
+			defer { withExtendedLifetime(lease) {} }
 			switch command {
 			case .help:
 				break
+			case .live(let installation, let operation):
+				try await simulator(installation).liveTarget().run(operation, write: environment.write)
 			case .build:
 				try await build()
 			case .up(let installation, let appMoves, let launchFile, let values):
@@ -120,6 +159,8 @@ public enum HeadlessTool {
 				let base = try launchFile.map { try HeadlessToolCommand.launchBlock(inFile: $0, installation: installation) } ?? [:]
 				let launch = try HeadlessToolCommand.launchBlock(base: base, values: values, upOptions: project.upOptions)
 				let simulator = try simulator(installation)
+				var started = false
+				defer { if !started { simulator.cleanUpAutomaticDevice() } }
 				let (driver, stderrLog) = try await simulator.launchKeepingLog(options: .object(launch), fresh: false, install: true, appMoves: appMoves)
 				let client = driver.client
 				let hello = try await client.connect()
@@ -133,13 +174,16 @@ public enum HeadlessTool {
 					"routes": .number(Double(hello.routes?.count ?? 0)),
 					"metadata": .object(hello.metadata)
 				]
+				printed["session"] = environment.session.map(JSONValue.string)
 				// Where the app's standard error goes, on the host: only when it is kept.
 				printed["stderr"] = stderrLog.map { .string($0.path) }
 				// What the launch used once the project-wide block is laid under it, when there is any.
 				printed["launch"] = (project as? HeadlessProjectFile)?.printedLaunch(launch)
 				write(JSONValue.object(printed).jsonString)
+				started = true
 			case .exec(let installation, let format, let noActions, let parsed, let stepTimeout):
-				try await exec(installation: installation, format: format, noActions: noActions, parsed: parsed, stepTimeout: stepTimeout)
+				let target = try simulator(installation, stepTimeout: stepTimeout).liveTarget()
+				try await target.exec(parsed, format: format, noActions: noActions, write: environment.write)
 			case .open(let installation, let url):
 				try await open(url, installation: installation)
 			case .down(let installation):
@@ -200,26 +244,6 @@ public enum HeadlessTool {
 				if text.isEmpty == false { write(text) }
 				throw error
 			}
-		}
-
-		/// `parsed` was read and checked against `format` with the command line, before anything
-		/// touches a simulator. `noActions` leaves `actions` out of the JSON printed, a failed
-		/// response's too. Every request it sends, the one that reads a parameter's kind included, has
-		/// the step timeout.
-		private func exec(installation: String, format: HeadlessExecFormat, noActions: Bool, parsed: Command, stepTimeout: Duration?) async throws {
-			let app = try simulator(installation, stepTimeout: stepTimeout).runningApp()
-			let response = try await app.send(try await HeadlessCommandLine.typed(parsed, via: app))
-			await app.client.close()
-			// A failed response prints as JSON whatever the format: its error is the point.
-			switch (format, response.ok ? response.result : nil) {
-			case (.dot, let result?):
-				write(try HeadlessMapDot.render(result))
-			case (.declaration, let result?):
-				write(try HeadlessExecFormat.declaration(of: result))
-			default:
-				write(HeadlessExecFormat.orderedJSON(response.document, omitting: noActions ? ["actions"] : []))
-			}
-			if response.ok == false { throw Reported() }
 		}
 
 		/// `open`: the link goes to a headless app that answers, and to no other. `simctl openurl`
@@ -347,6 +371,15 @@ public enum HeadlessTool {
 			}
 			if appMoves == .off {
 				write("⚠︎ --app-moves off: every launch accepts only declared transitions. A map audit, not the gate: the suite's gate is the default run.")
+			}
+			var names = Set(plan.runnable.flatMap { $0.installations.keys })
+			if !noBuild { names.insert("a") }
+			let leases = try environment.scenarioLauncher == nil ? names.sorted().map { try DeviceLease(simulator($0).deviceName) } : []
+			defer { withExtendedLifetime(leases) {} }
+			defer {
+				if environment.automaticSession {
+					for name in names { try? simulator(name).cleanUpAutomaticDevice() }
+				}
 			}
 			if noBuild == false {
 				do {

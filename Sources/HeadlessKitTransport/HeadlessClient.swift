@@ -26,9 +26,9 @@ public actor HeadlessClient: HeadlessDriving {
 	private var buffer = LineBuffer()
 	private var lines: [Data] = []
 	private var nextID = 0
-	/// The last exchange started, which the next one waits for — the connection carries one
-	/// request at a time, and interleaved reads would hand one caller another's response.
-	private var tail: Task<Void, Never>?
+	/// One exchange owns the connection. Each queued caller can expire independently.
+	private var exchanging = false
+	private var waiters: [(id: UUID, turn: CheckedContinuation<Void, Error>)] = []
 
 	public init(endpoint: HeadlessEndpoint, requestTimeout: Duration = HeadlessSession.maximumWaitTimeout + .seconds(60)) {
 		self.endpoint = endpoint
@@ -75,15 +75,11 @@ public actor HeadlessClient: HeadlessDriving {
 	/// one budget for an answer, not one per wait: with ``send(_:timeout:)`` a handshake and a
 	/// response that each take most of the limit together take nearly twice it.
 	///
-	/// A `deadline` already passed throws the timeout at once, and nothing is sent.
+	/// If the deadline passes before the command gets its turn, it times out without sending
+	/// anything or interrupting the exchange in progress.
 	public func send(_ command: Command, deadline: ContinuousClock.Instant) async throws -> Response {
 		try Self.checkLimit(deadline - ContinuousClock.now, phase: .sending)
-		return try await serialized { try await self.exchange(command, within: self.requestTimeout, until: deadline) }
-	}
-
-	/// What a wait may take: `timeout`, or what is left until `deadline` when there is one.
-	private static func allowance(_ timeout: Duration, until deadline: ContinuousClock.Instant?) -> Duration {
-		deadline.map { $0 - ContinuousClock.now } ?? timeout
+		return try await serialized(until: deadline) { try await self.exchange(command, within: self.requestTimeout, until: deadline) }
 	}
 
 	/// Refuses a limit no exchange could meet, before anything is sent.
@@ -96,6 +92,48 @@ public actor HeadlessClient: HeadlessDriving {
 	/// The routes from the last handshake; `nil` before `connect()` and after `close()`.
 	public func declaredRoutes() async -> [Route]? {
 		serverHello?.routes
+	}
+
+	/// Watch on a dedicated, read-only connection. Return false to finish after an event.
+	public static func watch(
+		_ endpoint: HeadlessEndpoint, timeout: Duration = .seconds(10),
+		receive: @escaping @Sendable (JSONValue) -> Bool
+	) async throws {
+		let observer = HeadlessClient(endpoint: endpoint, requestTimeout: timeout)
+		try await withTaskCancellationHandler {
+			try await observer.observe(receive)
+		} onCancel: {
+			Task { await observer.drop() }
+		}
+	}
+
+	private func observe(_ receive: @Sendable (JSONValue) -> Bool) async throws {
+		guard endpoint.port != 0, let port = NWEndpoint.Port(rawValue: endpoint.port) else {
+			throw HeadlessTransportError(.connectionFailed, "invalid port")
+		}
+		let socket = NWConnection(host: NWEndpoint.Host(endpoint.host), port: port, using: .tcp)
+		connection = socket
+		defer { drop() }
+		try Task.checkCancellation()
+		try await withTimeout(requestTimeout, until: nil, while: .connecting) {
+			try await Self.waitUntilReady(socket, queue: self.queue)
+		}
+		var hello = ClientHello(token: endpoint.token)
+		hello.observe = true
+		let bytes = try LineBuffer.line(Envelope.ClientHelloLine(hello: hello))
+		try await withTimeout(requestTimeout, until: nil, while: .handshake) {
+			try await self.write(bytes, until: nil, phase: .handshake)
+		}
+		let line = try await withTimeout(requestTimeout, until: nil, while: .handshake) { try await self.readLine() }
+		let decoder = HeadlessCoding.makeDecoder()
+		var event = try decoder.decode(JSONValue.self, from: line)
+		guard event.value(at: "/event") == "subscribed" else {
+			throw HeadlessTransportError(.handshakeRejected, "event observation refused or unsupported")
+		}
+		while receive(event) {
+			try Task.checkCancellation()
+			event = try decoder.decode(JSONValue.self, from: await readLine())
+		}
 	}
 
 	/// How long `close()` waits for the server to finish the connection before dropping it.
@@ -128,15 +166,37 @@ public actor HeadlessClient: HeadlessDriving {
 	/// Runs `operation` after every earlier one has finished. Actor isolation alone is not enough:
 	/// an exchange suspends while reading, and a second exchange entering then would read the
 	/// first one's response.
-	private func serialized<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
-		let previous = tail
-		let current = Task {
-			await previous?.value
-			return try await operation()
+	private func serialized<T: Sendable>(
+		until deadline: ContinuousClock.Instant? = nil, _ operation: @escaping @Sendable () async throws -> T
+	) async throws -> T {
+		if exchanging {
+			let id = UUID()
+			let timer = deadline.map { deadline in
+				Task {
+					try await Task.sleep(until: deadline, clock: .continuous)
+					// Both expiry and handoff remove the waiter on this actor. Only one can resume it.
+					guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+					waiters.remove(at: index).turn.resume(throwing: HeadlessTransportError(
+						timeoutWhile: .sending, "deadline passed waiting for an earlier exchange; nothing was sent"
+					))
+				}
+			}
+			defer { timer?.cancel() }
+			try await withCheckedThrowingContinuation { waiters.append((id, $0)) }
+		} else {
+			exchanging = true
 		}
-		// Only the ordering is chained; the outcome reaches the caller through `current.value`.
-		tail = Task { _ = await current.result }
-		return try await current.value
+		defer {
+			if waiters.isEmpty {
+				exchanging = false
+			} else {
+				waiters.removeFirst().turn.resume()
+			}
+		}
+		// Handoff can win the race with the timer even when the deadline has passed.
+		if let deadline { try Self.checkLimit(deadline - .now, phase: .sending) }
+		// Keep the exchange and its socket timeouts independent of caller cancellation.
+		return try await Task { try await operation() }.value
 	}
 
 	private func establish(within timeout: Duration, until deadline: ContinuousClock.Instant? = nil) async throws -> ServerHello {
@@ -148,10 +208,10 @@ public actor HeadlessClient: HeadlessDriving {
 		let connection = NWConnection(host: NWEndpoint.Host(endpoint.host), port: port, using: .tcp)
 		self.connection = connection
 		do {
-			try await withTimeout(Self.allowance(timeout, until: deadline), while: .connecting) { try await Self.waitUntilReady(connection, queue: self.queue) }
+			try await withTimeout(timeout, until: deadline, while: .connecting) { try await Self.waitUntilReady(connection, queue: self.queue) }
 			let hello = try LineBuffer.line(Envelope.ClientHelloLine(hello: ClientHello(token: endpoint.token)))
-			try await withTimeout(Self.allowance(timeout, until: deadline), while: .handshake) { try await self.write(hello) }
-			let line = try await withTimeout(Self.allowance(timeout, until: deadline), while: .handshake) { try await self.readLine() }
+			try await withTimeout(timeout, until: deadline, while: .handshake) { try await self.write(hello, until: deadline, phase: .handshake) }
+			let line = try await withTimeout(timeout, until: deadline, while: .handshake) { try await self.readLine() }
 			let decoder = HeadlessCoding.makeDecoder()
 			if let hello = try? decoder.decode(Envelope.ServerHelloLine.self, from: line).hello {
 				serverHello = hello
@@ -176,8 +236,8 @@ public actor HeadlessClient: HeadlessDriving {
 		// The write is bounded too: a peer that stops reading stalls it once the socket's buffers
 		// are full, and that must not outlast the limit any more than a missing response.
 		let request = try LineBuffer.line(Request(id: id, command: command))
-		try await withTimeout(Self.allowance(timeout, until: deadline), while: .sending) { try await self.write(request) }
-		let line = try await withTimeout(Self.allowance(timeout, until: deadline), while: .response) { try await self.readLine() }
+		try await withTimeout(timeout, until: deadline, while: .sending) { try await self.write(request, until: deadline, phase: .sending) }
+		let line = try await withTimeout(timeout, until: deadline, while: .response) { try await self.readLine() }
 		let response: Response
 		do {
 			response = try HeadlessCoding.makeDecoder().decode(Response.self, from: line)
@@ -192,7 +252,9 @@ public actor HeadlessClient: HeadlessDriving {
 		return response
 	}
 
-	private func write(_ data: Data) async throws {
+	private func write(_ data: Data, until deadline: ContinuousClock.Instant?, phase: HeadlessTransportError.Phase) async throws {
+		// The write task itself may have waited to get back onto this actor.
+		if let deadline { try Self.checkLimit(deadline - .now, phase: phase) }
 		guard let connection else { throw HeadlessTransportError(.closed, "not connected") }
 		try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
 			connection.send(content: data, completion: .contentProcessed { error in
@@ -232,14 +294,28 @@ public actor HeadlessClient: HeadlessDriving {
 	/// unblocks a read or a write still waiting on the socket. `phase` is what the timeout's error
 	/// says was being waited for.
 	private func withTimeout<T: Sendable>(
-		_ timeout: Duration, while phase: HeadlessTransportError.Phase, _ operation: @escaping @Sendable () async throws -> T
+		_ limit: Duration, until deadline: ContinuousClock.Instant?, while phase: HeadlessTransportError.Phase,
+		_ operation: @escaping @Sendable () async throws -> T
 	) async throws -> T {
+		let timeout = deadline.map { $0 - .now } ?? limit
+		if timeout <= .zero {
+			// A request already written leaves an unread response on this connection.
+			if phase == .response {
+				drop()
+				throw HeadlessTransportError(timeoutWhile: phase, "deadline passed waiting for the response")
+			}
+			try Self.checkLimit(timeout, phase: phase)
+		}
 		let expiry = Expiry()
 		do {
 			return try await withThrowingTaskGroup(of: T.self) { group in
 				group.addTask { try await operation() }
 				group.addTask {
-					try await Task.sleep(for: timeout)
+					if let deadline {
+						try await Task.sleep(until: deadline, clock: .continuous)
+					} else {
+						try await Task.sleep(for: timeout)
+					}
 					// The operation may have won while this slept; it cancelled us, so stop here.
 					try Task.checkCancellation()
 					expiry.mark()

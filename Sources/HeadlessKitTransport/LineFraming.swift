@@ -171,7 +171,7 @@ public struct HeadlessTransportError: Error, Hashable, Sendable, CustomStringCon
 		case connecting
 		/// The connection was open and the hello sent, or being sent; the server had not answered it.
 		case handshake
-		/// The request was being written: the peer had stopped reading.
+		/// The request was waiting for its turn or being written.
 		case sending
 		/// The request was sent whole; no response had arrived.
 		case response

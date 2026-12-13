@@ -162,6 +162,32 @@ final class TransportTests: XCTestCase {
 		await client.close()
 	}
 
+	func testAQueuedCommandExpiresWithoutRunningOrInterruptingThePreviousCommand() async throws {
+		let app = try XCTUnwrap(app)
+		// Hold the first increment in settle until the queued command returns.
+		server = HeadlessServer(session: HeadlessSession(application: app) {
+			_ = try await HeadlessWait.until(timeout: .seconds(3)) { app.count >= 2 }
+		})
+		let client = HeadlessClient(endpoint: try await server.start())
+		let first = Task { try await client.send(.perform(action: "increment", arguments: [:])) }
+		let started = try await HeadlessWait.until(timeout: .seconds(2)) { app.count == 1 }
+		XCTAssertTrue(started)
+		do {
+			_ = try await client.send(.perform(action: "increment", arguments: ["by": 10]), deadline: .now + .milliseconds(100))
+			XCTFail("sent an expired command")
+		} catch let error as HeadlessTransportError {
+			XCTAssertEqual(error.kind, .timeout)
+			XCTAssertEqual(error.phase, .sending)
+			XCTAssertTrue(error.message.contains("nothing was sent"), "\(error)")
+		}
+		app.count += 1
+		let previous = try await first.value
+		XCTAssertEqual(previous.state, ["count": 2], "the queued request timed out before the first finished")
+		let next = try await client.send(.state, deadline: .now + .seconds(2))
+		XCTAssertEqual(next.state, ["count": 2], "the expired increment never ran")
+		await client.close()
+	}
+
 	/// `send(_:deadline:)` has one budget for the whole exchange. With `send(_:timeout:)` each wait
 	/// has the limit anew: a hello that takes most of it and a response that never comes take
 	/// nearly twice it.

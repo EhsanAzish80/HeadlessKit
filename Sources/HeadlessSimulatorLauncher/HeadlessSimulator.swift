@@ -27,6 +27,8 @@ extension ProcessRunning {
 
 /// What the commands reach outside the process through, so a test can replace all of it.
 struct HeadlessToolEnvironment: Sendable {
+	var session: String?
+	var automaticSession = false
 	var processes: any ProcessRunning
 	/// Whether a process still exists; a launched app that has gone away will never listen.
 	var isProcessRunning: @Sendable (Int32) -> Bool
@@ -93,7 +95,7 @@ struct HeadlessSimulator: Sendable {
 	init(installation: String, project: any HeadlessProject, environment: HeadlessToolEnvironment, stepTimeout: Duration? = nil) throws {
 		self.project = project
 		self.environment = environment
-		prefix = try Self.checkedPrefix(project.devicePrefix)
+		prefix = try Self.checkedPrefix(project.devicePrefix) + (environment.session.map { "session.\($0)." } ?? "")
 		deviceName = try Self.deviceName(for: installation, prefix: prefix)
 		// The command line's and `headless.json`'s are checked where they are read; this is a
 		// project's own.
@@ -180,6 +182,9 @@ struct HeadlessSimulator: Sendable {
 				try simctl(["keychain", udid, "reset"])
 			}
 		}
+		if install {
+			try preparation.resources?.prepare(udid) { _ = try simctl($0) }
+		}
 		endPhase("boot")
 		// Whether the app's containers hold nothing anyone means to keep once this call has
 		// installed it: the device was erased here, or the app is not on it (a device just
@@ -253,6 +258,7 @@ struct HeadlessSimulator: Sendable {
 		let (client, hello) = try await connectWhenListening(udid: udid, bundleIdentifier: bundleIdentifier, launched: launched, app: app)
 		endPhase("connect")
 		do {
+			try preparation.checkCapabilities(hello)
 			try project.accept(hello, appMoves: appMoves)
 		} catch {
 			await client.close()
@@ -465,12 +471,19 @@ struct HeadlessSimulator: Sendable {
 	/// A driver for the app an earlier `up` left running, not yet connected: the first command
 	/// connects.
 	func runningApp() throws -> SimulatorAppDriver {
-		let (endpoint, udid) = try runningEndpoint()
-		return SimulatorAppDriver(client: HeadlessClient(endpoint: endpoint), app: silentApp(udid: udid, pid: nil))
+		let running = try runningEndpoint()
+		return SimulatorAppDriver(client: HeadlessClient(endpoint: running.endpoint), app: silentApp(udid: running.udid, pid: nil))
+	}
+
+	func liveTarget() throws -> LiveTarget {
+		let running = try runningEndpoint()
+		let client = HeadlessClient(endpoint: running.endpoint, requestTimeout: stepTimeout)
+		let driver = SimulatorAppDriver(client: client, app: silentApp(udid: running.udid, pid: nil))
+		return LiveTarget(client: client, driver: driver, storage: .local(running.file.deletingLastPathComponent()))
 	}
 
 	/// The endpoint the running app published, and the device it runs on.
-	private func runningEndpoint() throws -> (endpoint: HeadlessEndpoint, udid: String) {
+	private func runningEndpoint() throws -> (endpoint: HeadlessEndpoint, udid: String, file: URL) {
 		guard let udid = try existingDevice() else {
 			throw HeadlessUsageError("\(deviceName) does not exist; run `\(project.invocation) up` first")
 		}
@@ -488,7 +501,7 @@ struct HeadlessSimulator: Sendable {
 		guard FileManager.default.fileExists(atPath: file.path) else {
 			throw notRunning
 		}
-		return (try HeadlessEndpoint.read(from: file), udid)
+		return (try HeadlessEndpoint.read(from: file), udid, file)
 	}
 
 	/// Hands `url` to the device, which opens it in the app that claims its scheme: `simctl openurl`.
@@ -546,6 +559,28 @@ struct HeadlessSimulator: Sendable {
 	func shutdown() throws {
 		guard let udid = try existingDevice() else { return }
 		_ = try? simctl(["shutdown", udid]) // Already shut down is fine.
+		try removeAutomaticDevice(udid)
+	}
+
+	// Only a device created by an automatic allocation can be removed. Check the current
+	// name and the recorded UDID so a replacement with the same name is never deleted.
+	private var ownershipFile: URL? {
+		guard let session = environment.session, UUID(uuidString: session) != nil else { return nil }
+		return FileManager.default.temporaryDirectory.appendingPathComponent("headless-auto-\(session)-\(deviceName.dropFirst(prefix.count))")
+	}
+
+	private func removeAutomaticDevice(_ udid: String) throws {
+		guard let file = ownershipFile, (try? String(contentsOf: file, encoding: .utf8)) == udid else { return }
+		try simctl(["delete", udid])
+		try? FileManager.default.removeItem(at: file)
+		environment.writeError("Removed temporary simulator \(deviceName)")
+	}
+
+	func cleanUpAutomaticDevice() {
+		guard environment.automaticSession, let file = ownershipFile, FileManager.default.fileExists(atPath: file.path),
+			  let udid = try? existingDevice() else { return }
+		do { try removeAutomaticDevice(udid) }
+		catch { environment.writeError("Temporary simulator cleanup failed: \(error)") }
 	}
 
 	/// Erases the device and resets its Keychain, as a scenario's fresh launch does, so `up` after
@@ -589,7 +624,7 @@ struct HeadlessSimulator: Sendable {
 		// fresh one is created on a current runtime.
 		for stale in matches where stale.isAvailable == false {
 			try simctl(["delete", stale.udid])
-			environment.write("Deleted \(deviceName) (\(stale.udid)): its runtime is no longer available")
+			environment.writeError("Deleted \(deviceName) (\(stale.udid)): its runtime is no longer available")
 		}
 		matches.removeAll { $0.isAvailable == false }
 		guard matches.count <= 1 else {
@@ -623,7 +658,10 @@ struct HeadlessSimulator: Sendable {
 		let choice = try HeadlessSimulatorChoice.choose(runtimesJSON: simctl(["list", "runtimes", "-j"]), sdkVersion: sdk)
 		let udid = (String(bytes: try simctl(["create", deviceName, choice.deviceTypeIdentifier, choice.runtimeIdentifier]), encoding: .utf8) ?? "")
 			.trimmingCharacters(in: .whitespacesAndNewlines)
-		environment.write("Created \(deviceName) (\(udid))")
+		if environment.automaticSession, let file = ownershipFile {
+			try HeadlessEndpoint.writeOwnerOnly(Data(udid.utf8), to: file)
+		}
+		environment.writeError("Created \(deviceName) (\(udid))")
 		return (udid, nil)
 	}
 

@@ -72,11 +72,13 @@ extension JSONValue: Codable {
 		}
 	}
 
-	/// The value as an `Int` when it is integral and exactly representable, otherwise `nil`.
+	/// At 2^53 a neighbouring integer can round to the same Double during JSON decoding.
+	package static let largestSafeInteger = 9_007_199_254_740_991
+
+	/// The value as an integer within the safe range for JSON numbers.
 	static func exactInteger(_ value: Double) -> Int? {
-		// 2^53: beyond it a `Double` no longer holds every integer, so "integral" stops meaning "exact".
-		guard value.isFinite, value.rounded() == value, abs(value) <= 9_007_199_254_740_992 else { return nil }
-		return Int(value)
+		guard abs(value) <= Double(largestSafeInteger) else { return nil }
+		return Int(exactly: value)
 	}
 }
 
@@ -119,7 +121,7 @@ extension JSONValue {
 		return nil
 	}
 
-	/// The number as an `Int`, only when it is integral.
+	/// The number as an `Int`, only when integral and within ±(2^53 − 1).
 	public var intValue: Int? {
 		numberValue.flatMap(Self.exactInteger)
 	}

@@ -97,10 +97,6 @@ enum HeadlessCommandLine {
 		}
 	}
 
-	/// The largest integer a JSON number (a `Double`) holds exactly: beyond it, `Int` → `Double`
-	/// rounds, and the app would receive a different number than the one typed.
-	static let largestExactInteger = 9_007_199_254_740_991
-
 	/// Converts each textual argument `parameters` declares to its kind; others stay text.
 	static func typed(
 		_ arguments: [String: JSONValue],
@@ -124,8 +120,9 @@ enum HeadlessCommandLine {
 			return .string(text)
 		case .integer:
 			// A range, not `abs`: `abs(Int.min)` traps.
-			guard let integer = Int(text), (-largestExactInteger...largestExactInteger).contains(integer) else {
-				throw invalid("an integer within ±\(largestExactInteger)")
+			let limit = JSONValue.largestSafeInteger
+			guard let integer = Int(text), (-limit...limit).contains(integer) else {
+				throw invalid("an integer within ±\(limit)")
 			}
 			return .number(Double(integer))
 		case .number:

@@ -1019,16 +1019,27 @@ built: `.build/HeadlessKit/.build/debug/headless exec state`.
 
 | Command | What it does |
 |-|-|
+| `mcp` | Serve agent tools over stdio for a running app. |
+| `watch` | Subscribe to command completions, route changes and adapter events. |
+| `run` | Run one scenario against the current app, keeping its data. |
+| `upload` / `download` | Transfer binary artifacts by opaque ID. Use `download <id> --output <file>`. |
+| `record` | Save successful commands as a scenario. Use `start [--include <key,key>]`, `stop --output <file>` or `cancel`. |
+| `device-port` | Read a developer app's listening port for USB forwarding. |
 | `build` | Runs the project's build for installation `a`'s device. |
 | `up` | Installs and launches the headless app on an installation's device, keeping its data. Prints one JSON object: `device`, `endpoint` (`host:port`, never the token), `protocolVersion`, `routes` (how many the app declares) and `metadata` (the app's handshake metadata). With a `headless.json` whose launch block is not empty, also `launch`: the block the launch used, with `environment` as the variables' names only. |
 | `exec <command>` | Sends one command to a running app and prints the JSON response on one line: `help`, `state`, `actions`, `map`, `goto <route>`, `perform <action> [k=v…]`, `wait <condition> [k=v…] [timeout=s]`; `wait route <name>` is short for `wait route route=<name>`. `perform` takes only an action the current screen offers (`state` lists them); `goto` first. |
 | `open <url>` | Opens a URL in the running app, as a deep link arrives (`simctl openurl` on the installation's device). Prints nothing; follow with `exec wait route <name>`. |
-| `down` | Quits the app and shuts the device down, keeping its data. |
+| `down` | Quits the app and shuts the device down. A named device retains data. A disposable device is removed. |
 | `reset` | Erases the device: the next launch is a fresh install. |
 | `test [file…]` | Builds, then runs each scenario on freshly erased devices. With no files, every `*.json` in the scenarios directory, sorted by name. `--launch <file>` runs them with another launch block; `--step-timeout <seconds>` bounds each step. |
 | `help` | Prints the commands and options; so do `-h` and `--help`. |
 
-- `--state <name>` (`up`, `exec`, `open`, `down`, `reset`) names the installation; default `a`. Names are
+[Agent tools and running targets](docs/AUTOMATION.md) covers `exec capabilities`, the new commands
+and target selection. Put `--session <name>`, `--endpoint <file>` or `--device <UDID> <bundle> <port>`
+immediately after the command. `up --session auto` creates a disposable device. Save the returned
+session name and use `down --session <name>` to remove it. `test --session auto` cleans up at exit.
+
+- `--state <name>` selects the installation for `up`, `open`, `down`, `reset` and commands on a running Simulator app. The default is `a`. Names are
   1 to 40 lowercase letters, digits or `-`.
 - `--app-moves oneHop|off` (`up`, `test`): `off` accepts only declared transitions, to audit the
   navigation map. The default run is the gate.
@@ -1217,11 +1228,12 @@ Relative paths resolve against the file's directory; an unknown key is an error.
 | `bundleIdentifier` | `CFBundleIdentifier` from the app's Info.plist | The app to launch. |
 | `devicePrefix` | `headless-` | Names every device the tool uses; must end with `-`. |
 | `scenarios` | `HeadlessScenarios` | The directory `test` reads. |
-| `launch` | none: a launch uses only its own block | The project-wide launch block, the same shape as a scenario's: `arguments`, `environment`, `privacy`, `stage`. Every launch starts from it: `up`, `up --launch`, `test --launch`, each scenario's installations, relaunches. See below. |
+| `launch` | none: a launch uses only its own block | The project-wide launch block, the same shape as a scenario's: `arguments`, `environment`, `privacy`, `stage`, `resources`, `requires`. Every launch starts from it: `up`, `up --launch`, `test --launch`, each scenario's installations, relaunches. See below. |
 | `stepTimeout` | `660` | Seconds the tool waits for the app to answer one command, a number above 0: each scenario step, each `exec`, the reads around `open`. `test --step-timeout` and `exec --step-timeout` replace it for one run. Keep it above the longest `wait` timeout and the slowest action; see [An app that does not answer](#an-app-that-does-not-answer). |
 | `map` | none: the route checks before a run are skipped | A checked-in copy of the navigation map the app declares (`{"routes": […]}`), written with `exec --format declaration map > HeadlessMap.json`. `test` and `test --lint` check every route the scenarios name against it before anything is built, and, when it has a catalog, every `perform`'s action and arguments. Regenerate it when the adapter's map changes. |
 
-A launch block takes `arguments` for the app, `environment`, variables for the app's process,
+A launch block can prepare Simulator `resources` and name capabilities it `requires`.
+It also takes `arguments` for the app, `environment`, variables for the app's process,
 `privacy`, the services granted with `simctl privacy` so no permission prompt appears
 (`["location"]`), and `stage`, fixture files or whole directories copied into the app's data
 container before every launch, relaunches included; see

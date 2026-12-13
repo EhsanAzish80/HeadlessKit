@@ -1,0 +1,166 @@
+# Driving a running app
+
+Build the host tool with `swift build`. From the repository root, try the following in a shell.
+The session name printed by `up` identifies this disposable Simulator.
+
+```sh
+tool="$(swift build --show-bin-path)/headless"
+cd Examples/CounterApp
+"$tool" build
+"$tool" up --session auto
+```
+
+Set `session` to the returned `session` value. Then try a recording.
+
+```sh
+"$tool" exec --session "$session" capabilities
+"$tool" record --session "$session" start --include value
+"$tool" exec --session "$session" goto settings
+"$tool" exec --session "$session" perform set-step value=3
+"$tool" exec --session "$session" goto counter
+"$tool" record --session "$session" stop --output /tmp/counter-demo.json
+"$tool" run --session "$session" /tmp/counter-demo.json
+"$tool" down --session "$session"
+```
+
+## Sessions and ownership
+
+Put target selection first after the verb, before `--state` or any other options. Without it
+the original device names still apply. `--session agent-1` scopes every installation, including
+a scenario's `a` and `b`, to devices named `<devicePrefix>session.agent-1.<installation>`.
+Use a distinct name per agent. A name uses the same letters, digits and hyphens as an installation.
+Named sessions keep their data across `down` and `up`. As with the default installation, `reset`
+and `test` erase data. Builds still use the project's configured output directory.
+
+`up --session auto` allocates a unique name. Use it with every subsequent command, including
+`down`, which removes the temporary device after checking its name and recorded UDID.
+`test --session auto` allocates devices for one run and removes them when the run finishes.
+Cleanup needs the ownership record in the user's temporary directory. If the process is killed
+or the record disappears, a device can remain. A nonblocking per-device lock protects commands
+and scenario runs from other CLI processes using the same temporary directory. The lock lasts
+for the command, including the lifetime of an MCP server. `watch` can run concurrently.
+
+## Simulator resources
+
+In `headless.json` or a scenario installation, set the following fields inside `launch`.
+
+```json
+{
+  "resources": {
+    "photos": ["Fixtures/cat.jpg"],
+    "location": { "latitude": 52.52, "longitude": 13.405 },
+    "appearance": "dark",
+    "locale": "de_DE"
+  },
+  "privacy": ["photos", "location"],
+  "requires": ["photoLibrary"]
+}
+```
+
+The host resolves media relative to the project directory under the same rules as staged
+files. It sets light or dark appearance, sets location and imports media once before installation.
+Launch retries and scenario relaunches do not import a second copy. Repeating `up` imports again.
+These settings belong to the simulator and can persist. Use a disposable session for a fresh library.
+The locale is passed to the app through `-AppleLocale` on every launch. Language selection is
+independent. Each launch block replaces an inherited `resources` object as a whole.
+
+## Discovery and live events
+
+`exec capabilities` prints the app platform, whether it runs in a Simulator and the capabilities
+the adapter reports at handshake time. Use names that express what the app can currently do.
+An omitted name is unknown. A launch requiring it fails, as does a launch on an older peer
+that reports no capabilities. Permission grants and capability declarations are independent.
+
+An existing adapter can add the following members and change its conformance from
+`HeadlessApplication` to `HeadlessFeatures`. Here `canReadPhotos` is the app's own availability check.
+
+```swift
+var headlessCapabilities: [String: Bool] { ["photoLibrary": canReadPhotos] }
+let headlessEvents: HeadlessEvents? = HeadlessEvents()
+```
+
+Publish changes from the main actor, for example
+`headlessEvents?.emit("progress", data: .number(fraction))`. Keep the same event source throughout
+the session. Only publish values safe to show a client.
+
+Run `headless watch` in another terminal. It sends a hello with `observe: true`, receives
+`{"event":"subscribed"}` and prints one JSON object per event. Any adapter gets `commandCompleted`
+with the command name, route and success flag. A handler that lands on another route also
+produces `routeChanged`. Publish independent, asynchronous changes explicitly. Observers cannot
+issue commands. Events are live only and a slow observer disconnects after 64 outstanding sends.
+Swift clients can use `HeadlessClient.watch` and return false from the callback to finish.
+
+## Artifacts
+
+`headless upload ./photo.jpg` copies a file and returns a JSON object with an `id`.
+Pass that UUID as a string argument to an action. In the adapter,
+`try HeadlessArtifacts().file(for: id)` locates it. For output, call
+`try HeadlessArtifacts().store(resultURL)` and return the resulting ID. Fetch it with
+`headless download <id> --output ./result.jpg`. Downloads refuse existing files.
+The bytes stay outside JSON. Files remain beside the endpoint until the adapter calls
+`try HeadlessArtifacts().remove(id)` or the installation is erased. For a custom endpoint,
+initialize the store with its parent directory. Use regular files and keep private data out
+of shared artifacts.
+
+## Recording and replay
+
+A recording belongs to the current process's endpoint. Stop it before restarting the app.
+`record cancel` discards it. Successful state, goto, wait and perform commands become steps with
+an assertion on the resulting route. The recorder excludes response bodies, failed commands,
+help, map, deep links and scenario runs. It keeps route names and replaces argument values by
+environment placeholders such as `${env:HEADLESS_STEP_0_ARG_0}`. Environment values are strings.
+For typed numeric and boolean arguments explicitly allow safe keys with `--include value,enabled`
+at start or edit the resulting JSON to use typed literals. The allowlist applies to every action.
+Avoid including sensitive keys. Review the assertions before committing a recording.
+
+`run <file>` executes one scenario in the current app, prints a report and leaves the app running.
+It accepts one installation without launch options, relaunch or openURL. Use `test` for fresh
+Simulator launches or multi-installation scenarios.
+
+## Agent tools
+
+Start the app first. Configure an MCP client with the absolute path to the host executable, the
+project directory as its working directory and arguments `["mcp"]` or
+`["mcp", "--session", "agent-1"]`. The process speaks
+[MCP over stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports).
+Initialize it and send `notifications/initialized` before listing or calling tools. Calls run
+sequentially and stdin EOF ends the server.
+
+| Tool | Input |
+|-|-|
+| `headless_get_state` | Empty object |
+| `headless_get_navigation_map` | Empty object |
+| `headless_get_capabilities` | Empty object |
+| `headless_navigate` | `route` |
+| `headless_perform_action` | `action` and optional typed JSON `arguments` |
+| `headless_wait` | `condition`, optional `arguments` and optional `timeout` in seconds |
+| `headless_run_scenario` | Inline `scenario` object under the same limits as `run` |
+
+The scenario tool receives an empty host environment. The tools operate the real app and can
+change data. Choose a test account and approve only the actions you intend to run.
+
+## macOS and physical iOS targets
+
+For a running Mac Debug app, use `headless exec --endpoint /path/to/endpoint.json state`.
+The app must serve on loopback. A custom endpoint in an app-specific directory helps separate
+unsandboxed Mac apps. This mode needs no project file.
+
+For a paired physical device, launch the developer build from Xcode with `-interface headless`.
+Keep it in the foreground. The Mac needs access to its app container via Xcode's `devicectl` and
+a trusted local USB forwarder such as [iproxy](https://github.com/libimobiledevice/libusbmuxd).
+Set `udid` and `bundle` to the device UDID and app bundle identifier. In one terminal run
+
+```sh
+port=$(headless device-port "$udid" "$bundle")
+iproxy -u "$udid" -s 127.0.0.1 "42000:$port"
+```
+
+In another terminal use `headless exec --device "$udid" "$bundle" 42000 state`.
+Use a free local port and verify that the forwarder started before connecting. Restart the
+forwarder after every app launch. The CLI retrieves the endpoint from the app container,
+prints only its port with `device-port`, and uses the forwarded connection for commands.
+Device artifact transfers go through `devicectl`. Physical-device support is experimental
+and depends on the device and toolchain allowing these transfers and loopback forwarding.
+
+Both attachment modes support `exec`, `watch`, `record`, `run`, `mcp`, `upload` and `download`.
+Installation, process lifecycle and device preparation remain Simulator functions.
