@@ -223,7 +223,7 @@ final class AdapterActionCoverageTests: XCTestCase {
 		""")
 	}
 
-	// MARK: - Refused before a handler, and app moves (aiarcheology#1025)
+	// MARK: - Refused before a handler, and app moves
 
 	/// An expected error that the session's own check produced is recorded with the check that
 	/// refused it; one a handler threw is not, whatever its code.

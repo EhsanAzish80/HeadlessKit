@@ -1,6 +1,6 @@
 # Moves: what an action declares can happen after it
 
-Design note for HeadlessKit 1.0.0 (aiarcheology#1017). It replaces the scalar `navigatesTo`
+Design note for HeadlessKit 1.0.0. It replaces the scalar `navigatesTo`
 and the map's per-action transitions of the release candidate before it. Below, "rc.2" is that
 release candidate and "rc.3" is the build that became 1.0.0. [API.md](API.md) is the reference; this note
 says why the model is shaped this way and what it rejected.
@@ -420,8 +420,6 @@ Accepted when the design was reviewed; adopters should know them.
 - **`goto` still accepts one hop of the app's own moves** after the action it takes, as in rc.2.
 
 ## Rejected alternatives
-
-From the gpt-6.1-sol review (aiarcheology#1004).
 
 **(a) Outcome sets on live actions only, no catalog.** The smallest change for the session:
 `navigatesTo` becomes a set on `HeadlessAction`. But the declaration then exists only while a

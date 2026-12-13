@@ -3359,7 +3359,7 @@ private final class SimctlSnapshot: @unchecked Sendable {
 	var value: [[String]]? { lock.withLock { stored } }
 }
 
-// MARK: - What the blind adoptions found (aiarcheology#1025)
+// MARK: - What the blind adoptions found
 
 extension HeadlessSimulatorTests {
 

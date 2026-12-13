@@ -8,6 +8,9 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -20,6 +23,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - name: Docs name no pre-release and nothing newer than the tag's X.Y.Z; the changelog's first heading is the tag's X.Y.Z
         run: ./scripts/check-version.sh "$GITHUB_REF_NAME"
@@ -30,6 +35,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
@@ -42,12 +49,19 @@ jobs:
       - name: Run tests and check the count
         run: ./scripts/test.sh
 
+      - name: Validate example scenarios
+        run: |
+          ./scripts/check-example.sh --lint
+          ./scripts/check-example.sh UIKitCounterApp --lint
+
   footprint:
     name: Release footprint
     runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
 
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
