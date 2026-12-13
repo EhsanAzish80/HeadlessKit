@@ -2,7 +2,7 @@
 //  BlindAdoptionFixTests.swift
 //  HeadlessKitTests
 //
-//  What four blind adoptions and their drift audits found (aiarcheology#1025): each test fails
+//  What four blind adoptions and their drift audits found: each test fails
 //  without its fix.
 //
 

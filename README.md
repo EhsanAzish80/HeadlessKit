@@ -1,8 +1,43 @@
 # HeadlessKit
 
-Operate a real app **without its UI**. An agent or a test sends commands and reads JSON back,
-while the app runs its real models, persistence and backends. Debug builds only: a Release build
-carries nothing of the kit.
+HeadlessKit lets tests and agents drive a SwiftUI or UIKit app through commands and read its
+state as JSON. You define the screens and actions. The app runs its real models, persistence
+and backends, so use test accounts and data you can reset.
+
+[Quick start](#quick-start) · [Install](#install) · [SwiftUI](#adopt-in-a-swiftui-app) · [UIKit](docs/UIKIT.md) · [Scenarios](docs/SCENARIOS.md) · [CLI](#drive-it-from-the-command-line) · [Agent tools](docs/AUTOMATION.md) · [API](docs/API.md)
+
+**Requirements** · Swift tools 6.1 (Xcode 16.3 or later), iOS 17 or macOS 14 and up.
+No third-party dependencies. App code uses the kit in Debug builds only.
+[Check the Release footprint](#release-footprint).
+
+**Version** · This guide tracks `main`. See the [1.3.0 guide](https://github.com/aiarcheology-com/HeadlessKit/blob/v1.3.0/README.md)
+for the latest tag. [Live automation, MCP, Simulator sessions and resources](docs/AUTOMATION.md)
+are [unreleased](CHANGELOG.md#unreleased). Use the same checkout for the app and CLI to try them.
+
+## Quick start
+
+On a Mac with Xcode selected, clone the repo and check the SwiftUI example's scenarios.
+This first check builds the CLI and validates the scenarios against the checked-in navigation map.
+It needs no Simulator.
+
+```sh
+git clone https://github.com/aiarcheology-com/HeadlessKit.git
+cd HeadlessKit
+scripts/check-example.sh --lint
+```
+
+With an iOS Simulator runtime installed, run either example from the repository root.
+Each command creates a disposable Simulator and removes it when the run finishes.
+
+```sh
+scripts/check-example.sh --session auto
+scripts/check-example.sh UIKitCounterApp --session auto
+```
+
+[CounterApp](Examples/CounterApp) tests counter actions, deep links and live SwiftUI views.
+[UIKitCounterApp](Examples/UIKitCounterApp) tests a chain of animations and its completion.
+
+## Choose the app products
 
 | Product | Depends on | Purpose |
 |-|-|-|
@@ -17,9 +52,7 @@ carries nothing of the kit.
 A SwiftUI app links `HeadlessKit` and `HeadlessKitUI`. A UIKit app links `HeadlessKit` and
 `HeadlessKitUIKit`, and so does a UIKit app that hosts SwiftUI views
 ([docs/UIKIT.md](docs/UIKIT.md#a-uikit-app-that-hosts-swiftui-views)). The other products are for
-host tools and tests. No third-party dependencies.
-iOS 17 and macOS 14 or later, for the whole app target ([Install](#install)); Swift tools 6.1
-(Xcode 16.3 or later).
+host tools and tests.
 
 The two kinds of app are driven differently. In a SwiftUI app, `.headless` replaces the views with
 one status line, so the views do not run and the adapter drives the model; launched with
@@ -35,27 +68,7 @@ views bind to, and that is most of the work: in one such app, about 1,100 lines 
 14 routes ([When the state is in the views](#when-the-state-is-in-the-views)). Live views do not
 avoid it: the kit still reads only what the adapter reads.
 
-This README gets a SwiftUI app from zero to a passing scenario. Three references hold the detail:
-[docs/API.md](docs/API.md), the adapter API (parameters, errors, wait conditions, the navigation
-map); [docs/SCENARIOS.md](docs/SCENARIOS.md), every scenario key and expectation; and
-[docs/UIKIT.md](docs/UIKIT.md), adopting in a UIKit app.
-
-## Quick start
-
-To see it work first, run the example from a checkout of the kit:
-
-```sh
-cd Examples/CounterApp && swift run --package-path ../.. headless test
-```
-
-`scripts/check-example.sh`, from the kit's root, does the same. It builds the `headless` tool and
-the example app, then runs the example's one scenario on a Simulator device named
-`headlesskit-counter-a`, which it creates when missing and erases; the tool uses only devices named
-`headlesskit-counter-*` here. Once both are built, the scenario takes 30 to 40 s and the whole
-command under a minute, most of it the first boot of the freshly erased device.
-`scripts/check-example.sh UIKitCounterApp` runs the UIKit example the same way.
-
-To adopt it in your app:
+## Try it in your app
 
 1. Add the package to the app's Xcode project ([Install](#install)) and link `HeadlessKit` and
    `HeadlessKitUI` to the app target. (A UIKit app: `HeadlessKit` and `HeadlessKitUIKit`, then
@@ -110,19 +123,18 @@ struct CounterScreen: HeadlessScreen {
       "expect": [ { "route": "counter" }, { "equals": { "pointer": "/state/count", "value": 1 } } ] } ] }
 ```
 
-5. Run it from the app's directory. Clone the kit into the app's own build directory, which git
-   ignores (add `.build/` to the app's `.gitignore` if it is not there); the repository is
-   private. `swift run` keeps your working directory, so the tool finds your files. A clone
-   you already have works too: `--package-path <clone>`, with `--scratch-path <dir>` when you
-   must not write into it ([Drive it from the command line](#drive-it-from-the-command-line)).
+5. From the app directory, clone the kit into `.build/` and run the scenario. Add `.build/`
+   to the app's `.gitignore`. Use the tag matching the version Xcode or SwiftPM resolved
+   for the app. The example below uses 1.3.0. **Choose a unique device prefix first.**
+   This command erases any Simulator named `headlesskit-counter-a` with the sample configuration.
 
 ```sh
-gh repo clone aiarcheology-com/HeadlessKit .build/HeadlessKit
+git clone --branch v1.3.0 https://github.com/aiarcheology-com/HeadlessKit.git .build/HeadlessKit
 swift run --package-path .build/HeadlessKit headless test
 ```
 
-   The clone is the newest kit. To run the tool at the version the app resolved, check out that
-   tag: `git -C .build/HeadlessKit checkout <tag>`.
+   If you already have the matching checkout, pass it to `--package-path`.
+   [Drive it from the command line](#drive-it-from-the-command-line) covers read-only checkouts.
 
 `test` builds the app, then runs each scenario in the iOS Simulator, on devices named
 `<devicePrefix><installation>` (here `headlesskit-counter-a`). The tool creates and erases those
@@ -162,12 +174,6 @@ that fixes (`swiftlint --fix`) rewrote about 80 files there in one adoption, the
 Every 1.x release keeps the 1.0.0 Swift API ([Versioning](#versioning)), so the range is safe. To
 pin one release exactly, for a reproducible build, write `exact: "<version>"`, or Exact Version in
 Xcode.
-
-The repository is private: resolving it needs GitHub credentials for git over HTTPS.
-`gh auth setup-git` sets them up for the system git, which `swift` uses. Xcode resolves packages
-with its own git: add your GitHub account in Xcode > Settings > Accounts, or make Xcode use the
-system git and its credentials with
-`defaults write com.apple.dt.Xcode IDEPackageSupportUseBuiltinSCM -bool NO`.
 
 ### Without the Xcode GUI
 
@@ -426,7 +432,7 @@ An adapter is about 30 lines per screen: this one is 84 lines for two screens an
 [docs/API.md](docs/API.md) has every type it uses, and [docs/SCENARIOS.md](docs/SCENARIOS.md) the
 scenario format that drives it.
 
-An action declares where it can end, in one of two places. **Inline**, as in the Quick start,
+An action declares where it can end, in one of two places. **Inline**, as in [Try it in your app](#try-it-in-your-app),
 the action carries its own `summary`, `parameters` and `outcomes`; that needs no map. **In a
 catalog**, as here, the map lists every route's actions as `ActionSpec`s, and the screen
 references each by name with its handler. A catalog is more to write, and it makes the map the
@@ -1003,12 +1009,12 @@ Run it from the directory that holds `headless.json`:
 `swift run --package-path <kit checkout> headless <command>`.
 
 `swift run` writes its `.build` into the package directory, so do not point it at a shared or
-read-only checkout. Clone the kit into the app's own ignored build directory, as in the
-[Quick start](#quick-start), and run it from there:
+read-only checkout. Clone the kit into the app's own ignored build directory, as in
+[Try it in your app](#try-it-in-your-app). For example, to read the CLI help for 1.3.0 run
 
 ```sh
-gh repo clone aiarcheology-com/HeadlessKit .build/HeadlessKit
-swift run --package-path .build/HeadlessKit headless <command>
+git clone --branch v1.3.0 https://github.com/aiarcheology-com/HeadlessKit.git .build/HeadlessKit
+swift run --package-path .build/HeadlessKit headless help
 ```
 
 For a checkout you must not write into, give `swift run` a build directory of your own:
@@ -1016,6 +1022,9 @@ For a checkout you must not write into, give `swift run` a build directory of yo
 
 `swift run` adds a few seconds to every call. For a series of `exec` commands, run the binary it
 built: `.build/HeadlessKit/.build/debug/headless exec state`.
+
+The table covers `main`. The [live automation commands](docs/AUTOMATION.md) from `mcp`
+through `device-port`, `exec capabilities` and the new target selection options are unreleased.
 
 | Command | What it does |
 |-|-|
@@ -1049,8 +1058,8 @@ If your project defines its own `--session` option for `up`, select the Simulato
   app the scenarios test: `up --launch HeadlessScenarios/counter.json`. The file, relative to the
   working directory, is one of two things. A scenario: `up` takes the `launch` block of the
   installation that `--state` names (default `a`), and `{}` when it has none. Or a JSON object
-  that is the launch block itself: `arguments`, `environment`, `privacy`, `stage`. `stage` sources in it
-  resolve against the `headless.json` directory, as a scenario's do. Without `--launch`, `up`
+  that is the launch block itself. See [launch fields](docs/SCENARIOS.md#installations-and-launch).
+  `stage` sources resolve against the `headless.json` directory. Without `--launch`, `up`
   launches with the project-wide block, `launch` in [headless.json](#headlessjson), and without
   one, with no arguments, no environment and nothing staged. A field the file's block has
   replaces the project's; a field it leaves out is the project's.
@@ -1277,7 +1286,7 @@ the project's whole, so it restates the two.
 A build with a build-tool plugin (the SwiftLint plugin, say) fails at "Validate plug-in" in a
 non-interactive build without `-skipPackagePluginValidation` in the `build` argv. A tool that
 scans the repository sees the package checkouts under an in-repository `-derivedDataPath`:
-exclude `.build` in its configuration ([Quick start](#quick-start), step 3).
+exclude `.build` in its configuration ([Install](#install)).
 
 ### An unsigned build: entitlements and app groups
 
@@ -1439,32 +1448,37 @@ Only a change an older peer would misread makes version 2. A server that cannot 
 client's version answers its hello with a `protocolMismatch` error and closes the connection; a
 version 2 server may still serve a version 1 client at version 1. See [CHANGELOG.md](CHANGELOG.md).
 
-The install instructions name no patch version: depend on `from: "1.0.0"` and take the newest
-1.x.
+The package requirement `from: "1.0.0"` allows SwiftPM to resolve compatible 1.x versions.
+Use the corresponding Git tag for the CLI.
 
-To release: add the version's section at the top of `CHANGELOG.md`, headed `X.Y.Z`, then run
+To release, move the **Unreleased** entries into a section headed `X.Y.Z` in `CHANGELOG.md`.
+Update the version links and CLI examples in this guide, then run
 `scripts/check-version.sh <tag>` before creating the tag. It fails when this README or a file in
 `docs/` names a pre-release version (any `X.Y.Z-identifier`) or a version newer than the tag's
-`X.Y.Z`, or when the changelog's first heading is not the tag's `X.Y.Z`. A release candidate's
-tag (`vX.Y.Z-rc.1`) is checked by its `X.Y.Z`, like the final tag: the docs name no patch
-version, so they hold at both. CI runs it again on the pushed tag.
+`X.Y.Z`, or when the changelog's first versioned heading is not the tag's `X.Y.Z`. A release candidate's
+tag (`vX.Y.Z-rc.1`) is checked by its `X.Y.Z`, like the final tag. CI runs it again on the pushed tag.
 
 ## Test
 
 ```sh
-scripts/test.sh                     # swift test, at least 564 tests, none skipped
-scripts/check-example.sh            # builds CounterApp and runs its scenarios in the Simulator: view-free and -headlessViews live
-scripts/check-example.sh UIKitCounterApp             # the same for the UIKit example
+scripts/test.sh                     # swift test, checks the minimum count and rejects skips
+scripts/check-example.sh --session auto              # SwiftUI scenarios, view-free and live
+scripts/check-example.sh UIKitCounterApp --session auto  # UIKit scenario
 scripts/check-example-footprint.sh                   # builds CounterApp in Debug and Release; checks the Release footprint
 scripts/check-example-footprint.sh UIKitCounterApp   # the same for the UIKit example
 scripts/check-host-build.sh         # -c release with and without the HeadlessHost trait, headless included
 scripts/check-version.sh <tag>      # before a release: the docs and the changelog agree with the tag
 ```
 
-`scripts/check-example.sh` needs Xcode and an iOS Simulator runtime, so `scripts/test.sh` and
-CI do not run it. Run it before a release and after a change to `HeadlessKitUI` or
+CI runs `scripts/check-example.sh` with `--lint` for both examples. Run the full scenarios
+with an iOS Simulator runtime before a release and after a change to `HeadlessKitUI` or
 `HeadlessKitUIKit`: CounterApp's `live-views` scenario is the only check that a live session
 waits for a transition on iOS, since the unit tests run on macOS, without UIKit.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to report a bug or test a change.
+For sensitive reports, follow [SECURITY.md](SECURITY.md).
 
 ## License
 

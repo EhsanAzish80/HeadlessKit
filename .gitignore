@@ -3,3 +3,17 @@
 .swiftpm/
 DerivedData/
 /Packages
+xcuserdata/
+*.xcuserstate
+*.xcresult/
+*.xcarchive/
+
+# Local configuration, signing material and HeadlessKit runtime files
+.env
+.env.*
+!.env.example
+*.p12
+*.mobileprovision
+Headless/endpoint.json
+headless-record-*.json
+headless-build-*.log
