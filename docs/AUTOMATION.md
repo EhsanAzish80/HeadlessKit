@@ -57,6 +57,11 @@ In `headless.json` or a scenario installation, set the following fields inside `
 }
 ```
 
+A custom `HeadlessProject` can accept these same two fields in `prepareLaunch(_:)`.
+Remove `resources` and `requires` from the app-specific options, build the launch plan, then call
+`try plan.applySimulatorOptions(resources: resources, requires: requires, relativeTo: root)`
+with the project directory. This preserves the app's own arguments and staging closure.
+
 The host resolves media relative to the project directory under the same rules as staged
 files. It sets light or dark appearance, sets location and imports media once before installation.
 Launch retries and scenario relaunches do not import a second copy. Repeating `up` imports again.

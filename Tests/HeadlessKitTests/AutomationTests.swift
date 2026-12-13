@@ -242,6 +242,18 @@ final class AutomationTests: XCTestCase {
 		XCTAssertFalse(output.lines.joined().contains(endpoint.token))
 	}
 
+	func testCustomProjectCanApplySimulatorOptionsWithoutLosingItsOwnLaunchPlan() throws {
+		let directory = FileManager.default.temporaryDirectory
+		var plan = HeadlessLaunchPreparation(arguments: ["-appFlag", "yes"], environment: ["TEST": "1"])
+		XCTAssertThrowsError(try plan.applySimulatorOptions(resources: ["locale": "de_DE"], requires: [""], relativeTo: directory))
+		XCTAssertNil(plan.resources)
+		try plan.applySimulatorOptions(resources: ["locale": "de_DE"], requires: ["stagedImages"], relativeTo: directory)
+		XCTAssertEqual(plan.arguments, ["-appFlag", "yes", "-AppleLocale", "de_DE"])
+		XCTAssertEqual(plan.environment, ["TEST": "1"])
+		XCTAssertEqual(plan.requiredCapabilities, ["stagedImages"])
+		XCTAssertThrowsError(try plan.applySimulatorOptions(resources: ["appearance": "dark"], requires: nil, relativeTo: directory))
+	}
+
 	func testSimulatorInputsAndRequiredCapabilities() throws {
 		try Data([1]).write(to: directory.appendingPathComponent("cat.jpg"))
 		let config = directory.appendingPathComponent("headless.json")

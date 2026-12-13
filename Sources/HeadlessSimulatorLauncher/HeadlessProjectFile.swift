@@ -278,21 +278,7 @@ public struct HeadlessProjectFile: HeadlessProject, Decodable {
 		}
 		let stage = members.removeValue(forKey: "stage")
 		var preparation = try HeadlessProjectDefaults.prepareLaunch(.object(members))
-		if let resources {
-			preparation.resources = try SimulatorResources(resources, directory: directory)
-			if let locale = preparation.resources?.locale {
-				guard !preparation.arguments.contains("-AppleLocale") else {
-					throw HeadlessUsageError("use only one of resources.locale and -AppleLocale")
-				}
-				preparation.arguments += ["-AppleLocale", locale]
-			}
-		}
-		if let requires {
-			guard let names = requires.arrayValue, names.allSatisfy({ $0.stringValue?.isEmpty == false }) else {
-				throw HeadlessUsageError("requires expects an array of capability names")
-			}
-			preparation.requiredCapabilities = names.compactMap(\.stringValue)
-		}
+		try preparation.applySimulatorOptions(resources: resources, requires: requires, relativeTo: directory)
 		if let stage {
 			let entries = try Self.stagedEntries(stage, directory: directory)
 			if entries.isEmpty == false {

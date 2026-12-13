@@ -58,6 +58,28 @@ struct SimulatorResources: Sendable {
 }
 
 extension HeadlessLaunchPreparation {
+	/// Apply the same launch fields as a headless.json project after parsing app-specific options.
+	/// Photo paths are relative to the project directory. A failed validation leaves the plan intact.
+	public mutating func applySimulatorOptions(resources: JSONValue?, requires: JSONValue?, relativeTo directory: URL) throws {
+		let inputs = try resources.map { try SimulatorResources($0, directory: directory) }
+		if let inputs {
+			guard self.resources == nil else { throw HeadlessUsageError("resources already configured") }
+			if inputs.locale != nil, arguments.contains("-AppleLocale") {
+				throw HeadlessUsageError("use only one of resources.locale and -AppleLocale")
+			}
+		}
+		if let requires {
+			guard let names = requires.arrayValue, names.allSatisfy({ $0.stringValue?.isEmpty == false }) else {
+				throw HeadlessUsageError("requires expects an array of capability names")
+			}
+			requiredCapabilities = names.compactMap(\.stringValue)
+		}
+		if let inputs {
+			self.resources = inputs
+			if let locale = inputs.locale { arguments += ["-AppleLocale", locale] }
+		}
+	}
+
 	func checkCapabilities(_ hello: ServerHello) throws {
 		let offered = hello.capabilities?.value(at: "/capabilities")?.objectValue ?? [:]
 		let missing = requiredCapabilities.filter { offered[$0] != true }
