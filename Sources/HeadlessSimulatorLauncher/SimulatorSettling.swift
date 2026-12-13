@@ -15,7 +15,7 @@ import Foundation
 /// few seconds after `bootstatus -b` reports the device booted, and then succeed unchanged (seen on
 /// Xcode 27.2 beta). There is no finer readiness signal to wait on, so the step itself is retried.
 ///
-/// Looked for and not found (iOS 27.0 runtime, AIA-1026): a first launch fails on about half of
+/// Looked for and not found (iOS 27.0 runtime): a first launch fails on about half of
 /// freshly erased devices, and the device's log shows SpringBoard accepting the request and
 /// starting the app a moment later, after `simctl` has been told there is no process. Waiting
 /// first for SpringBoard's `com.apple.springboard.finishedstartup` state left 4 failures in 10

@@ -4,10 +4,22 @@ This project follows [Semantic Versioning](https://semver.org). From 1.0.0 on, o
 version breaks the Swift API. The wire protocol has its own version, `HeadlessProtocol.version`:
 every 1.x release speaks version 1.
 
+## Unreleased
+
+- Drive a running app with MCP tools, observe live events, transfer files, record commands
+  and replay a scenario. Attach to a local Mac app or, experimentally, a physical iOS device.
+- Isolate Simulator sessions by name or use `--session auto` for disposable devices.
+  Configure media, location, appearance and locale, and check required capabilities at launch.
+  See [Automation](docs/AUTOMATION.md) for examples.
+- Escape literal scenario placeholders with `$${`. A failed best-effort relaunch no longer
+  hides required cleanup failures.
+- A client deadline now includes time spent waiting for earlier requests.
+  Integer arguments must be between −9,007,199,254,740,991 and 9,007,199,254,740,991.
+  Pass larger identifiers as strings.
+
 ## 1.3.0 (2026-10-03)
 
-Follow-ups from the blind re-adoptions of 1.2.0 (aiarcheology#1026). No breaking change; wire
-protocol version 1.
+Follow-ups from testing 1.2.0 in sample apps. No breaking changes. Wire protocol version 1.
 
 **Added**
 
@@ -49,9 +61,8 @@ protocol version 1.
 
 ## 1.2.0 (2026-10-02)
 
-Library support for the limits the adoptions kept meeting (aiarcheology#1022), and the
-frictions of a cold adoption in a UIKit app that hosts SwiftUI (aiarcheology#1024). No breaking
-change: every earlier signature is unchanged, and new parameters come as overloads. Wire protocol
+Improvements for common integration problems, including UIKit apps that host SwiftUI.
+Every earlier signature is unchanged, and new parameters come as overloads. Wire protocol
 version 1. A `headless.json` or a scenario that uses a new key is refused by an older tool, as
 any unknown key is.
 
@@ -159,7 +170,7 @@ any unknown key is.
   and `HeadlessLaunch.current.views` are printed in docs/API.md. `HeadlessWait.untilChanged` and
   `until` take closure literals: a stored `() -> Void` is refused because a `@MainActor`
   function type is `@Sendable`; the signatures are unchanged (docs/API.md "HeadlessWait").
-- **Docs for the drifts four blind adoptions showed (aiarcheology#1025).** No API change.
+- **Docs for the drifts four blind adoptions showed.** No API change.
   - What an adopter adds for headless (a counter, a flag, a seam, an accessor) must be under
     `#if DEBUG`, with the forms; the footprint check counts kit symbols only (README "What you
     add for headless must be gated", "Check it").
@@ -188,7 +199,7 @@ any unknown key is.
     `--package-path` for an existing clone and the device the tool creates; the project-file
     recipe covers a missing list and a source file in an older project.
 
-**From four blind adoptions and their drift audits (aiarcheology#1025)**
+**From four blind adoptions and their drift audits**
 
 - **Fixed: a custom scheme's approval is keyed as the link spells it.** `open
   'com.example.App://item'` wrote the Simulator's approval under the lowercased scheme, the
@@ -250,8 +261,8 @@ any unknown key is.
 Released as 1.1.0, not 1.0.1, because it adds public API. Its release candidates were tagged
 `v1.0.1-rc.1` and `v1.0.1-rc.2`.
 
-UIKit adoption, and fixes for the findings of four more outside adoptions (Adoptions 4 to 7 in
-`ADOPTION-FEEDBACK.md`, aiarcheology#1020). No breaking change: every 1.0.0 signature is unchanged,
+UIKit support and fixes from [adoptions 4 to 7](docs/history/adoption-feedback.md).
+Every 1.0.0 signature is unchanged,
 new parameters come as overloads or with defaults, and a fixture written as a 1.0.0 adopter would
 write it compiles against both (`SourceCompatibility100Tests`). Wire protocol version 1.
 
@@ -336,10 +347,14 @@ write it compiles against both (`SourceCompatibility100Tests`). Wire protocol ve
   the scenarios are looked for. A scenario that could never pass may now fail the check where
   1.0.0 let it through to the run.
 
+## 1.0.0 (2026-10-01)
+
+The stable tag points to the same commit as `v1.0.0-rc.3`.
+
 ## 1.0.0-rc.3 (2026-10-01)
 
-A move model for the navigation findings of the three adoptions (`ADOPTION-FEEDBACK.md`,
-aiarcheology#1017); the design is [docs/moves.md](docs/moves.md). It breaks adapters that declare
+A [move model](docs/moves.md) based on navigation problems found in the first three
+[adoptions](docs/history/adoption-feedback.md). It breaks adapters that declare
 moves, and changes which moves pass. Wire protocol version 1: every new field is optional.
 
 **Added**
@@ -434,7 +449,7 @@ executed; `goto` still accepts one hop of the app's own moves.
 
 ## 1.0.0-rc.2 (2026-10-01)
 
-Fixes and documentation from three outside adoptions (`ADOPTION-FEEDBACK.md`), with no breaking
+Fixes and documentation from three [sample app integrations](docs/history/adoption-feedback.md), with no breaking
 API change. Wire protocol version 1: every new field is optional, and older peers decode as before.
 
 - **Transport lifecycle.** `stop()` during startup resumes a `start()` still waiting for the
@@ -488,7 +503,7 @@ API change. Wire protocol version 1: every new field is optional, and older peer
   - `exec` on a device that is shut down exits 64 with "the app on … is not running", like any
     other `exec` before `up`, instead of 1 with `simctl`'s error.
 
-## 1.0.0 (unreleased)
+## 1.0.0-rc.1 (2026-09-30)
 
 - **The host side.** `HeadlessSimulatorLauncher`, a new macOS host library, builds, installs,
   launches and drives an app in the iOS Simulator, on devices named `<devicePrefix><installation>`
@@ -522,7 +537,7 @@ API change. Wire protocol version 1: every new field is optional, and older peer
   2 server may serve a version 1 client by answering at version 1, and then sends it nothing only
   version 2 defines.
 
-## 0.3.0 (unreleased)
+## 0.3.0-rc.1 (2026-09-30)
 
 - **`HeadlessKitUI`**, a new optional product for SwiftUI apps: `.headless(when:)` swaps a window's
   content for a status line and serves the application; `HeadlessServerView` does the same for an
@@ -538,7 +553,7 @@ API change. Wire protocol version 1: every new field is optional, and older peer
   make an adopter's own type of the same name ambiguous where both modules are imported.
 - Doc comments no longer cite the app the kit came from.
 
-## 0.2.0 (unreleased)
+## 0.2.0-rc.1 (2026-09-30)
 
 - **Zero Release footprint.** Every source file compiles only under `DEBUG || HeadlessHost`, so
   an app's Release build links three empty modules: no server, no listener, no `Network` import.

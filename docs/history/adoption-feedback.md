@@ -1,13 +1,9 @@
 # Adoption feedback
 
-Findings from adopting HeadlessKit in apps nobody here wrote, kept as the backlog for improving the
-kit. One section per adoption, written by an agent that followed `README.md` as an outside adopter
-would, without reading the sources first. Each finding says what the adopter needed, what the README
-said, and what it took. Do not edit another adoption's section; add a "Status" line when a finding is
-fixed, with the version.
-
-Format per finding: `<id>. [<area>] [<severity>] <title>` — Needed / README said / What it took /
-Suggested fix. Areas: README, API, CLI, scenario, UIKit, kit-bug, sample-limit. Severity: blocker, major, minor, nit.
+These historical notes record what agents encountered when integrating HeadlessKit into
+sample apps using the documentation available at the time. Commands, version pins and
+limitations refer to the builds named in each section. See the [current guide](../../README.md)
+for installation instructions and the [changelog](../../CHANGELOG.md) for fixes.
 
 ---
 
@@ -17,7 +13,6 @@ Result: green `headless test` on the first run; Release footprint 0/0/0. Clone t
 12m47s (1.5 min of it the sample's own Xcode-27 fix). Adapter 140 lines for 11 routes and 14 action
 kinds; call site +6; navigation state out of views +31/-14; project wiring +51; headless.json 7;
 scenario 14. The README's "~30 adapter lines" holds per screen, not per app.
-Full report: ../sample-food-truck/HEADLESS-SPIKE.md and aiarcheology#1004.
 
 ### README gaps and API friction, ranked by time cost
 
@@ -113,8 +108,7 @@ Size: the adapter is 274 lines (8 routes, 14 actions, a 30-edge map). The call s
 `ContentView`. Moving navigation out of view `@State` took +39/−15 lines, counting the whole new `AppNavigation.swift`: tab selection, the backyard
 path and two sheet flags. The pbxproj wiring is 38 lines, `headless.json` 7, and the scenario 10.
 Footprint: Release has 0/0/0/0 across 16 Mach-O files; the Debug control has 3986 symbols, 14
-imports, 40 modules and 1 endpoint string. Full report: `sample-backyard-birds/HEADLESS-SPIKE.md`
-on the local branch `headless-spike`.
+imports, 40 modules and 1 endpoint string.
 
 A2-1. [README] [major] No API reference beyond a zero-argument action
 - Needed: action parameters, a parameterized route move, the navigation map, and the error to throw from a handler.
@@ -243,7 +237,6 @@ App fixes for Xcode 27, not counted: 1 source line, `-skipMacroValidation`, and
 `SWIFT_COMPILATION_MODE=wholemodule` (swift-sharing 2.8.0 fails to link incrementally on the 27.2 beta).
 Disclosure: `head -40` on this file to read the header also printed Adoption 1's findings 1–3 before I
 wrote mine.
-Full report: ../syncups/HEADLESS-SPIKE.md and aiarcheology#1004.
 
 A3-1. [API] [major] No notion of time or of a screen appearing
 - Needed: to drive a meeting whose timer and speech recognition start in the view's `.task` and run on `\.continuousClock`.
@@ -359,7 +352,7 @@ pairs (11 routes, 29 action names) ran in a green 6-scenario suite in 10m54s. Re
 code lines, of which screens are 338, 17–59 each. Moving dismissal and alert clearing out of the views
 cost +20/−9 model lines, plus 5 test lines; with them the app's unit tests match the pre-change
 baseline. The one control in the running app with no action is the speech-permission prompt, which
-iOS draws. Report: ../syncups/HEADLESS-COVERAGE.md.
+iOS draws.
 
 A3-13. [API] [major] Parameters cannot declare allowed values or ranges
 - Needed: the theme picker (16 `Theme` raw values) and the length slider (5–30) as parameters a client can discover.
@@ -438,7 +431,7 @@ A4-2. [README] [major] On-appear and launch-time loads have no documented home
 A4-3. [README] [minor] Install describes the Xcode GUI only
 - Needed: add the package to an `.xcodeproj` from the command line.
 - Docs said: "In Xcode, choose File > Add Package Dependencies…".
-- What it took: about 2 minutes, 25 hand-written lines in `project.pbxproj` copied from the app's existing package: one `XCRemoteSwiftPackageReference` (`exactVersion`), two `XCSwiftPackageProductDependency`, two `PBXBuildFile`, and the list entries. Plain `xcodebuild -resolvePackageDependencies` then resolved the private repository by URL in 6 s; `-scmProvider system` was not needed.
+- What it took: about 2 minutes, 25 hand-written lines in `project.pbxproj` copied from the app's existing package: one `XCRemoteSwiftPackageReference` (`exactVersion`), two `XCSwiftPackageProductDependency`, two `PBXBuildFile`, and the list entries. Plain `xcodebuild -resolvePackageDependencies` then resolved the repository by URL in 6 s; `-scmProvider system` was not needed.
 - Suggested fix: print those entries in Install, or ship a command that adds them.
 - Status: fixed in 1.1.0 (README "Without the Xcode GUI" prints the `project.pbxproj` entries, with `upToNextMajorVersion`).
 
@@ -1087,7 +1080,7 @@ I2-12. [API] [nit] No guidance for "the write reached disk" when the store is Us
 - Suggested fix: one line on UserDefaults. Docs at this tag: the rule yes, this case no.
 Status: open, design.
 
-What worked without friction: URL resolution of the private repository by Xcode's own SCM; the pbxproj recipe in
+What worked without friction: URL resolution of the repository by Xcode's own SCM; the pbxproj recipe in
 a project with file-system-synchronized groups; an app product with a space in its name; `goto` through
 `narrowedTo:`; `--report`, `--coverage`, `--lint`, `--no-build`, `--app-moves off`; exit codes; the footprint
 script on an app with four extensions.
@@ -1174,7 +1167,7 @@ Not kit findings: `headless build` passes through xcodebuild's `error: the follo
 with exit code 0 but produced no further output` on a build that succeeds (Xcode beta noise;
 `test` hides it, as documented).
 
-## Known limits of 1.0.0-rc.3 (review of aiarcheology#1017)
+## Known limits of 1.0.0-rc.3
 
 R-1. [scenario] [minor] A `problem` seen only by an `unless` read is not reported
 - The runner's state read for `unless` is not a step response, so an undeclared action seen only there, on a step that is then skipped, fails nothing; the next step that reaches the screen fails on it.

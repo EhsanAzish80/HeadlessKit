@@ -2,8 +2,8 @@
 # Runs an example's scenarios end to end with the kit's own `headless` tool: builds the example for
 # the iOS Simulator, then runs every scenario on devices named by its headless.json
 # (headlesskit-counter-* for CounterApp, headlesskit-uikit-* for UIKitCounterApp).
-# Needs Xcode and an iOS Simulator runtime, so it is not part of scripts/test.sh and CI does not run
-# it: run it before a release, and after any change to HeadlessKitUI or HeadlessKitUIKit.
+# CI uses --lint only. Run with --session auto and an iOS Simulator runtime before a release
+# and after any change to HeadlessKitUI or HeadlessKitUIKit.
 # CounterApp's scenarios cover both views modes of a SwiftUI app: `counter` and `links` launch
 # view-free (the default) and `counter` asserts that no view ran; `live-views` launches with
 # `-headlessViews live` and asserts on what only the mounted views' own .onAppear, .task and

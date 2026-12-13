@@ -11,12 +11,13 @@ rule, and its advice to move navigation into a model, are for `.headless` only.
 
 `Examples/UIKitCounterApp` is the worked example: a navigation stack, a pushed screen, an alert, a
 bar button and a stepper, in 150 lines of adapter. Run it from the kit's root with
-`scripts/check-example.sh UIKitCounterApp`; it needs Xcode and an iOS Simulator runtime.
+`scripts/check-example.sh UIKitCounterApp --session auto` on `main` with Xcode and an iOS
+Simulator runtime installed.
 
 This page covers what differs for UIKit: linking, serving, routes, actions and settling. The
 adapter itself (`HeadlessApplication`, screens, actions; all on the main actor), `headless.json`,
 scenarios and `headless test` are the same as for SwiftUI: see the README's
-[Quick start](../README.md#quick-start), steps 3 to 5, and [API.md](API.md).
+[Try it in your app](../README.md#try-it-in-your-app), steps 3 to 5, and [API.md](API.md).
 
 Everything here compiles only in a configuration that defines `DEBUG`. Write the adapter and the
 call below inside `#if DEBUG`; see "Release footprint" in the [README](../README.md).
