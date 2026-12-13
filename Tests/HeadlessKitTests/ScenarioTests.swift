@@ -15,6 +15,7 @@ final class FakeLauncher: InstallationLauncher {
 
 	var log: [String] = []
 	var failingInstallations: Set<String> = []
+	var failingRelaunches: Set<String> = []
 	/// Installations whose app declares no navigation map, as an app built before maps did.
 	var undeclaredInstallations: Set<String> = []
 	/// Maps an installation's first launch declares instead of `CounterApp.declaredMap`, as an older
@@ -27,7 +28,7 @@ final class FakeLauncher: InstallationLauncher {
 
 	func launch(installation: String, options: JSONValue, relaunch: Bool) async throws -> any HeadlessDriving {
 		log.append("launch \(installation)\(relaunch ? " (relaunch)" : "")")
-		if failingInstallations.contains(installation) {
+		if failingInstallations.contains(installation) || (relaunch && failingRelaunches.contains(installation)) {
 			throw ScenarioError("cannot launch \(installation)")
 		}
 		let app = CounterApp()
@@ -204,6 +205,25 @@ final class ScenarioTests: XCTestCase {
 		// The report's own JSON says which failure was tolerated, so nothing downstream reads it as a pass.
 		let json = try XCTUnwrap(String(bytes: HeadlessCoding.makeEncoder().encode(report), encoding: .utf8))
 		XCTAssertTrue(json.contains(#""bestEffort":true"#), json)
+	}
+
+	func testFailedBestEffortRelaunchDoesNotHideRequiredCleanup() async throws {
+		let launcher = FakeLauncher()
+		launcher.failingRelaunches = ["a"]
+		let report = try await run(#"""
+		{ "schemaVersion": 1, "name": "cleanup", "installations": { "a": {}, "b": {} },
+		  "steps": [],
+		  "teardown": [
+		    { "on": "a", "relaunch": true, "bestEffort": true },
+		    { "on": "a", "perform": { "action": "increment" } },
+		    { "on": "b", "perform": { "action": "increment" } }
+		  ] }
+		"""#, launcher: launcher)
+		XCTAssertFalse(report.passed)
+		XCTAssertEqual(report.warnings.count, 1)
+		XCTAssertEqual(report.teardown.map(\.index), [0, 1, 2])
+		XCTAssertTrue(report.failures.contains { $0.contains("teardown[1]") && $0.contains("'a' is not running") })
+		XCTAssertEqual(launcher.sent, ["b perform"])
 	}
 
 	func testAnOrdinaryTeardownFailureStillFailsTheRun() async throws {

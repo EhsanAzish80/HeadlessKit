@@ -1173,19 +1173,22 @@ final class HeadlessSimulatorTests: XCTestCase {
 		XCTAssertEqual(processes.simctl, [["list", "devices", "-j"]])
 	}
 
+	private nonisolated static let runtimes = #"{"runtimes":[{"identifier":"R-27","version":"27.0","platform":"iOS","isAvailable":true,"supportedDeviceTypes":[{"identifier":"D-phone","productFamily":"iPhone","minRuntimeVersion":1}]}]}"#
+
 	func testDevicesResolveByExactNameAndAMissingOneIsCreatedUnderIt() async throws {
-		let runtimes = #"{"runtimes":[{"identifier":"R-27","version":"27.0","platform":"iOS","isAvailable":true,"supportedDeviceTypes":[{"identifier":"D-phone","productFamily":"iPhone","minRuntimeVersion":1}]}]}"#
 		let processes = FakeProcesses { arguments in
 			switch Array(arguments.prefix(3)) {
 			case ["simctl", "list", "devices"]: deviceList([("other-a", "OTHER"), ("headless-ab", "AB"), ("Headless-A", "CAPS")])
-			case ["simctl", "list", "runtimes"]: Data(runtimes.utf8)
+			case ["simctl", "list", "runtimes"]: Data(Self.runtimes.utf8)
 			case ["xcodebuild", "-version", "-sdk"]: Data("27.0\n".utf8)
 			case ["simctl", "create", "headless-a"]: Data("NEW-UDID\n".utf8)
 			default: Data()
 			}
 		}
 		let output = OutputLines()
-		let simulator = try HeadlessSimulator(installation: "a", project: ToolTestProject(app: directory), environment: environment(processes, output))
+		var environment = environment(processes)
+		environment.writeError = output.write
+		let simulator = try HeadlessSimulator(installation: "a", project: ToolTestProject(app: directory), environment: environment)
 		XCTAssertEqual(try simulator.buildDestination(), "NEW-UDID")
 		XCTAssertEqual(processes.simctl.last, ["create", "headless-a", "D-phone", "R-27"])
 		XCTAssertEqual(output.lines, ["Created headless-a (NEW-UDID)"])
@@ -1225,6 +1228,50 @@ final class HeadlessSimulatorTests: XCTestCase {
 
 	private func makeApp(_ app: URL) throws {
 		try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+	}
+
+	func testInvalidInstallationDoesNotPreventOtherScenariosOrTheirReports() async throws {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		let reports = directory.appendingPathComponent("reports.json")
+		var args = ["test", "--no-build", "--report", reports.path]
+		for (name, installation) in [("invalid", "A"), ("valid", "a")] {
+			let url = directory.appendingPathComponent(name + ".json")
+			let scenario = Scenario(name: name, installations: [installation: Installation()], steps: [Step(expect: [.route("home")])])
+			try JSONEncoder().encode(scenario).write(to: url)
+			args.append(url.path)
+		}
+		do {
+			try await HeadlessTool.run(args, project: ToolTestProject(app: app), environment: environment(processes))
+			XCTFail("the invalid installation passed")
+		} catch is HeadlessTool.Reported {}
+		let results = try JSONDecoder().decode([ScenarioReport].self, from: Data(contentsOf: reports))
+		XCTAssertEqual(results.map(\.scenario), ["invalid", "valid"])
+		XCTAssertTrue(results.first?.setupFailure?.contains("not a usable installation name") == true)
+		XCTAssertEqual(results.last?.passed, true)
+	}
+
+	func testUpKeepsDeviceReplacementMessagesOutOfItsJSON() async throws {
+		let (launch, app) = try await launchingProcesses()
+		try makeApp(app)
+		let processes = FakeProcesses { arguments in
+			switch Array(arguments.prefix(3)) {
+			case ["simctl", "list", "devices"]:
+				return Data(#"{"devices":{"old":[{"name":"headless-a","udid":"OLD","state":"Shutdown","isAvailable":false}]}}"#.utf8)
+			case ["simctl", "list", "runtimes"]: return Data(Self.runtimes.utf8)
+			case ["xcodebuild", "-version", "-sdk"]: return Data("27.0\n".utf8)
+			case ["simctl", "create", "headless-a"]: return Data(Self.udid.utf8)
+			default: return try launch.run(executable: "/usr/bin/xcrun", arguments: arguments)
+			}
+		}
+		let output = OutputLines()
+		let errors = OutputLines()
+		var environment = environment(processes, output)
+		environment.writeError = errors.write
+		try await HeadlessTool.run(["up"], project: ToolTestProject(app: app), environment: environment)
+		let stdout = Data(output.lines.joined(separator: "\n").utf8)
+		XCTAssertEqual(try JSONDecoder().decode(JSONValue.self, from: stdout).value(at: "/device"), "headless-a")
+		XCTAssertEqual(errors.lines.map { $0.split(separator: " ").first }, ["Deleted", "Created"])
 	}
 
 	func testUpLaunchesWithTheProjectsArgumentsAndPrintsWhereTheAppIsWithoutItsToken() async throws {
@@ -1626,6 +1673,30 @@ final class HeadlessSimulatorTests: XCTestCase {
 		XCTAssertEqual(try HeadlessSimulator(installation: "a", project: project, environment: environment(FakeProcesses()), stepTimeout: .seconds(2)).stepTimeout, .seconds(2), "the run's own replaces it")
 		project.stepTimeout = .seconds(90)
 		XCTAssertEqual(try HeadlessSimulator(installation: "a", project: project, environment: environment(FakeProcesses())).stepTimeout, .seconds(90))
+	}
+
+	func testResourcesArePreparedOnceAndRequirementsCheckedOnRelaunch() async throws {
+		let (processes, app) = try await launchingProcesses()
+		try makeApp(app)
+		try Data([0]).write(to: directory.appendingPathComponent("cat.jpg"))
+		let config = #"{"app":"App.app","bundleIdentifier":"example.app","launch":{"resources":{"photos":["cat.jpg"],"locale":"de_DE"}}}"#
+		try Data(config.utf8).write(to: directory.appendingPathComponent("headless.json"))
+		let project = try HeadlessProjectFile.load(from: directory)
+		let launcher = ClosingLauncher(base: SimulatorLauncher(project: project, environment: environment(processes), appMoves: .oneHop))
+		_ = try await launcher.launch(installation: "a", options: [:], relaunch: false)
+		try await launcher.terminate(installation: "a")
+		do {
+			_ = try await launcher.launch(installation: "a", options: ["requires": ["camera"]], relaunch: true)
+			XCTFail("relaunch ignored the missing capability")
+		} catch let error as HeadlessUsageError {
+			XCTAssertTrue(error.description.contains("camera"))
+		}
+		let calls = processes.simctl
+		XCTAssertEqual(calls.filter { $0.first == "addmedia" }.count, 1)
+		XCTAssertLessThan(try XCTUnwrap(calls.firstIndex { $0.first == "addmedia" }),
+						  try XCTUnwrap(calls.firstIndex { $0.first == "install" }))
+		XCTAssertEqual(calls.filter { $0.first == "launch" && $0.suffix(2) == ["-AppleLocale", "de_DE"] }.count, 2)
+		XCTAssertEqual(calls.last, ["terminate", Self.udid, "example.app"])
 	}
 
 	// MARK: Privacy grants

@@ -30,6 +30,22 @@ final class JSONValueAndWireTests: XCTestCase {
 		XCTAssertEqual(try encode(JSONValue.number(-0.0)), "0")
 	}
 
+	func testIntegerArgumentsRejectRoundedJSONNumbersAtBothLimits() throws {
+		let parameters = [ParameterSpec("n", .integer)]
+		for sign in ["", "-"] {
+			let safe = try decode(JSONValue.self, sign + "9007199254740991")
+			let args = try Arguments.validated(["n": safe], against: parameters, subject: "test")
+			XCTAssertEqual(try args.integer("n"), Int(sign + "9007199254740991"))
+			for digits in ["9007199254740992", "9007199254740993"] {
+				let value = try decode(JSONValue.self, sign + digits)
+				XCTAssertNil(value.intValue)
+				XCTAssertThrowsError(try Arguments.validated(["n": value], against: parameters, subject: "test")) {
+					XCTAssertEqual(($0 as? HeadlessError)?.code, .invalidArgument)
+				}
+			}
+		}
+	}
+
 	func testEncodingSortsKeys() throws {
 		XCTAssertEqual(try encode(["b": 1, "a": 2] as JSONValue), #"{"a":2,"b":1}"#)
 	}

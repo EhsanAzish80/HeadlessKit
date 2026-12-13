@@ -57,6 +57,8 @@ public protocol HeadlessProject: Sendable {
 /// What one launch passes to the app — arguments and environment — and what it puts in the app's
 /// container first.
 public struct HeadlessLaunchPreparation: Sendable {
+	public var requiredCapabilities: [String] = []
+	var resources: SimulatorResources?
 	/// The app's launch arguments, after the ones that request headless mode. None may contain a
 	/// NUL character.
 	public var arguments: [String]

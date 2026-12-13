@@ -49,7 +49,12 @@ project's launcher does (`HeadlessProject.prepareLaunch`). Installation names ar
 lowercase letters, digits or `-`, starting with a letter or digit, since each names a device:
 `<devicePrefix><name>`.
 
-For a `headless.json` project, `launch` takes four optional keys, and any other is refused:
+For a `headless.json` project, `launch` accepts six optional keys.
+
+- `resources` sets up Photos, simulated location, appearance and the app locale. See
+  [Simulator resources](AUTOMATION.md#simulator-resources) for the JSON and when each applies.
+- `requires` lists capability names the adapter must report as true at launch. A missing
+  capability fails setup before any scenario step runs. An empty array clears inherited requirements.
 
 - `arguments`: an array of strings, passed to the app after the arguments that ask for headless
   mode. `-interface` and `-headlessAppMoves` are refused: the tool sets them. So is an argument
@@ -322,7 +327,8 @@ in the run.
 
 For cleanup that must be tried from wherever a failed run stopped, where it may have nothing to do
 after a successful one. The failure is printed as a warning (`⚠︎`) and does not fail the run. Only
-teardown steps may be best effort.
+teardown steps may be best effort. If a best-effort `relaunch` fails, later steps on that
+installation still count. A required cleanup that cannot run fails the scenario.
 
 ### unless
 
@@ -393,6 +399,8 @@ Any string in a command (the `goto` route, the `perform` action and argument val
 condition and argument values, the `openURL` link) or in an expectation's `route`, `notRoute`, `equals` value or
 `matches` pattern may use (an `error` code is compared as written):
 
+- `$${` writes a literal `${`. For example, `$${customer}` sends the text `${customer}`
+  without reading a capture. The recorder escapes included strings automatically.
 - `${name}`: a variable an earlier step captured. A string that is exactly `${name}` takes the
   captured JSON value with its type, so `"value": "${step}"` compares as the number 3; inside a
   longer string it is inserted as text.

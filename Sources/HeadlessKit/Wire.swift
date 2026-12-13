@@ -289,6 +289,7 @@ public struct Response: Codable, Sendable, Equatable {
 public struct ClientHello: Codable, Sendable, Equatable {
 	public let protocolVersion: Int
 	public let token: String
+	package var observe: Bool?
 
 	public init(protocolVersion: Int = HeadlessProtocol.version, token: String) {
 		self.protocolVersion = protocolVersion
@@ -298,6 +299,8 @@ public struct ClientHello: Codable, Sendable, Equatable {
 
 /// The server's answer to a valid `ClientHello`.
 public struct ServerHello: Codable, Sendable, Equatable {
+	/// Absent on older peers. The adapter reports the capabilities available at launch.
+	public package(set) var capabilities: JSONValue?
 	public let protocolVersion: Int
 	public let metadata: [String: JSONValue]
 	/// The routes the app declares, in declaration order; absent when it declares none. Optional so

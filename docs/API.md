@@ -175,7 +175,7 @@ converted:
 | Kind | Accepts |
 |-|-|
 | `.string` | a JSON string; `7` is refused |
-| `.integer` | a JSON number with no fractional part; `"3"` and `2.5` are refused |
+| `.integer` | a JSON number with no fractional part in the range −9,007,199,254,740,991 through 9,007,199,254,740,991. Use strings for larger identifiers. |
 | `.number` | a finite JSON number |
 | `.boolean` | `true` or `false` |
 
@@ -280,6 +280,13 @@ and can still read `/state/error`. A load nobody performs, the one at launch, ha
 fail: it reports through state and a wait condition only. Know what a throw skips: the session
 does not await `settle` and does not check the landing after a handler that throws, and a catalog
 has no way to declare "this action can fail", so say it in the action's summary.
+
+## Capabilities, events and files
+
+An adapter can conform to `HeadlessFeatures` to report `headlessCapabilities` in the handshake
+and publish live notifications on `headlessEvents`. The built-in command events need no adapter
+changes. A read-only observer can subscribe alongside the controller. `HeadlessArtifacts` shares
+binary files by UUID. See [running targets and agent tools](AUTOMATION.md) for examples.
 
 ## context() and metadata
 
@@ -814,18 +821,18 @@ connect first can take a few times the limit at most. `requestTimeout` defaults 
 session's longest `wait` (`HeadlessSession.maximumWaitTimeout`, 600 s) and a minute, so a
 `wait` at the ceiling still ends in the app, with a response. `send(_:timeout:)` gives one
 command its own limit instead, and `connect(timeout:)` the handshake alone, for a launcher with
-a deadline of its own. `send(_:deadline:)` takes a `ContinuousClock.Instant` and gives the whole
-exchange one budget: the connection, the handshake, the request and the response all end at
-it. A limit that is not above zero, or a deadline that has passed, is refused at once, as a
-timeout, and nothing is sent:
+a deadline of its own. `send(_:deadline:)` takes a `ContinuousClock.Instant` and gives the queue,
+connection, handshake, request and response one shared budget. If the deadline expires in the
+queue, the command times out in `.sending` without sending anything or disturbing the active
+exchange. A nonpositive limit or an expired deadline fails immediately.
 
 ```swift
 let client = HeadlessClient(endpoint: endpoint)
 let response = try await client.send(.perform(action: "save", arguments: [:]), timeout: .seconds(30))
 ```
 
-When the limit passes, `send` throws `HeadlessTransportError` with the kind `.timeout` and
-closes the connection; the next call reconnects. Its `phase` says which wait did not end:
+When a socket operation times out, `send` throws `HeadlessTransportError` with the kind `.timeout`
+and closes the connection. The next call reconnects. Its `phase` says which wait did not end:
 `.connecting`, `.handshake`, `.sending` (the peer stopped reading) or `.response`; only the
 last means the command reached the app. `.timeout` also means **the app did not close the
 connection**: the process is alive and silent. Its main thread may be blocked, since the app

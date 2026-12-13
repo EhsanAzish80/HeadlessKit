@@ -21,6 +21,7 @@ public final class HeadlessSession {
 	public nonisolated static let maximumWaitTimeout: Duration = .seconds(600)
 
 	public let application: any HeadlessApplication
+	public private(set) lazy var events = (application as? any HeadlessFeatures)?.headlessEvents ?? HeadlessEvents()
 	public let defaultWaitTimeout: Duration
 	public let pollInterval: Duration
 	/// Whether an action may also land one move on the app's own past what it declares.
@@ -93,7 +94,25 @@ public final class HeadlessSession {
 
 	/// The handshake reply for this app.
 	public var serverHello: ServerHello {
-		ServerHello(metadata: application.metadata, routes: navigationMap.isEmpty ? nil : navigationMap.routeNames)
+		var hello = ServerHello(metadata: application.metadata, routes: navigationMap.isEmpty ? nil : navigationMap.routeNames)
+		#if os(iOS)
+		let platform = "iOS"
+		#elseif os(macOS)
+		let platform = "macOS"
+		#else
+		let platform = "other"
+		#endif
+		#if targetEnvironment(simulator)
+		let simulator = true
+		#else
+		let simulator = false
+		#endif
+		let features = (application as? any HeadlessFeatures)?.headlessCapabilities ?? [:]
+		hello.capabilities = [
+			"platform": .string(platform), "simulator": .bool(simulator),
+			"capabilities": .object(features.mapValues(JSONValue.bool))
+		]
+		return hello
 	}
 
 	/// Runs `request` after every earlier request has finished, and describes the app afterwards.
@@ -107,7 +126,17 @@ public final class HeadlessSession {
 	/// each request as it arrives keeps a client's commands ahead of the next client's, even when the
 	/// first client has already given up the controller slot.
 	package func enqueue(_ request: Request) -> Task<Response, Never> {
-		schedule { session in await session.execute(request) }
+		schedule { session in
+			let response = await session.execute(request)
+			let route = JSONValue.string(response.route.rawValue)
+			if let execution = response.execution, execution.origin != response.route {
+				session.events.emit("routeChanged", data: route)
+			}
+			session.events.emit("commandCompleted", data: [
+				"command": .string(request.command.name), "route": route, "ok": .bool(response.ok)
+			])
+			return response
+		}
 	}
 
 	/// ``reject(id:error:)``, taken in its turn in the queue: for a request the transport could not

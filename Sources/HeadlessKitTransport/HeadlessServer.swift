@@ -272,8 +272,8 @@ private final class Readiness {
 /// One client connection: a handshake, then requests answered in order.
 ///
 /// At most one connection is the **controller**: the one that completed the hello and still
-/// reads requests. A read is a render — `state` reconciles the app's gates — so there are no
-/// observer-only connections, and a second hello while there is a controller is refused with `busy`.
+/// reads requests. A second controller is refused as busy. Observers receive events only
+/// and cannot issue commands, including state reads.
 /// A connection that has not sent its hello never holds the slot, so a stalled socket cannot lock the
 /// controller out; one that stops sending (end of stream, a failure, a protocol violation) gives it up
 /// at once. Requests it already sent still run first: each is queued in the session as it arrives, and
@@ -284,13 +284,14 @@ private final class ServerConnection {
 	private enum Phase {
 		case awaitingHello
 		case authenticated
+		case observing
 		/// The client finished sending. Requests already accepted are answered, then the connection closes.
 		case finishing
 		/// A protocol violation was answered with an error; nothing else is read or answered.
 		case rejecting
 		case closed
 
-		var readsInput: Bool { self == .awaitingHello || self == .authenticated }
+		var readsInput: Bool { self == .awaitingHello || self == .authenticated || self == .observing }
 		/// Only a connection that can still send requests holds the controller slot.
 		var holdsController: Bool { self == .authenticated }
 		var answersRequests: Bool { self == .authenticated || self == .finishing }
@@ -308,6 +309,7 @@ private final class ServerConnection {
 	/// Requests accepted and not yet answered.
 	private var pendingAnswers = 0
 	private var handshakeDeadline: Task<Void, Never>?
+	private var subscription: UUID?
 
 	var isController: Bool { phase.holdsController }
 
@@ -345,6 +347,7 @@ private final class ServerConnection {
 	func close() {
 		guard phase != .closed else { return }
 		phase = .closed
+		if let subscription { server?.session.events.unsubscribe(subscription) }
 		handshakeDeadline?.cancel()
 		connection.stateUpdateHandler = nil
 		connection.cancel()
@@ -398,6 +401,7 @@ private final class ServerConnection {
 	}
 
 	private func handle(_ line: Data) {
+		guard phase != .observing else { return close() }
 		guard phase == .authenticated else {
 			authenticate(line)
 			return
@@ -445,6 +449,19 @@ private final class ServerConnection {
 			return reject(HeadlessError(.unauthorized, "wrong token"))
 		}
 		// After the token: a peer without it learns nothing, not even that the app is in use.
+		if hello.observe == true {
+			phase = .observing
+			handshakeDeadline?.cancel()
+			send(JSONValue.object(["event": "subscribed"]))
+			subscription = server.session.events.subscribe { [weak self] event in
+				guard let self, phase == .observing else { return }
+				// A stalled observer must never slow down the app or accumulate an unbounded queue.
+				guard pendingSends < 64, let data = try? LineBuffer.line(event),
+					  data.count <= LineBuffer.maximumLineLength else { return close() }
+				sendBytes(data)
+			}
+			return
+		}
 		guard server.hasController(besides: self) == false else {
 			return reject(HeadlessError(
 				.busy,
@@ -482,6 +499,10 @@ private final class ServerConnection {
 			assertionFailure("Could not encode a headless message: \(error)")
 			return close()
 		}
+		sendBytes(data)
+	}
+
+	private func sendBytes(_ data: Data) {
 		pendingSends += 1
 		connection.send(content: data, completion: .contentProcessed { [weak self] _ in
 			MainActor.assumeIsolated {
