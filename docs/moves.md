@@ -374,7 +374,7 @@ Old clients cannot see alternatives or constraints; the session still enforces t
 
 A route is one name, and an app with a tab bar, a stack per tab and a sheet has several positions
 at once. The model above is unchanged by that; this is how to fit such an app into it (the
-README's "More than one position" has the adapter code).
+[SwiftUI navigation example](SWIFTUI.md#more-than-one-position-tabs-stacks-and-split-views) has the adapter code).
 
 - **The route is the position the user is looking at**: the top of the selected tab's stack, or
   the sheet over it. The other positions are reported in `context()`, not as routes: the

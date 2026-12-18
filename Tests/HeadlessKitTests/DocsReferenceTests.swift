@@ -11,7 +11,7 @@
 //  command cannot ship without its line in the docs.
 //
 //  The forms it looks for: a code, a scenario key or an expectation kind as `name`; a parameter
-//  kind as `.name`; an `Arguments` method as `name(_:)`; a `headless` command as `name` in README.md.
+//  kind as `.name`; an `Arguments` method as `name(_:)`; a `headless` command as `name` in docs/CLI.md.
 //
 //  It also holds README.md and docs/*.md to the release's version, as scripts/check-version.sh does
 //  for a tag: no pre-release version, and no version newer than CHANGELOG.md's first heading.
@@ -25,7 +25,7 @@ import HeadlessScenario
 
 /// The hand-written references stay complete: every error code, parameter kind and `Arguments`
 /// method in docs/API.md, every scenario key and expectation kind in docs/SCENARIOS.md, and every
-/// `headless` command in README.md. And no version in them that the release does not have.
+/// `headless` command in docs/CLI.md. And no version in them that the release does not have.
 final class DocsReferenceTests: XCTestCase {
 
 	private static let root = URL(fileURLWithPath: #filePath)
@@ -135,24 +135,24 @@ final class DocsReferenceTests: XCTestCase {
 		try assertMentions(["HeadlessLaunch.current.views"], in: "docs/API.md", as: { "`\($0)`" }, what: "the property")
 	}
 
-	// MARK: - README.md
+	// MARK: - docs/CLI.md
 
-	/// Every key `headless.json` accepts has its row in the README's table.
-	func testREADMENamesEveryProjectFileKey() throws {
-		try assertMentions(HeadlessProjectFile.keys.sorted(), in: "README.md", as: { "| `\($0)` |" }, what: "the headless.json key")
+	/// Every key `headless.json` accepts has its row in the CLI reference table.
+	func testCLIReferenceNamesEveryProjectFileKey() throws {
+		try assertMentions(HeadlessProjectFile.keys.sorted(), in: "docs/CLI.md", as: { "| `\($0)` |" }, what: "the headless.json key")
 	}
 
-	/// Every option `help` lists is named in the README.
-	func testREADMENamesEveryOption() throws {
+	/// Every option `help` lists is named in the CLI reference.
+	func testCLIReferenceNamesEveryOption() throws {
 		let usage = HeadlessToolCommand.usage(invocation: "headless", upOptions: [])
 		let options = Set(try Self.captures(#"(?m)^\s+(--[a-z][a-z-]*)"#, in: usage)).sorted()
 		XCTAssertTrue(options.contains("--step-timeout") && options.contains("--launch"), "\(options)")
 		// Not always at the start of a code span: `exec --no-actions <command>`.
-		try assertMentions(options, in: "README.md", as: { "\($0)" }, what: "the option")
+		try assertMentions(options, in: "docs/CLI.md", as: { "\($0)" }, what: "the option")
 	}
 
 	/// The command names in `help`'s COMMANDS section: each line indented two spaces, its first word.
-	func testREADMENamesEveryCommand() throws {
+	func testCLIReferenceNamesEveryCommand() throws {
 		let usage = HeadlessToolCommand.usage(invocation: "headless", upOptions: [])
 		let lines = usage.components(separatedBy: "\n")
 		let start = try XCTUnwrap(lines.firstIndex(of: "COMMANDS:"), "no COMMANDS: in the usage text")
@@ -161,7 +161,7 @@ final class DocsReferenceTests: XCTestCase {
 			guard line.hasPrefix("  "), line.hasPrefix("   ") == false else { return nil }
 			return line.split(separator: " ").first.map(String.init)
 		}
-		try assertMentions(commands, in: "README.md", as: { "`\($0)`" }, what: "the command")
+		try assertMentions(commands, in: "docs/CLI.md", as: { "`\($0)`" }, what: "the command")
 	}
 
 	// MARK: - Versions
