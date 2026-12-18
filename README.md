@@ -134,7 +134,7 @@ swift run --package-path .build/HeadlessKit headless test
 ```
 
    On `main`, run `swift run --package-path .build/HeadlessKit headless doctor` first: it reports
-   a deployment target below 17.0, a missing link, an unguarded import or a lint phase that would
+   a deployment target below 17.0, a missing link, kit API used outside `#if DEBUG` or a lint phase that would
    see `.build` before a build trips on it.
 
    If you already have the matching checkout, pass it to `--package-path`.
@@ -1038,7 +1038,7 @@ through `device-port`, `exec capabilities` and the new target selection options 
 | `upload` / `download` | Transfer binary artifacts by opaque ID. Use `download <id> --output <file>`. |
 | `record` | Save successful commands as a scenario. Use `start [--include <key,key>]`, `stop --output <file>` or `cancel`. |
 | `device-port` | Read a developer app's listening port for USB forwarding. |
-| `doctor` | Checks the machine and the app before a run: the selected Xcode, the installed iOS Simulator runtimes, `headless.json`, which targets of each `.xcodeproj` beside it link the kit, their deployment targets in every configuration, SwiftLint or SwiftFormat run-script phases that would see `.build`, kit imports outside `#if DEBUG`, and `.gitignore`. Reads only. Each line is `ok`, `warn` or `FAIL`; exits non-zero on a `FAIL`. Works without a `headless.json`. [Unreleased](CHANGELOG.md#unreleased). |
+| `doctor` | Checks the machine and the app before a run: the selected Xcode, the installed iOS Simulator runtimes, `headless.json`, which targets of each `.xcodeproj` beside it link the kit, their deployment targets in every configuration, SwiftLint or SwiftFormat run-script phases that would see `.build`, kit API used outside `#if DEBUG`, and `.gitignore`. Reads only. Each line is `ok`, `warn` or `FAIL`; exits non-zero on a `FAIL`. Works without a `headless.json`. [Unreleased](CHANGELOG.md#unreleased). |
 | `build` | Runs the project's build for installation `a`'s device. |
 | `up` | Installs and launches the headless app on an installation's device, keeping its data. Prints one JSON object: `device`, `endpoint` (`host:port`, never the token), `protocolVersion`, `routes` (how many the app declares) and `metadata` (the app's handshake metadata). With a `headless.json` whose launch block is not empty, also `launch`: the block the launch used, with `environment` as the variables' names only. |
 | `exec <command>` | Sends one command to a running app and prints the JSON response on one line: `help`, `state`, `actions`, `map`, `goto <route>`, `perform <action> [k=v…]`, `wait <condition> [k=v…] [timeout=s]`; `wait route <name>` is short for `wait route route=<name>`. `perform` takes only an action the current screen offers (`state` lists them); `goto` first. |

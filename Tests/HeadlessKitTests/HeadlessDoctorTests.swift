@@ -53,19 +53,28 @@ final class HeadlessDoctorTests: XCTestCase {
 
 	// MARK: - Sources
 
-	func testFlagsAKitImportOutsideDebug() {
-		XCTAssertTrue(HeadlessDoctor.importsKitOutsideDebug("import SwiftUI\nimport HeadlessKit\n"))
-		XCTAssertTrue(HeadlessDoctor.importsKitOutsideDebug("#if os(iOS)\nimport HeadlessKitUIKit\n#endif\n"))
-		XCTAssertTrue(HeadlessDoctor.importsKitOutsideDebug("#if DEBUG\n#else\nimport HeadlessKit\n#endif\n"))
-		XCTAssertTrue(HeadlessDoctor.importsKitOutsideDebug("#if !DEBUG\nimport HeadlessKit\n#endif\n"))
-		XCTAssertTrue(HeadlessDoctor.importsKitOutsideDebug("import struct HeadlessKit.Route\n"))
+	func testFlagsKitUseOutsideDebug() {
+		XCTAssertEqual(HeadlessDoctor.kitUseOutsideDebug("import SwiftUI\nimport HeadlessKit\nextension Model: HeadlessApplication {}\n"), 3)
+		XCTAssertEqual(HeadlessDoctor.kitUseOutsideDebug("import HeadlessKitUI\n#if os(iOS)\nContentView().headless { model }\n#endif\n"), 3)
+		XCTAssertEqual(HeadlessDoctor.kitUseOutsideDebug("import HeadlessKitUIKit\n#if DEBUG\n#else\nHeadlessUIKit.serve { model }\n#endif\n"), 4)
+		XCTAssertEqual(HeadlessDoctor.kitUseOutsideDebug("import struct HeadlessKit.Route\nstruct S: HeadlessScreen {}\n"), 2)
 	}
 
-	func testAcceptsKitImportsInsideDebug() {
-		XCTAssertFalse(HeadlessDoctor.importsKitOutsideDebug("#if DEBUG\nimport HeadlessKit\nimport HeadlessKitUI\n#endif\n"))
-		XCTAssertFalse(HeadlessDoctor.importsKitOutsideDebug("#if DEBUG\n#if os(iOS)\nimport HeadlessKitUIKit\n#endif\n#endif\n"))
-		XCTAssertFalse(HeadlessDoctor.importsKitOutsideDebug("#if os(macOS)\n#elseif DEBUG\n  import HeadlessKit\n#endif\n"))
-		XCTAssertFalse(HeadlessDoctor.importsKitOutsideDebug("import SwiftUI\nimport HeadlessKitFake\n// import HeadlessKit\n"))
+	func testAcceptsKitUseInsideDebugAndBareImports() {
+		// The example app's shape: the import outside, every use inside.
+		let example = "import SwiftUI\nimport HeadlessKitUI\n#if DEBUG\nCounterView(counter: counter)\n\t.headless { counter }\n#else\nCounterView(counter: counter)\n#endif\n"
+		XCTAssertNil(HeadlessDoctor.kitUseOutsideDebug(example))
+		XCTAssertNil(HeadlessDoctor.kitUseOutsideDebug("#if DEBUG\n#if os(iOS)\nimport HeadlessKitUIKit\nHeadlessUIKit.serve { m }\n#endif\n#endif\n"))
+		XCTAssertNil(HeadlessDoctor.kitUseOutsideDebug("import HeadlessKit\n// conforms to HeadlessApplication in Debug\n"))
+		XCTAssertNil(HeadlessDoctor.kitUseOutsideDebug("struct HeadlessScreen {}\n"), "a file that does not import the kit is not looked at")
+	}
+
+	func testRecognisesKitImports() {
+		XCTAssertTrue(HeadlessDoctor.isKitImport("import HeadlessKit"))
+		XCTAssertTrue(HeadlessDoctor.isKitImport("@testable import HeadlessKitUI"))
+		XCTAssertTrue(HeadlessDoctor.isKitImport("import struct HeadlessKit.Route"))
+		XCTAssertFalse(HeadlessDoctor.isKitImport("import HeadlessKitFake"))
+		XCTAssertFalse(HeadlessDoctor.isKitImport("// import HeadlessKit"))
 	}
 
 	// MARK: - Xcode project
@@ -173,8 +182,8 @@ final class HeadlessDoctorTests: XCTestCase {
 		let directory = FileManager.default.temporaryDirectory.appendingPathComponent("doctor-\(UUID().uuidString)", isDirectory: true)
 		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 		defer { try? FileManager.default.removeItem(at: directory) }
-		try "#if DEBUG\nimport HeadlessKit\n#endif\n".write(to: directory.appendingPathComponent("Good.swift"), atomically: true, encoding: .utf8)
-		try "import HeadlessKitUI\n".write(to: directory.appendingPathComponent("Bad.swift"), atomically: true, encoding: .utf8)
+		try "import HeadlessKit\n#if DEBUG\nextension M: HeadlessApplication {}\n#endif\n".write(to: directory.appendingPathComponent("Good.swift"), atomically: true, encoding: .utf8)
+		try "import HeadlessKitUI\nlet v = V().headless { m }\n".write(to: directory.appendingPathComponent("Bad.swift"), atomically: true, encoding: .utf8)
 		try ".build/\n".write(to: directory.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
 
 		let processes = FakeProcesses { arguments in
@@ -198,7 +207,7 @@ final class HeadlessDoctorTests: XCTestCase {
 		XCTAssertTrue(lines.contains("ok    iOS Simulator runtimes: iOS 18.2"), "\(lines)")
 		XCTAssertTrue(lines.contains { $0.hasPrefix("FAIL  no headless.json") }, "\(lines)")
 		XCTAssertTrue(lines.contains { $0.hasPrefix("warn  no .xcodeproj") }, "\(lines)")
-		XCTAssertTrue(lines.contains("warn  imports outside #if DEBUG, which fail a Release build: Bad.swift"), "\(lines)")
+		XCTAssertTrue(lines.contains("warn  kit API used outside #if DEBUG, which fails a Release build: Bad.swift:2"), "\(lines)")
 		XCTAssertFalse(lines.contains { $0.contains(".gitignore") }, "\(lines)")
 		XCTAssertEqual(lines.last, "1 problem to fix before a run, 2 to look at.")
 	}

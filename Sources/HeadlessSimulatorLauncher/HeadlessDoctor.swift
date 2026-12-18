@@ -276,8 +276,8 @@ struct HeadlessDoctor {
 
 	// MARK: - Sources
 
-	/// An app file that imports the kit outside `#if DEBUG` builds in Debug and fails in Release,
-	/// where the kit's modules are empty.
+	/// An app file that uses the kit's API outside `#if DEBUG` builds in Debug and fails in Release,
+	/// where the kit's modules are empty. Importing them outside it is fine.
 	func sources() -> [Finding] {
 		let skipped: Set<String> = [".build", ".git", "DerivedData", "Pods", "Carthage", "node_modules"]
 		guard let walker = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
@@ -295,25 +295,33 @@ struct HeadlessDoctor {
 			guard url.pathExtension == "swift" else { continue }
 			read += 1
 			if read > Self.sourceLimit { break }
-			guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
-			if Self.importsKitOutsideDebug(text) {
-				// Relative to the directory; both resolved, as /var is /private/var.
-				let path = url.resolvingSymlinksInPath().path
-				offending.append(path.hasPrefix(base + "/") ? String(path.dropFirst(base.count + 1)) : path)
-			}
+			guard let text = try? String(contentsOf: url, encoding: .utf8),
+				  let line = Self.kitUseOutsideDebug(text) else { continue }
+			// Relative to the directory; both resolved, as /var is /private/var.
+			let path = url.resolvingSymlinksInPath().path
+			offending.append((path.hasPrefix(base + "/") ? String(path.dropFirst(base.count + 1)) : path) + ":\(line)")
 		}
 		guard offending.isEmpty == false else { return [] }
-		return [.warn("imports outside #if DEBUG, which fail a Release build: " + offending.sorted().joined(separator: ", "))]
+		return [.warn("kit API used outside #if DEBUG, which fails a Release build: " + offending.sorted().joined(separator: ", "))]
 	}
 
-	/// Whether `source` imports a kit module where no enclosing `#if` branch requires `DEBUG`.
-	static func importsKitOutsideDebug(_ source: String) -> Bool {
+	/// Names only the kit declares. A file is looked at only when it imports the kit.
+	static let kitSymbols = [
+		"HeadlessApplication", "HeadlessScreen", "HeadlessAction", "HeadlessUIKit.", "HeadlessServerView",
+		"ActionSpec", "RouteDeclaration", "WaitCondition", "HeadlessLaunch", ".headless {", ".headless{", ".headless("
+	]
+
+	/// The first line (1-based) of `source` that uses a kit name where no enclosing `#if` branch
+	/// requires `DEBUG`; nil when there is none, or when the file does not import the kit.
+	static func kitUseOutsideDebug(_ source: String) -> Int? {
+		let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+		guard lines.contains(where: { isKitImport($0.trimmingCharacters(in: .whitespaces)) }) else { return nil }
 		// One entry per open #if: whether its current branch requires DEBUG.
 		var branches: [Bool] = []
 		func requiresDebug(_ condition: Substring) -> Bool {
 			condition.contains("DEBUG") && condition.contains("!DEBUG") == false
 		}
-		for raw in source.split(separator: "\n", omittingEmptySubsequences: false) {
+		for (index, raw) in lines.enumerated() {
 			let line = raw.trimmingCharacters(in: .whitespaces)
 			if line.hasPrefix("#if ") {
 				branches.append(requiresDebug(line.dropFirst(4)))
@@ -323,21 +331,12 @@ struct HeadlessDoctor {
 				if branches.isEmpty == false { branches[branches.count - 1] = false }
 			} else if line.hasPrefix("#endif") {
 				_ = branches.popLast()
-			} else if isKitImport(line), branches.contains(true) == false {
-				return true
+			} else if branches.contains(true) == false, line.hasPrefix("//") == false, isKitImport(line) == false {
+				let code = line.components(separatedBy: "//").first ?? line
+				if kitSymbols.contains(where: { code.contains($0) }) { return index + 1 }
 			}
 		}
-		return false
-	}
-
-	/// `import HeadlessKit`, `@testable import HeadlessKitUI`, `import struct HeadlessKit.Route`.
-	static func isKitImport(_ line: String) -> Bool {
-		let words = line.split(separator: " ").filter { $0.hasPrefix("@") == false }
-		guard words.first == "import", words.count >= 2 else { return false }
-		let module = words.count >= 3 && ["struct", "class", "enum", "protocol", "func", "var", "let", "typealias"].contains(String(words[1]))
-			? words[2] : words[1]
-		let name = module.split(separator: ".").first.map(String.init) ?? ""
-		return kitProducts.contains(name)
+		return nil
 	}
 
 	// MARK: - .gitignore
