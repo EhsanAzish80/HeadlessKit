@@ -124,9 +124,14 @@ exists, and erases it without replacing it. For an iPad layout, create it first:
 
 ## Install
 
-**The deployment target first.** The package needs iOS 17 or macOS 14, and that floor applies to
+**The deployment target first.** The package needs iOS 16 or macOS 14, and that floor applies to
 the whole target that links it, Release included, even though a Release build carries nothing of
 the kit. Set the minimum for your platform in every build configuration.
+
+The iOS 16 deployment target requires an unreleased checkout. The latest tag requires iOS 17.
+Serving uses Observation and requires iOS 17 or later. On iOS 16, `.headless` leaves the view
+unchanged and `HeadlessUIKit.serve` returns immediately. Guard direct uses of `HeadlessServerView`
+with `if #available(iOS 17, *)`. Use a compatible Simulator for headless runs.
 
 In a `Package.swift`:
 
@@ -274,7 +279,7 @@ targets: [
 
 Put the adapter in the module that owns the model, so it reaches internal types. The app target
 links nothing of the kit when the call site is in the package; a target links only the products
-whose modules it imports. The package's own `platforms` must be iOS 17 and macOS 14 or later. The Release footprint is unchanged: the [binary check](RELEASE.md#check-it) passed on an app
+whose modules it imports. The package's own `platforms` must be iOS 16 and macOS 14 or later. The Release footprint is unchanged: the [binary check](RELEASE.md#check-it) passed on an app
 that links the kit only through a local package.
 
 **An app split over several packages.** The adapter needs models that are `internal` to

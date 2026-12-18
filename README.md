@@ -52,7 +52,8 @@ Without it, `test` can erase an existing Simulator with the configured name.
 
 ## Install
 
-Requires Swift tools 6.1 (Xcode 16.3 or later) and iOS 17 or macOS 14 or later.
+Requires Swift tools 6.1 (Xcode 16.3 or later) and iOS 16 or macOS 14 or later.
+Serving requires iOS 17 or later. The lower deployment target is unreleased.
 HeadlessKit has no third-party dependencies.
 
 In Xcode, choose **File → Add Package Dependencies** and enter
