@@ -346,7 +346,7 @@ struct HeadlessInit {
 	static func nextSteps(plan: Plan, adapterPath: String, interface: Interface, synchronized: Bool) -> [String] {
 		var lines = ["Next:"]
 		lines.append("  1. Add the package to \(plan.container) (File > Add Package Dependencies…) and link HeadlessKit plus")
-		lines.append("     HeadlessKitUI (SwiftUI) or HeadlessKitUIKit (UIKit) to the app target only. The app needs iOS 17.")
+		lines.append("     HeadlessKitUI (SwiftUI) or HeadlessKitUIKit (UIKit) to the app target only. The app needs iOS 16.")
 		lines.append(synchronized
 			? "  2. \(adapterPath) is in a synchronized folder: Xcode builds it with the app."
 			: "  2. Add \(adapterPath) to the app target in Xcode.")

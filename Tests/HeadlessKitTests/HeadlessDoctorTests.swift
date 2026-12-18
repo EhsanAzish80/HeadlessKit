@@ -109,7 +109,7 @@ final class HeadlessDoctorTests: XCTestCase {
 			};
 			TL = {isa = XCConfigurationList; buildConfigurations = (TD, TR, ); };
 			TD = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SWIFT_VERSION = 6.0; }; };
-			TR = {isa = XCBuildConfiguration; name = Release; buildSettings = {IPHONEOS_DEPLOYMENT_TARGET = 16.0; }; };
+			TR = {isa = XCBuildConfiguration; name = Release; buildSettings = {IPHONEOS_DEPLOYMENT_TARGET = 15.0; }; };
 			S1 = {isa = PBXShellScriptBuildPhase; shellScript = "swiftlint --fix\n"; };
 			D1 = {isa = XCSwiftPackageProductDependency; productName = HeadlessKit; };
 			D2 = {isa = XCSwiftPackageProductDependency; productName = HeadlessKitUI; };
@@ -133,7 +133,7 @@ final class HeadlessDoctorTests: XCTestCase {
 		XCTAssertTrue(app.isApplication)
 		XCTAssertEqual(app.products, ["HeadlessKit", "HeadlessKitUI"])
 		// Debug sets none and takes the project's; Release sets its own.
-		XCTAssertEqual(app.iOSDeploymentTargets, ["Debug": "17.0", "Release": "16.0"])
+		XCTAssertEqual(app.iOSDeploymentTargets, ["Debug": "17.0", "Release": "15.0"])
 		XCTAssertEqual(app.shellScripts, ["swiftlint --fix\n"])
 		XCTAssertFalse(model.targets[1].isApplication)
 		XCTAssertNil(XcodeProjectModel(Data("{ not a project".utf8)))
@@ -143,7 +143,7 @@ final class HeadlessDoctorTests: XCTestCase {
 		let model = try XCTUnwrap(XcodeProjectModel(Data(Self.pbxproj.utf8)))
 		let found = HeadlessDoctor.check(model, name: "App.xcodeproj", lint: .init())
 		XCTAssertTrue(found.contains(.ok("App.xcodeproj: App links HeadlessKit, HeadlessKitUI")), "\(found)")
-		XCTAssertTrue(found.contains { $0.level == .fail && $0.text.contains("App deploys to iOS 16.0 (Release)") }, "\(found)")
+		XCTAssertTrue(found.contains { $0.level == .fail && $0.text.contains("App deploys to iOS 15.0 (Release)") }, "\(found)")
 		XCTAssertTrue(found.contains { $0.level == .warn && $0.text.contains("App runs SwiftLint") }, "\(found)")
 		XCTAssertTrue(found.contains { $0.level == .warn && $0.text.contains("Widget is not an app") }, "\(found)")
 		XCTAssertFalse(found.contains { $0.text.contains("Plain") }, "a target without the kit is not checked: \(found)")
@@ -163,10 +163,10 @@ final class HeadlessDoctorTests: XCTestCase {
 
 	func testGroupsLowDeploymentTargetsByVersion() {
 		XCTAssertEqual(
-			HeadlessDoctor.below([17, 0], in: ["Debug": "16.0", "Release": "16.0", "Beta": "15.4", "Prod": "17.2"]),
-			"15.4 (Beta), 16.0 (Debug, Release)"
+			HeadlessDoctor.below([16, 0], in: ["Debug": "15.0", "Release": "15.0", "Beta": "14.4", "Prod": "16.2"]),
+			"14.4 (Beta), 15.0 (Debug, Release)"
 		)
-		XCTAssertEqual(HeadlessDoctor.below([17, 0], in: ["Debug": "17.0"]), "")
+		XCTAssertEqual(HeadlessDoctor.below([16, 0], in: ["Debug": "16.0"]), "")
 	}
 
 	// MARK: - The command

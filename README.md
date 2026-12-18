@@ -6,7 +6,7 @@ and backends, so use test accounts and data you can reset.
 
 [Quick start](#quick-start) · [Install](#install) · [SwiftUI](#adopt-in-a-swiftui-app) · [UIKit](docs/UIKIT.md) · [Scenarios](docs/SCENARIOS.md) · [CLI](#drive-it-from-the-command-line) · [Agent tools](docs/AUTOMATION.md) · [API](docs/API.md)
 
-**Requirements** · Swift tools 6.1 (Xcode 16.3 or later), iOS 17 or macOS 14 and up.
+**Requirements** · Swift tools 6.1 (Xcode 16.3 or later), iOS 16 or macOS 14 and up. Serving runs on iOS 17 and up.
 No third-party dependencies. App code uses the kit in Debug builds only.
 [Check the Release footprint](#release-footprint).
 
@@ -139,7 +139,7 @@ swift run --package-path .build/HeadlessKit headless test
 ```
 
    On `main`, run `swift run --package-path .build/HeadlessKit headless doctor` first: it reports
-   a deployment target below 17.0, a missing link, kit API used outside `#if DEBUG` or a lint phase that would
+   a deployment target below 16.0, a missing link, kit API used outside `#if DEBUG` or a lint phase that would
    see `.build` before a build trips on it.
 
    If you already have the matching checkout, pass it to `--package-path`.
@@ -155,9 +155,12 @@ exists, and erases it without replacing it. For an iPad layout, create it first:
 
 ## Install
 
-**The deployment target first.** The package needs iOS 17 or macOS 14, and that floor applies to
+**The deployment target first.** The package needs iOS 16 or macOS 14, and that floor applies to
 the whole target that links it, Release included, even though a Release build carries nothing of
-the kit. An app with a lower deployment target must raise it to 17.0 in every configuration.
+the kit. An app with a lower deployment target must raise it to 16.0 in every configuration.
+Serving needs iOS 17 at run time: below it, `.headless` shows the view as it is and
+`HeadlessUIKit.serve` does nothing. The tool's Simulators always run a newer iOS, so an app that
+supports iOS 16 is driven as any other; `HeadlessServerView` itself is `@available(iOS 17.0, *)`.
 
 In a `Package.swift`:
 
@@ -305,7 +308,7 @@ targets: [
 
 Put the adapter in the module that owns the model, so it reaches internal types. The app target
 links nothing of the kit when the call site is in the package; a target links only the products
-whose modules it imports. The package's own `platforms` must be iOS 17 and macOS 14 or later. The Release footprint is unchanged: the check below passed on an app
+whose modules it imports. The package's own `platforms` must be iOS 16 and macOS 14 or later. The Release footprint is unchanged: the check below passed on an app
 that links the kit only through a local package.
 
 **An app split over several packages.** The adapter needs models that are `internal` to

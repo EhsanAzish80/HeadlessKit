@@ -32,7 +32,7 @@ struct HeadlessDoctor {
 	/// Swift tools 6.1.
 	static let minimumXcode = [16, 3]
 	/// The package's platforms. They apply to every configuration of a target that links it.
-	static let minimumIOS = [17, 0]
+	static let minimumIOS = [16, 0]
 	static let minimumMacOS = [14, 0]
 	/// The products an app target may link.
 	static let kitProducts: Set<String> = ["HeadlessKit", "HeadlessKitUI", "HeadlessKitUIKit", "HeadlessKitTransport", "HeadlessScenario"]
@@ -222,7 +222,7 @@ struct HeadlessDoctor {
 			}
 			let lowIOS = below(minimumIOS, in: target.iOSDeploymentTargets)
 			if lowIOS.isEmpty == false {
-				found.append(.fail("\(name): \(target.name) deploys to iOS \(lowIOS); the package needs iOS 17.0 in every configuration, Release included, though Release carries none of the kit"))
+				found.append(.fail("\(name): \(target.name) deploys to iOS \(lowIOS); the package needs iOS 16.0 in every configuration, Release included, though Release carries none of the kit"))
 			}
 			let lowMacOS = below(minimumMacOS, in: target.macOSDeploymentTargets)
 			if lowMacOS.isEmpty == false {

@@ -6,6 +6,11 @@ every 1.x release speaks version 1.
 
 ## Unreleased
 
+- **iOS 16 apps can adopt the kit.** The package's iOS floor is 16.0 (was 17.0); macOS stays 14.
+  Serving needs iOS 17 (Observation) at run time: below it `.headless` shows the view as it is
+  and `HeadlessUIKit.serve` does nothing, and every Simulator the tool creates runs newer.
+  `HeadlessServerView` is `@available(iOS 17.0, *)`. CI builds the app-facing products for the
+  iOS Simulator at the floor (`scripts/check-ios-floor.sh`).
 - **`headless init`** sets an app up for its first run: `headless.json` from the Xcode project
   and scheme, a device prefix of its own, a smoke scenario, a starter adapter under `#if DEBUG`
   and `.build/` in `.gitignore`. `--project`, `--scheme`, `--force`. It never replaces a source
