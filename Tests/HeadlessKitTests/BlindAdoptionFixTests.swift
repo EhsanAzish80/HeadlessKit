@@ -235,7 +235,7 @@ final class BlindAdoptionFixTests: XCTestCase {
 		}
 
 		let both = ParameterSpec("code", .string, minLength: 2, maxLength: 4)
-		XCTAssertEqual(Arguments.problem(with: "a", for: both), "'code' must be at least 2 characters long, got 1: 'a'")
+		XCTAssertEqual(Arguments.problem(with: "a", for: both), "'code' must be at least 2 characters long, got 1")
 		XCTAssertEqual(Arguments.problem(with: "abcde", for: both), "'code' must be at most 4 characters long, got 5")
 		XCTAssertEqual(both.optional.maxLength, 4)
 		XCTAssertEqual(Arguments.refusingCheck(["code": "abcde"], against: [both]), .maxLength)

@@ -143,6 +143,32 @@ final class AutomationTests: XCTestCase {
 		XCTAssertEqual(app.counter.count, 0)
 	}
 
+	func testRunRejectsInvalidPointersBeforeAnyAction() async throws {
+		try await server.start()
+		let scenario = Scenario(name: "typo", installations: ["a": Installation()],
+			steps: [Step(perform: Perform(action: "increment")), Step(expect: [.absent(pointer: "/staet/count")])])
+		let url = directory.appendingPathComponent("typo.json")
+		try HeadlessCoding.makeEncoder().encode(scenario).write(to: url)
+		do {
+			_ = try await attached(["run", url.path])
+			XCTFail("accepted a misspelled pointer")
+		} catch let error as HeadlessUsageError {
+			XCTAssertTrue(error.description.contains("/staet/count"))
+		}
+		XCTAssertEqual(app.counter.count, 0)
+	}
+
+	func testAttachedScenarioDoesNotPublishRejectedEnvironmentData() async throws {
+		try await server.start()
+		let target = try LiveTarget(file: file, timeout: .seconds(2))
+		let scenario = Scenario(name: "rejected", installations: ["a": Installation()],
+			steps: [Step(perform: Perform(action: "increment", arguments: ["by": "${env:INPUT}"]))])
+		let report = try await target.scenario(scenario, environment: ["INPUT": "private-marker"])
+		XCTAssertEqual(report.steps.first?.errorCode, "invalidArgument")
+		XCTAssertFalse(report.failures.joined().contains("private-marker"))
+		XCTAssertFalse(try LiveTarget.document(report).jsonString.contains("private-marker"))
+	}
+
 	func testCancellingWatchReleasesOnlyTheObserver() async throws {
 		let endpoint = try await server.start()
 		let events = OutputLines()
@@ -317,6 +343,9 @@ final class AutomationTests: XCTestCase {
 		XCTAssertEqual(action?.value(at: "/result/structuredContent/state/count"), 4)
 		let scenario = await mcp.reply(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"headless_run_scenario","arguments":{"scenario":{"name":"check","schemaVersion":1,"installations":{"a":{}},"steps":[{"expect":[{"route":"home"}]}]}}}}"#)
 		XCTAssertEqual(scenario?.value(at: "/result/isError"), false)
+		let typo = await mcp.reply(#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"headless_run_scenario","arguments":{"scenario":{"name":"typo","schemaVersion":1,"installations":{"a":{}},"steps":[{"perform":{"action":"increment"}},{"expect":[{"absent":"/staet/count"}]}]}}}}"#)
+		XCTAssertEqual(typo?.value(at: "/result/isError"), true)
+		XCTAssertEqual(app.counter.count, 4)
 		let failed = await mcp.reply(#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"headless_navigate","arguments":{"route":"missing"}}}"#)
 		XCTAssertEqual(failed?.value(at: "/result/isError"), true)
 	}

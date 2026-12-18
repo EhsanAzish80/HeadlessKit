@@ -407,6 +407,13 @@ condition and argument values, the `openURL` link) or in an expectation's `route
 - `${env:NAME}`: the runner's environment variable `NAME`. Credentials belong here, never in a
   scenario file.
 
+For environment references in argument data, links, `equals` values and `matches` patterns,
+the runner masks matching text in step failures, warnings and saved response strings with
+`[redacted]`. Assertions and captures still use the original values. Keep route, action and
+condition names public, including the target of `wait route`. Avoid secrets in app state,
+object keys and logs. Review reports before sharing because an app can transform a value
+so it no longer matches the original text.
+
 In a `matches` pattern a substituted value matches literally, never as regex syntax. Pointers and
 keys are never substituted. A variable that was never captured, or an environment variable that is
 not set, fails the step.

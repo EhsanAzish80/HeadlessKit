@@ -127,7 +127,9 @@ at start or edit the resulting JSON to use typed literals. The allowlist applies
 Avoid including sensitive keys. Review the assertions before committing a recording.
 
 `run <file>` executes one scenario in the current app, prints a report and leaves the app running.
-It accepts one installation without launch options, relaunch or openURL. Use `test` for fresh
+It accepts one installation without launch options, relaunch or openURL. Both `run` and the
+MCP scenario tool check the schema, pointers and capture references before sending any step.
+They use the running app's route declarations and need no local map. Use `test` for fresh
 Simulator launches or multi-installation scenarios.
 
 ## Agent tools

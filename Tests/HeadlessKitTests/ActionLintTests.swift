@@ -81,7 +81,7 @@ final class ActionLintTests: XCTestCase {
 		XCTAssertEqual(try failures(#"[ { "perform": { "action": "setMinutes", "arguments": { "minutes": 31 } } } ]"#),
 			["steps[0]: 'setMinutes': 'minutes' must be 5 to 30, got 31"])
 		XCTAssertEqual(try failures(#"[ { "perform": { "action": "setMinutes", "arguments": { "minutes": "5" } } } ]"#),
-			[#"steps[0]: 'setMinutes': 'minutes' must be integer, got "5""#])
+			[#"steps[0]: 'setMinutes': 'minutes' must be integer, got a string"#])
 		XCTAssertEqual(try failures(#"[ { "perform": { "action": "setMinutes", "arguments": { "minutes": 30 } } } ]"#), [])
 	}
 
@@ -411,7 +411,7 @@ final class ActionLintTests: XCTestCase {
 			])
 		])
 		XCTAssertEqual(try failures(#"[ { "perform": { "action": "add", "arguments": { "title": "" } } } ]"#, map: map),
-			["steps[0]: 'add': 'title' must be at least 1 character long, got 0: ''"])
+			["steps[0]: 'add': 'title' must be at least 1 character long, got 0"])
 		XCTAssertEqual(try failures(#"[ { "perform": { "action": "add", "arguments": { "title": "Standup" } } } ]"#, map: map), [])
 		XCTAssertEqual(try failures(#"""
 			[ { "capture": { "t": "/state/title" } }, { "perform": { "action": "add", "arguments": { "title": "${t}" } } } ]

@@ -428,7 +428,7 @@ final class MoveModelTests: XCTestCase {
 
 	func testAllowedAndBoundsAreCheckedAfterTheType() {
 		let theme = ParameterSpec("theme", .string, allowed: ["a", "b", "c"])
-		XCTAssertEqual(Arguments.problem(with: "pink", for: theme), "'theme' must be one of: a, b, c; got 'pink'")
+		XCTAssertEqual(Arguments.problem(with: "pink", for: theme), "'theme' must be one of: a, b, c")
 		XCTAssertNil(Arguments.problem(with: "b", for: theme))
 		XCTAssertEqual(Arguments.problem(with: 3, for: theme), "'theme' must be string, got 3", "the type first")
 
@@ -447,25 +447,33 @@ final class MoveModelTests: XCTestCase {
 	/// Swift `Character`s, nothing trimmed: an emoji with a modifier is one, and a space counts.
 	func testMinLengthCountsCharactersWithoutTrimming() throws {
 		let name = ParameterSpec("name", .string, minLength: 1)
-		XCTAssertEqual(Arguments.problem(with: "", for: name), "'name' must be at least 1 character long, got 0: ''")
+		XCTAssertEqual(Arguments.problem(with: "", for: name), "'name' must be at least 1 character long, got 0")
 		XCTAssertNil(Arguments.problem(with: " ", for: name), "a space is a character: blank is the app's rule")
 		XCTAssertNil(Arguments.problem(with: "a", for: name))
 		XCTAssertEqual(Arguments.problem(with: 3, for: name), "'name' must be string, got 3", "the type first")
 
 		let code = ParameterSpec("code", .string, minLength: 3)
-		XCTAssertEqual(Arguments.problem(with: "ab", for: code), "'code' must be at least 3 characters long, got 2: 'ab'")
+		XCTAssertEqual(Arguments.problem(with: "ab", for: code), "'code' must be at least 3 characters long, got 2")
 		XCTAssertNil(Arguments.problem(with: "abc", for: code))
-		XCTAssertEqual(Arguments.problem(with: "👍🏽é", for: code), "'code' must be at least 3 characters long, got 2: '👍🏽é'", "characters, not scalars or bytes")
+		XCTAssertEqual(Arguments.problem(with: "👍🏽é", for: code), "'code' must be at least 3 characters long, got 2", "characters, not scalars or bytes")
 		XCTAssertNil(Arguments.problem(with: "👍🏽éx", for: code))
 
 		let listed = ParameterSpec("code", .string, allowed: ["ab", "abc"], minLength: 3)
-		XCTAssertEqual(Arguments.problem(with: "zz", for: listed), "'code' must be one of: ab, abc; got 'zz'", "allowed first")
-		XCTAssertEqual(Arguments.problem(with: "ab", for: listed), "'code' must be at least 3 characters long, got 2: 'ab'")
+		XCTAssertEqual(Arguments.problem(with: "zz", for: listed), "'code' must be one of: ab, abc", "allowed first")
+		XCTAssertEqual(Arguments.problem(with: "ab", for: listed), "'code' must be at least 3 characters long, got 2")
 
 		XCTAssertThrowsError(try Arguments.validated(["name": ""], against: [name], subject: "'add'")) { error in
-			XCTAssertEqual(error as? HeadlessError, HeadlessError(.invalidArgument, "'add': 'name' must be at least 1 character long, got 0: ''"))
+			XCTAssertEqual(error as? HeadlessError, HeadlessError(.invalidArgument, "'add': 'name' must be at least 1 character long, got 0"))
 		}
 		XCTAssertEqual(try Arguments.validated(["name": "x"], against: [name], subject: "'add'").string("name"), "x")
+	}
+
+	func testRejectedStringArgumentsAreNeverQuoted() {
+		for value: JSONValue in ["marker", ["marker"], ["key": "marker"]] {
+			let reason = Arguments.problem(with: value, for: ParameterSpec("value", .integer))
+			XCTAssertNotNil(reason)
+			XCTAssertFalse(reason?.contains("marker") == true)
+		}
 	}
 
 	func testTheArgumentSetValidatorUsesThePerValueCheck() throws {

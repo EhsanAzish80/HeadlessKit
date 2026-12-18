@@ -113,7 +113,7 @@ enum HeadlessCommandLine {
 
 	private static func convert(_ text: String, to kind: ParameterSpec.Kind, name: String, subject: String) throws -> JSONValue {
 		func invalid(_ expected: String) -> Invalid {
-			Invalid(description: "\(subject): '\(name)' must be \(expected), got '\(text)'")
+			Invalid(description: "\(subject): '\(name)' must be \(expected)")
 		}
 		switch kind {
 		case .string:

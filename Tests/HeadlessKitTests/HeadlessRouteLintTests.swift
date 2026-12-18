@@ -187,7 +187,7 @@ final class HeadlessRouteLintTests: XCTestCase {
 		XCTAssertEqual(outcome.failures, [
 			"steps[0]: unknown action 'frobnicate' (no route declares it)",
 			"steps[1]: 'setTitle' does not take tilte (parameters: title)",
-			#"steps[2]: 'setMinutes': 'minutes' must be integer, got "5""#,
+			#"steps[2]: 'setMinutes': 'minutes' must be integer, got a string"#,
 			"steps[4]: 'next' is declared on record, but this step can only start on list",
 			"steps[5]: goto route 'nowhere' is not a route of this app (known: list, detail, form, record, alert, end, denied)",
 			"steps[6]: '${nope}' is never captured before this step",

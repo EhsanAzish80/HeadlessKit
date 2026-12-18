@@ -46,7 +46,7 @@ package enum ScenarioLint {
 				failures += rejected.filter { $0.step.map { $0 == (phase, index) } ?? false }.map { "\(location): \($0.message)" }
 				failures += RouteCheck.failures(in: step, phase: phase, index: index, known: known)
 				failures += pointerProblems(in: step).map { "\(location): \($0)" }
-				failures += placeholders(in: step).filter { captured.contains($0) == false }.map {
+				failures += placeholders(in: step).filter { !$0.hasPrefix("env:") && !captured.contains($0) }.map {
 					"\(location): '${\($0)}' is never captured before this step"
 				}
 				failures += actionFailures[index].map { "\(location): \($0)" }
@@ -135,9 +135,9 @@ package enum ScenarioLint {
 		return pointers.compactMap { source, pointer in problem(pointer: pointer).map { "\(source): \($0)" } }
 	}
 
-	/// The `${name}`s the runner resolves in `step`, once each, in order; `${env:…}` comes from the
-	/// environment and is left out.
-	static func placeholders(in step: Step) -> [String] {
+	/// Lint checks every reference. Reports protect data values while keeping the public
+	/// names of actions, conditions and routes available for diagnostics and coverage.
+	static func placeholders(in step: Step, dataFor substitution: Substitution? = nil) -> [String] {
 		var strings: [String] = []
 		func add(_ value: JSONValue) {
 			switch value {
@@ -148,23 +148,27 @@ package enum ScenarioLint {
 			case .null, .bool, .number: break
 			}
 		}
-		if let goto = step.goto {
+		if substitution == nil, let goto = step.goto {
 			strings.append(goto.rawValue)
 		}
 		if let perform = step.perform {
-			strings.append(perform.action)
+			if substitution == nil { strings.append(perform.action) }
 			add(.object(perform.arguments))
 		}
 		if let wait = step.wait {
-			strings.append(wait.condition)
-			add(.object(wait.arguments))
+			if substitution == nil { strings.append(wait.condition) }
+			// A dynamically named condition may itself be the built-in route check.
+			if (try? substitution?.apply(to: wait.condition)) != HeadlessSession.routeCondition {
+				add(.object(wait.arguments))
+			}
 		}
 		if let url = step.openURL {
 			strings.append(url)
 		}
 		for expectation in step.expect + (step.unless ?? []) {
 			switch expectation {
-			case .route(let route), .notRoute(let route): strings.append(route.rawValue)
+			case .route(let route), .notRoute(let route):
+				if substitution == nil { strings.append(route.rawValue) }
 			case .equals(_, let value): add(value)
 			case .matches(_, let regex): strings.append(regex)
 			case .exists, .absent, .error: break
@@ -175,7 +179,7 @@ package enum ScenarioLint {
 			for match in Substitution.placeholder.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
 				guard let range = Range(match.range(at: 1), in: text) else { continue }
 				let name = String(text[range])
-				if name.hasPrefix("env:") == false, names.contains(name) == false {
+				if names.contains(name) == false {
 					names.append(name)
 				}
 			}

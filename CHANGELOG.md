@@ -6,6 +6,11 @@ every 1.x release speaks version 1.
 
 ## Unreleased
 
+- Omit rejected text from argument validation errors and mask environment data in
+  scenario failure messages and saved response strings.
+- Check pointers and capture references before `run` and MCP execute attached scenarios.
+- Preserve explicit JSON null results across the wire and enforce the 4 MiB line limit
+  regardless of how the network splits a line or its terminator.
 - Drive a running app with MCP tools, observe live events, transfer files, record commands
   and replay a scenario. Attach to a local Mac app or, experimentally, a physical iOS device.
 - Isolate Simulator sessions by name or use `--session auto` for disposable devices.
