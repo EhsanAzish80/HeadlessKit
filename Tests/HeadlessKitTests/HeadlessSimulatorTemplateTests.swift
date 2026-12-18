@@ -190,6 +190,16 @@ final class HeadlessSimulatorTemplateTests: XCTestCase {
 		XCTAssertEqual(simulators.udids(named: "headless-template.R-26.D-tablet").count, 1)
 	}
 
+	func testDoctorListsTemplatesApartFromTheDevicesItErases() throws {
+		let simulators = FakeSimulators()
+		simulators.add(templateName, udid: "T")
+		simulators.add("headless-a", udid: "A")
+		let doctor = HeadlessDoctor(directory: directory, processes: simulators.processes, project: .success(ToolTestProject(app: directory)))
+		let texts = doctor.projectFile().map(\.text)
+		XCTAssertTrue(texts.contains("simulator templates, which new devices are cloned from: \(templateName)"), "\(texts)")
+		XCTAssertTrue(texts.contains("existing devices under that prefix, which test and reset erase: headless-a"), "\(texts)")
+	}
+
 	func testWithoutATemplateTheDeviceIsKeptForErasing() throws {
 		let simulators = FakeSimulators()
 		simulators.refuseClone = true
