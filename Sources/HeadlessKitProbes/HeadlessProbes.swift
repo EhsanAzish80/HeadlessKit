@@ -21,6 +21,7 @@ import HeadlessKit
 @MainActor
 public final class HeadlessProbeBox {
 	public let token = UUID()
+	var isEnabled = true
 	var read: @MainActor () -> JSONValue = { .null }
 	var write: (@MainActor (Arguments) throws -> Void)?
 	var kind: ParameterSpec.Kind?
@@ -33,14 +34,13 @@ public final class HeadlessProbeBox {
 @MainActor
 public final class HeadlessProbeRegistry {
 
-
 	enum Probe {
 		case state(key: String, box: HeadlessProbeBox)
 		case action(name: String, summary: String, leadsTo: [String], box: HeadlessProbeBox)
 	}
 
 	private struct RouteEntry {
-		let route: String
+		var route: String
 		let sequence: Int
 	}
 
@@ -70,6 +70,17 @@ public final class HeadlessProbeRegistry {
 		routes[token] = RouteEntry(route: route, sequence: sequence)
 	}
 
+	/// Body updates may change metadata without another appearance. Only update mounted
+	/// entries and preserve their order, including routes obscured by a later presentation.
+	func refreshRoute(_ token: UUID, _ route: String) {
+		routes[token]?.route = route
+	}
+
+	func refresh(_ token: UUID, _ probe: Probe, route: UUID?) {
+		guard let sequence = probes[token]?.sequence else { return }
+		probes[token] = ProbeEntry(probe: probe, sequence: sequence, route: route)
+	}
+
 	func add(_ token: UUID, _ probe: Probe, route: UUID?) {
 		sequence += 1
 		probes[token] = ProbeEntry(probe: probe, sequence: sequence, route: route)
@@ -88,23 +99,21 @@ public final class HeadlessProbeRegistry {
 			.map { ($0.key, $0.value.probe) }
 	}
 
-	func box(_ token: UUID) -> HeadlessProbeBox? {
+	private func visibleProbe(_ token: UUID) -> Probe? {
 		guard let entry = probes[token], entry.route == nil || entry.route == currentToken else { return nil }
-		switch entry.probe {
-		case .state(_, let box), .action(_, _, _, let box): return box
-		}
+		return entry.probe
 	}
 
-	func write(_ token: UUID, _ arguments: Arguments) throws {
-		guard let write = box(token)?.write else {
-			throw HeadlessError(.invalidArgument, "that value is no longer on screen")
+	func write(_ token: UUID, key: String, arguments: Arguments) throws {
+		guard case .state(key, let box) = visibleProbe(token), box.isEnabled, let write = box.write else {
+			throw HeadlessError(.invalidArgument, "that value is no longer editable")
 		}
 		try write(arguments)
 	}
 
-	func perform(_ token: UUID) async throws {
-		guard let perform = box(token)?.perform else {
-			throw HeadlessError(.invalidArgument, "that action is no longer on screen")
+	func perform(_ token: UUID, name: String) async throws {
+		guard case .action(name, _, _, let box) = visibleProbe(token), box.isEnabled, let perform = box.perform else {
+			throw HeadlessError(.invalidArgument, "that action is no longer available")
 		}
 		try await perform()
 	}
@@ -143,7 +152,8 @@ public struct HeadlessRouteProbe: ViewModifier {
 	}
 
 	public func body(content: Content) -> some View {
-		content
+		registry?.refreshRoute(token, route)
+		return content
 			.environment(\.probeRoute, token)
 			.onAppear { [token, route] in registry?.addRoute(token, route) }
 			.onDisappear { [token] in registry?.remove(token) }
@@ -172,8 +182,10 @@ public struct HeadlessValueProbe: ViewModifier {
 	public func body(content: Content) -> some View {
 		let value = value
 		box.read = { value }
+		let probe = HeadlessProbeRegistry.Probe.state(key: key, box: box)
+		registry?.refresh(box.token, probe, route: route)
 		return content
-			.onAppear { [box, key] in registry?.add(box.token, .state(key: key, box: box), route: route) }
+			.onAppear { [box] in registry?.add(box.token, probe, route: route) }
 			.onDisappear { [box] in registry?.remove(box.token) }
 	}
 }
@@ -184,6 +196,7 @@ public struct HeadlessBindingProbe: ViewModifier {
 	let kind: ParameterSpec.Kind
 	let read: @MainActor () -> JSONValue
 	let write: @MainActor (Arguments) throws -> Void
+	@Environment(\.isEnabled) private var isEnabled
 	@Environment(\.headlessRegistry) private var registry
 	@Environment(\.probeRoute) private var route
 	@State private var box = HeadlessProbeBox()
@@ -215,8 +228,11 @@ public struct HeadlessBindingProbe: ViewModifier {
 		box.read = read
 		box.write = write
 		box.kind = kind
+		box.isEnabled = isEnabled
+		let probe = HeadlessProbeRegistry.Probe.state(key: key, box: box)
+		registry?.refresh(box.token, probe, route: route)
 		return content
-			.onAppear { [box, key] in registry?.add(box.token, .state(key: key, box: box), route: route) }
+			.onAppear { [box] in registry?.add(box.token, probe, route: route) }
 			.onDisappear { [box] in registry?.remove(box.token) }
 	}
 }
@@ -227,6 +243,7 @@ public struct HeadlessActionProbe: ViewModifier {
 	let summary: String
 	let leadsTo: [String]
 	let perform: @MainActor () async throws -> Void
+	@Environment(\.isEnabled) private var isEnabled
 	@Environment(\.headlessRegistry) private var registry
 	@Environment(\.probeRoute) private var route
 	@State private var box = HeadlessProbeBox()
@@ -240,10 +257,11 @@ public struct HeadlessActionProbe: ViewModifier {
 
 	public func body(content: Content) -> some View {
 		box.perform = perform
+		box.isEnabled = isEnabled
+		let probe = HeadlessProbeRegistry.Probe.action(name: name, summary: summary, leadsTo: leadsTo, box: box)
+		registry?.refresh(box.token, probe, route: route)
 		return content
-			.onAppear { [box, name, summary, leadsTo] in
-				registry?.add(box.token, .action(name: name, summary: summary, leadsTo: leadsTo, box: box), route: route)
-			}
+			.onAppear { [box] in registry?.add(box.token, probe, route: route) }
 			.onDisappear { [box] in registry?.remove(box.token) }
 	}
 }
@@ -294,17 +312,25 @@ public final class HeadlessProbeApplication: HeadlessApplication {
 			case .state(let key, let box):
 				state[key] = box.read()
 				if let kind = box.kind, box.write != nil {
+					guard box.isEnabled else {
+						actions.removeAll { $0.name == "set-\(key)" }
+						continue
+					}
 					actions.append(HeadlessAction(
 						"set-\(key)", summary: "Set \(key).", parameters: [ParameterSpec("value", kind)]
 					) { [registry] arguments in
-						try registry.write(token, arguments)
+						try registry.write(token, key: key, arguments: arguments)
 						return nil
 					})
 				}
-			case .action(let name, let summary, let leadsTo, _):
+			case .action(let name, let summary, let leadsTo, let box):
+				guard box.isEnabled else {
+					actions.removeAll { $0.name == name }
+					continue
+				}
 				let outcomes: [ActionOutcome] = leadsTo.isEmpty ? [.stays] : leadsTo.map { .route(Route($0)) }
 				actions.append(HeadlessAction(name, summary: summary, outcomes: outcomes) { [registry] _ in
-					try await registry.perform(token)
+					try await registry.perform(token, name: name)
 					return nil
 				})
 			}

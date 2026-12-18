@@ -44,10 +44,13 @@ final class HeadlessProbesTests: XCTestCase {
 		XCTAssertEqual(screen(application).route, "settings")
 		XCTAssertEqual(screen(application).state, ["step": 2])
 
+		registry.refreshRoute(list, "updated-list")
+		XCTAssertEqual(screen(application).route, "settings", "refreshing an obscured route cannot bring it forward")
+
 		// Dismissed: the list's probes are back.
 		registry.remove(sheet)
 		registry.remove(step.token)
-		XCTAssertEqual(screen(application).route, "list")
+		XCTAssertEqual(screen(application).route, "updated-list")
 		XCTAssertEqual(screen(application).state, ["count": 3])
 	}
 
@@ -203,6 +206,74 @@ final class HeadlessProbesTests: XCTestCase {
 	// MARK: - Mounted
 
 	#if canImport(AppKit)
+	struct ChangingView: View {
+		@State var text = "a"
+		@State var alternate = false
+		@State var locked = false
+
+		var body: some View {
+			Button("Edit") { text = "edited" }
+				.headlessState(alternate ? "new" : "old", $text)
+				.headlessState(alternate ? "size" : "length", text.count)
+				.headlessAction(alternate ? "save" : "edit", summary: alternate ? "Save" : "Edit", leadsTo: alternate ? ["next"] : []) {
+					text = "edited"
+				}
+				.disabled(locked)
+				.headlessAction("switch", summary: "Switch fields") { alternate.toggle() }
+				.headlessAction("lock", summary: "Toggle lock") { locked.toggle() }
+				.headlessRoute(alternate ? "second" : "first")
+		}
+	}
+
+	func testMountedMetadataAndEnabledStateFollowTheView() async throws {
+		let registry = HeadlessProbeRegistry()
+		let app = HeadlessProbeApplication(registry: registry)
+		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+		window.isReleasedWhenClosed = false
+		defer { window.close() }
+		window.contentView = NSHostingView(rootView: ChangingView().environment(\.headlessRegistry, registry))
+		window.orderFront(nil)
+		func action(_ name: String) throws -> HeadlessAction {
+			try XCTUnwrap(app.currentScreen().actions().first { $0.name == name })
+		}
+		func reject(_ stale: HeadlessAction) async throws {
+			do {
+				_ = try await stale.handler(Arguments(["value": "unexpected"]))
+				XCTFail("accepted stale or disabled action \(stale.name)")
+			} catch let error as HeadlessError {
+				XCTAssertEqual(error.code, .invalidArgument)
+			}
+		}
+		let mounted = try await HeadlessWait.until(timeout: .seconds(5)) { registry.currentRoute == "first" }
+		XCTAssertTrue(mounted)
+		let oldSetter = try action("set-old")
+		let edit = try action("edit")
+		_ = try await action("switch").handler(Arguments())
+		let changed = try await HeadlessWait.until(timeout: .seconds(5)) { registry.currentRoute == "second" }
+		XCTAssertTrue(changed)
+		XCTAssertEqual(screen(app).state, ["new": "a", "size": 1])
+		try await reject(oldSetter)
+		try await reject(edit)
+		let driver = InProcessDriver(session: HeadlessSession(application: app))
+		let response = try await driver.send(.state)
+		let spec = try XCTUnwrap(response.actions.first { $0.name == "save" })
+		XCTAssertEqual(spec.summary, "Save")
+		XCTAssertEqual(spec.outcomes, [.route("next")])
+		let save = try action("save")
+		let setter = try action("set-new")
+		_ = try await action("lock").handler(Arguments())
+		let disabled = try await HeadlessWait.until(timeout: .seconds(5)) { !self.screen(app).actions.contains("save") }
+		XCTAssertTrue(disabled)
+		XCTAssertFalse(screen(app).actions.contains("set-new"))
+		try await reject(save)
+		try await reject(setter)
+		XCTAssertEqual(screen(app).state, ["new": "a", "size": 1])
+		_ = try await action("lock").handler(Arguments())
+		let enabled = try await HeadlessWait.until(timeout: .seconds(5)) { self.screen(app).actions.contains("save") }
+		XCTAssertTrue(enabled)
+		XCTAssertTrue(screen(app).actions.contains("set-new"))
+	}
+
 	struct SearchView: View {
 		@State var query = "a"
 

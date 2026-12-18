@@ -49,8 +49,11 @@ Scenarios, MCP tools, recordings and the wire protocol are unchanged.
 ## Semantics
 
 - **Registration follows the view's life.** A probe registers on `onAppear` and leaves on
-  `onDisappear`. An action is offered only while its view is on screen, which is the kit's own
-  rule for adapters ("offered only while its control is visible and enabled").
+  `onDisappear`. Changes to route names, state keys and action declarations update the mounted
+  probe without changing its order.
+- **Apply `.disabled(...)` after the action or binding probe** so it receives the control’s
+  enabled state. Disabled probes still report values, but clients cannot invoke their actions
+  or edit their bindings. An enclosing disabled container has the same effect.
 - **The current route** is the most recently appeared `headlessRoute` still on screen. A pushed
   screen or a sheet replaces it; popping or dismissing brings the one below back.
 - **Put `.headlessRoute` last** so the route encloses its state and action modifiers.
