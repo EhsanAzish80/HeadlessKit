@@ -24,6 +24,7 @@ let package = Package(
 		.library(name: "HeadlessScenario", targets: ["HeadlessScenario"]),
 		.library(name: "HeadlessKitUI", targets: ["HeadlessKitUI"]),
 		.library(name: "HeadlessKitUIKit", targets: ["HeadlessKitUIKit"]),
+		.library(name: "HeadlessKitProbes", targets: ["HeadlessKitProbes"]),
 		.library(name: "HeadlessSimulatorLauncher", targets: ["HeadlessSimulatorLauncher"]),
 		.executable(name: "headless", targets: ["HeadlessCLI"])
 	],
@@ -41,7 +42,11 @@ let package = Package(
 		// the other products stay free of SwiftUI.
 		// HeadlessKitUIKit, for the transition wait a `-headlessViews live` session settles on: on iOS
 		// SwiftUI's stacks and sheets are view controllers. That module is empty on macOS.
-		.target(name: "HeadlessKitUI", dependencies: ["HeadlessKit", "HeadlessKitTransport", "HeadlessKitUIKit"]),
+		.target(name: "HeadlessKitUI", dependencies: ["HeadlessKit", "HeadlessKitTransport", "HeadlessKitUIKit", "HeadlessKitProbes"]),
+		// View probes: modifiers an app writes inline, which report a mounted view's state and actions.
+		// Its one ungated file holds only @_alwaysEmitIntoClient methods whose Release body is `self`
+		// (docs/proposals/VIEW-PROBES.md); the rest is gated like every other module.
+		.target(name: "HeadlessKitProbes", dependencies: ["HeadlessKit"]),
 		// The in-app wiring for a UIKit app: serving, and settling after an action. Empty where there
 		// is no UIKit, macOS included.
 		.target(name: "HeadlessKitUIKit", dependencies: ["HeadlessKit", "HeadlessKitTransport"]),
@@ -51,7 +56,7 @@ let package = Package(
 		.executableTarget(name: "HeadlessCLI", dependencies: ["HeadlessSimulatorLauncher"]),
 		.testTarget(
 			name: "HeadlessKitTests",
-			dependencies: ["HeadlessKit", "HeadlessKitTransport", "HeadlessScenario", "HeadlessKitUI", "HeadlessKitUIKit", "HeadlessSimulatorLauncher"],
+			dependencies: ["HeadlessKit", "HeadlessKitTransport", "HeadlessScenario", "HeadlessKitUI", "HeadlessKitUIKit", "HeadlessKitProbes", "HeadlessSimulatorLauncher"],
 			exclude: ["Fixtures"]
 		)
 	]
