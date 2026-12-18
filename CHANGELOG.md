@@ -8,8 +8,10 @@ every 1.x release speaks version 1.
 
 - **Simulator templates.** A new device, and one a fresh launch resets, is cloned from a template
   per project, runtime and device type that has been through first boot once: about a minute of
-  first boot per launch becomes seconds, with every clone still a device of its own. Falls back to
-  creating and erasing on any failure; `HEADLESS_SIMULATOR_TEMPLATES=0` turns it off. See
+  first boot per launch is skipped, with every clone still a device of its own. Only devices the
+  tool recorded making are reused or deleted. A fresh launch replaces the device (new UDID) and
+  falls back to erasing on any failure before the used device is deleted;
+  `HEADLESS_SIMULATOR_TEMPLATES=0` creates and erases in place. See
   [Automation](docs/AUTOMATION.md#simulator-templates).
 - Allow the loopback listener to recover while waiting for the network during startup.
   Startup times out if the listener is still unavailable after 10 seconds.

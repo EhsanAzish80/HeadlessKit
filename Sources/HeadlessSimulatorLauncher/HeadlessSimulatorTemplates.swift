@@ -27,18 +27,51 @@ enum HeadlessSimulatorTemplates {
 		return "\(prefix)template.\(last(runtime)).\(last(deviceType))"
 	}
 
-	/// Whether the template `udid` was booted to the end of first boot and shut down.
-	static func isReady(_ udid: String, in directory: URL) -> Bool {
-		FileManager.default.fileExists(atPath: record(udid, in: directory).path)
-	}
+	/// What this tool recorded making, by UDID: a template (`template`), a template past its first
+	/// boot (`ready`), and a staging clone not yet renamed (`staging`). Each record holds the name
+	/// the device was given, and counts only while the device still carries it.
+	struct Records {
+		enum Kind: String, CaseIterable {
+			case template, ready, staging
+		}
 
-	static func markReady(_ udid: String, in directory: URL) throws {
-		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-		try Data().write(to: record(udid, in: directory), options: .atomic)
-	}
+		let directory: URL
 
-	private static func record(_ udid: String, in directory: URL) -> URL {
-		directory.appendingPathComponent("\(udid).ready")
+		func mark(_ kind: Kind, _ udid: String, name: String) throws {
+			guard let file = file(kind, udid) else { throw CocoaError(.fileWriteInvalidFileName) }
+			try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+			try Data(name.utf8).write(to: file, options: .atomic)
+		}
+
+		func has(_ kind: Kind, _ udid: String, name: String) -> Bool {
+			guard let file = file(kind, udid), let data = try? Data(contentsOf: file) else { return false }
+			return String(decoding: data, as: UTF8.self) == name
+		}
+
+		/// Every record of `kind`, as UDID and name.
+		func all(_ kind: Kind) -> [(udid: String, name: String)] {
+			let prefix = kind.rawValue + "-"
+			let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+			return names.compactMap { entry in
+				guard entry.hasPrefix(prefix) else { return nil }
+				let udid = String(entry.dropFirst(prefix.count))
+				guard let file = file(kind, udid), let data = try? Data(contentsOf: file) else { return nil }
+				return (udid, String(decoding: data, as: UTF8.self))
+			}
+		}
+
+		/// Drops every record of `udid`.
+		func forget(_ udid: String) {
+			for kind in Kind.allCases {
+				if let file = file(kind, udid) { try? FileManager.default.removeItem(at: file) }
+			}
+		}
+
+		/// The record's file; nil unless `udid` is a UUID, so a record is never written elsewhere.
+		private func file(_ kind: Kind, _ udid: String) -> URL? {
+			guard UUID(uuidString: udid) != nil, udid.contains("/") == false else { return nil }
+			return directory.appendingPathComponent("\(kind.rawValue)-\(udid)")
+		}
 	}
 
 	/// One template's lock, waited for: a run that finds another preparing the template waits for
@@ -50,7 +83,7 @@ enum HeadlessSimulatorTemplates {
 		init(_ name: String, directory: URL) throws {
 			try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
 			let key = SHA256.hash(data: Data(name.utf8)).map { String(format: "%02x", $0) }.joined()
-			let file = directory.appendingPathComponent("template-\(key).lock")
+			let file = directory.appendingPathComponent("lock-\(key)")
 			let fd = open(file.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
 			guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 			guard flock(fd, LOCK_EX) == 0 else {

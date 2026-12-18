@@ -50,18 +50,27 @@ for the command, including the lifetime of an MCP server. `watch` can run concur
 A new device, and a device a fresh launch resets, is a clone of a template: one device per
 project, runtime and device type, named `<devicePrefix>template.<runtime>.<device type>`, that
 has booted once to the end of first boot and stays shut down. A created or erased device spends
-about a minute on first boot. A clone starts past it and boots in seconds, and each clone is still
-a device of its own: nothing is shared between installations or sessions.
+a long first boot; a clone starts past it. Each clone is still a device of its own: nothing is
+shared between installations or sessions.
 
-The first run on a runtime prepares the template once and says so. A fresh launch clones a
-replacement beside the used device, then deletes the used one and gives the clone its name, so a
-failure leaves the old device in place, erased as before. A replacement keeps the device's own
-runtime and device type: an iPad made under an installation's name stays an iPad. Runs that need
-the same template wait for each other while it is prepared.
+The first run on a runtime prepares the template and says so. Runs that need the same template
+wait for each other while it is prepared.
 
-Readiness records and locks are kept in `~/Library/Caches/HeadlessKit/SimulatorTemplates`. Delete
-a template device to have the next run prepare it again. Set `HEADLESS_SIMULATOR_TEMPLATES=0` to
-create and erase devices without templates.
+**Only devices the tool recorded making are reused or deleted.** A device that merely carries a
+template's name, several devices under one, or a recorded template of another runtime or type is
+left alone, and the device is created or erased as without templates.
+
+**A fresh launch replaces the device instead of erasing it.** It clones a replacement under a
+unique staging name, checks the listing shows that clone, and only then deletes the used device
+and renames the clone. Until the delete, any failure leaves the used device in place, erased as
+before. The delete is the point of no return: if the rename or the ownership record fails after
+it, the launch stops with an error and the next run creates the device again. The replacement
+keeps the device's runtime and device type, so an iPad made under an installation's name stays an
+iPad, but it is a new device with a new UDID. If you rely on a stable UDID, set
+`HEADLESS_SIMULATOR_TEMPLATES=0` to create and erase devices in place, as before.
+
+Records and locks are kept in `~/Library/Caches/HeadlessKit/SimulatorTemplates`. Delete a
+template device to have the next run prepare it again.
 
 ## Simulator resources
 

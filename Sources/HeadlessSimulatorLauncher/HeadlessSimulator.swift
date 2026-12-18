@@ -841,6 +841,10 @@ struct HeadlessSimulator: Sendable {
 	}
 
 	// MARK: - Templates
+	//
+	// Only devices this tool recorded making are ever reused or deleted: a template by its recorded
+	// UDID and name, a staging clone by its recorded UDID and unique name. A device that merely
+	// carries such a name is never touched, and the launch falls back to creating or erasing.
 
 	/// Every device with its runtime, which `simctl` lists it under.
 	private func listedDevices() throws -> [(runtime: String, device: DeviceList.Device)] {
@@ -848,33 +852,47 @@ struct HeadlessSimulator: Sendable {
 		return list.devices.flatMap { runtime, devices in devices.map { (runtime: runtime, device: $0) } }
 	}
 
-	/// A template for `runtime` and `deviceType`, shut down and past first boot: found, or created
-	/// and booted once. Holds the template's lock, so concurrent runs prepare it once and never
-	/// clone it while it boots.
+	private var templateRecords: HeadlessSimulatorTemplates.Records {
+		HeadlessSimulatorTemplates.Records(directory: environment.simulatorTemplateDirectory)
+	}
+
+	/// The template for `runtime` and `deviceType`, shut down and past first boot: the one this tool
+	/// recorded making, or a new one. Throws, touching nothing, when the name is held by a device the
+	/// tool did not record, by several, or by one of another runtime or type. Call with the
+	/// template's lock held, so concurrent runs prepare it once and never clone it while it boots.
 	private func readyTemplate(runtime: String, deviceType: String, lock: HeadlessSimulatorTemplates.Lock) throws -> String {
 		_ = lock
 		let name = HeadlessSimulatorTemplates.name(prefix: basePrefix, runtime: runtime, deviceType: deviceType)
 		precondition(Self.isToolDevice(named: name, prefix: basePrefix), "only the tool's own devices are ever touched")
-		let matches = try listedDevices().map(\.device).filter { $0.name == name }
-		for stale in matches where stale.isAvailable == false {
-			try simctl(["delete", stale.udid])
+		let records = templateRecords
+		let named = try listedDevices().filter { $0.device.name == name }
+		let owned = named.filter { records.has(.template, $0.device.udid, name: name) }
+		guard owned.count == named.count else {
+			throw Failure(description: "\(name) is a device this tool did not record making; delete it to use a template")
 		}
-		let available = matches.filter { $0.isAvailable != false }
-		for extra in available.dropFirst() {
-			_ = try? simctl(["shutdown", extra.udid])
-			try simctl(["delete", extra.udid])
+		for stale in owned where stale.device.isAvailable == false {
+			try simctl(["delete", stale.device.udid])
+			records.forget(stale.device.udid)
 		}
-		let records = environment.simulatorTemplateDirectory
-		if let template = available.first {
-			if HeadlessSimulatorTemplates.isReady(template.udid, in: records) {
-				if template.state != "Shutdown" { try simctl(["shutdown", template.udid]) }
-				return template.udid
+		let usable = owned.filter { $0.device.isAvailable != false }
+		guard usable.count <= 1 else {
+			throw Failure(description: "several devices are named \(name); delete them to use a template")
+		}
+		if let template = usable.first {
+			guard template.runtime == runtime, template.device.deviceTypeIdentifier == deviceType else {
+				throw Failure(description: "\(name) is not a \(deviceType) on \(runtime)")
 			}
-			_ = try? simctl(["shutdown", template.udid]) // Not shown ready: boot it once more.
-			try prepare(template: template.udid, name: name)
-			return template.udid
+			if records.has(.ready, template.device.udid, name: name) {
+				if template.device.state != "Shutdown" { try simctl(["shutdown", template.device.udid]) }
+				return template.device.udid
+			}
+			// Made here and never finished its first boot: finish it.
+			_ = try? simctl(["shutdown", template.device.udid])
+			try prepare(template: template.device.udid, name: name)
+			return template.device.udid
 		}
-		let udid = try Self.trimmed(simctl(["create", name, deviceType, runtime]))
+		let udid = try Self.deviceID(simctl(["create", name, deviceType, runtime]))
+		try records.mark(.template, udid, name: name)
 		try prepare(template: udid, name: name)
 		return udid
 	}
@@ -884,17 +902,25 @@ struct HeadlessSimulator: Sendable {
 		environment.writeError("Preparing simulator template \(name): a first boot, once per runtime and device type")
 		try boot(udid)
 		try simctl(["shutdown", udid])
-		try HeadlessSimulatorTemplates.markReady(udid, in: environment.simulatorTemplateDirectory)
+		try templateRecords.mark(.ready, udid, name: name)
 	}
 
-	/// A new device named `name`, cloned from the template for `runtime` and `deviceType`; nil, with
-	/// a note, when the template cannot be had or cloned: the caller then creates or erases as before.
+	/// A new device named `name`, cloned from the template for `runtime` and `deviceType`, and found
+	/// in the listing under that name, runtime and type. Nil, with a note, when the template cannot
+	/// be had or the clone cannot be verified: the caller then creates or erases as before.
 	private func cloneFromTemplate(runtime: String, deviceType: String, as name: String) -> String? {
 		do {
 			let templateName = HeadlessSimulatorTemplates.name(prefix: basePrefix, runtime: runtime, deviceType: deviceType)
 			let lock = try HeadlessSimulatorTemplates.Lock(templateName, directory: environment.simulatorTemplateDirectory)
 			let template = try readyTemplate(runtime: runtime, deviceType: deviceType, lock: lock)
-			return try Self.trimmed(simctl(["clone", template, name]))
+			let clone = try Self.deviceID(simctl(["clone", template, name]))
+			guard clone != template,
+				  let listed = try listedDevices().first(where: { $0.device.udid == clone }),
+				  listed.device.name == name, listed.runtime == runtime, listed.device.deviceTypeIdentifier == deviceType else {
+				// Not deleted: a UDID the listing does not show as this clone may be anyone's device.
+				throw Failure(description: "the clone \(clone) is not listed as \(name)")
+			}
+			return clone
 		} catch {
 			environment.writeError("Simulator template unavailable (\(error)); creating \(name) the slow way")
 			return nil
@@ -902,40 +928,63 @@ struct HeadlessSimulator: Sendable {
 	}
 
 	/// A fresh launch's device: a new clone of the template for the device's own runtime and type,
-	/// in place of `udid` under the same name. A clone is cloned beside it under a temporary name
-	/// first, so the old device is only deleted once its replacement exists. Nil, with the old
-	/// device untouched where possible, when templates are off or a step fails: the caller erases.
+	/// in place of `udid` under the same name.
+	///
+	/// The clone is made beside it under a unique staging name and verified first, so until the used
+	/// device is deleted every failure returns nil with that device untouched, for the caller to
+	/// erase. Deleting it is the point of no return: if the clone then cannot take the name, this
+	/// throws, and the next run creates the device again.
 	func replaceWithFreshClone(_ udid: String) throws -> String? {
 		guard environment.simulatorTemplates else { return nil }
 		guard let listed = try? listedDevices(),
 			  let entry = listed.first(where: { $0.device.udid == udid }),
 			  let deviceType = entry.device.deviceTypeIdentifier else { return nil }
-		let staging = deviceName + ".next"
-		// One left by an interrupted replacement.
-		for leftover in listed where leftover.device.name == staging {
-			_ = try? simctl(["shutdown", leftover.device.udid])
-			_ = try? simctl(["delete", leftover.device.udid])
-		}
+		removeRecordedStaging(listed)
+		let staging = "\(deviceName).next.\(UUID().uuidString.prefix(8).lowercased())"
 		guard let clone = cloneFromTemplate(runtime: entry.runtime, deviceType: deviceType, as: staging) else { return nil }
+		let records = templateRecords
+		try? records.mark(.staging, clone, name: staging) // For an interrupted run's next replacement.
 		do {
 			_ = try? simctl(["shutdown", udid]) // Already shut down is fine.
 			try simctl(["delete", udid])
 		} catch {
-			_ = try? simctl(["delete", clone])
+			_ = try? simctl(["delete", clone]) // Verified as the clone made here.
+			records.forget(clone)
 			environment.writeError("Could not replace \(deviceName) (\(error)); erasing it instead")
 			return nil
 		}
 		do {
 			try simctl(["rename", clone, deviceName])
+			records.forget(clone)
 			if (environment.automaticSession || recordedUDID != nil), let file = ownershipFile {
 				try HeadlessEndpoint.writeOwnerOnly(Data(clone.utf8), to: file)
 			}
 		} catch {
-			// The old device is gone, so there is nothing left to erase instead.
-			_ = try? simctl(["delete", clone])
-			throw Failure(description: "could not finish replacing \(deviceName) with a fresh clone: \(error); the next run creates it again")
+			throw Failure(description: "could not finish replacing \(deviceName) with a fresh clone after deleting it: \(error); the next run creates it again")
 		}
 		return clone
+	}
+
+	/// Deletes this installation's staging clones that an interrupted run recorded and left: each
+	/// only while it still carries the recorded name, under this device's lease.
+	private func removeRecordedStaging(_ listed: [(runtime: String, device: DeviceList.Device)]) {
+		let records = templateRecords
+		for (udid, name) in records.all(.staging) where name.hasPrefix(deviceName + ".next.") {
+			if listed.contains(where: { $0.device.udid == udid && $0.device.name == name }) {
+				_ = try? simctl(["shutdown", udid])
+				guard (try? simctl(["delete", udid])) != nil else { continue }
+			}
+			records.forget(udid)
+		}
+	}
+
+	/// The UDID `simctl create` or `clone` printed; throws unless it is one.
+	private static func deviceID(_ data: Data) throws -> String {
+		let text = trimmed(data)
+		guard UUID(uuidString: text) != nil else {
+			throw Failure(description: "simctl printed no device UDID (got \"\(text.prefix(80))\")")
+		}
+		return text
 	}
 
 	private static func trimmed(_ data: Data) -> String {
