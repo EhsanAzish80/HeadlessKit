@@ -138,7 +138,9 @@ public struct ScenarioRunner: Sendable {
 	private func execute(_ step: Step, index: Int, phase: String, run: inout Run) async -> StepReport {
 		let clock = ContinuousClock()
 		let started = clock.now
-		let report = await perform(step, index: index, phase: phase, run: &run)
+		let report = await ScenarioText.$redaction.withValue(run.redaction) {
+			await perform(step, index: index, phase: phase, run: &run)
+		}
 		return report.finalized(seconds: Self.seconds(clock.now - started), redaction: run.redaction)
 	}
 
