@@ -21,6 +21,7 @@ The lint commands check the example scenarios without starting a Simulator.
 scripts/test.sh
 scripts/check-example.sh --lint
 scripts/check-example.sh UIKitCounterApp --lint
+scripts/check-ios-floor.sh
 ```
 
 For changes to app integration or the launcher, install an iOS Simulator runtime and

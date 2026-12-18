@@ -2,6 +2,10 @@
 
 import PackageDescription
 
+// iOS 16 is the floor an app's target must meet; serving needs iOS 17 (Observation) at run time,
+// which every Simulator the tool creates has. Below it, `.headless` and `HeadlessUIKit.serve`
+// do nothing.
+//
 // Drive an app through screens and actions without its UI. App-agnostic and dependency-free on
 // purpose: an adopter takes these products without anything else.
 //
@@ -11,7 +15,7 @@ import PackageDescription
 let package = Package(
 	name: "HeadlessKit",
 	platforms: [
-		.iOS(.v17),
+		.iOS(.v16),
 		.macOS(.v14)
 	],
 	products: [

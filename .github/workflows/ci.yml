@@ -57,6 +57,9 @@ jobs:
       - name: Run tests and check the count
         run: ./scripts/test.sh
 
+      - name: App products build at the iOS floor
+        run: ./scripts/check-ios-floor.sh "$RUNNER_TEMP/ios-floor"
+
       - name: Validate example scenarios
         run: |
           ./scripts/check-example.sh --lint

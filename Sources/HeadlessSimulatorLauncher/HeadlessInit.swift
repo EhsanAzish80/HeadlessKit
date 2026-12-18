@@ -341,7 +341,7 @@ struct HeadlessInit {
 	static func nextSteps(plan: Plan, adapterPath: String, interface: Interface) -> [String] {
 		var lines = ["Next:"]
 		lines.append("  1. Add the package to \(plan.container) (File > Add Package Dependencies…) and link HeadlessKit plus")
-		lines.append("     HeadlessKitUI (SwiftUI) or HeadlessKitUIKit (UIKit) to the app target only. The app needs iOS 17.")
+		lines.append("     HeadlessKitUI (SwiftUI) or HeadlessKitUIKit (UIKit) to the app target only. The app needs iOS 16. Serving requires iOS 17.")
 		lines.append("  2. Verify \(adapterPath) belongs to the app target in Xcode. Add it if needed.")
 		switch interface {
 		case .swiftUI, .unknown:
