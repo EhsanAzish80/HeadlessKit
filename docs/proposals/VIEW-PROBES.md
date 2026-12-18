@@ -77,20 +77,25 @@ cannot be: a call site must compile in Release without `#if DEBUG`. The proposal
 guarantee's intent, *nothing of the kit runs or is linked in Release*, with one exception that
 is held to a fixed shape:
 
-- One file, `HeadlessKitProbes/ProbeMarkers.swift`, is not wholly gated. Every declaration in it
-  is a `View` extension method marked `@_alwaysEmitIntoClient`, whose body is `#if DEBUG ||
-  HeadlessHost … #else self #endif`. The module therefore defines no symbol of its own, and in
-  Release each call site inlines to `self`.
+- One file, `HeadlessKitProbes/ProbeMarkers.swift`, is not wholly gated: its Debug branch is the
+  modifiers, and its Release branch declares the same methods, each `@_alwaysEmitIntoClient`,
+  returning `Self` with a body of `self`. A first version returned `some View` in Release too; the
+  footprint check on ProbesApp found 16 symbols (the opaque result types survive optimization), so
+  Release returns `Self`: nothing is left to keep.
 - Everything that does anything (the registry, the modifiers, the application) is in a wholly
   gated file, as before.
-- `SourceGateTests` holds the markers file to that shape: no type, no stored value, every function
-  `@_alwaysEmitIntoClient`, every Release branch `self`.
+- `SourceGateTests` holds the markers file to that shape: in Release no type and no stored value,
+  every method `@_alwaysEmitIntoClient`, returning `Self`, with a body of `self`, and the same
+  method names as the Debug branch.
 - `check-footprint.sh` counts the new module's name like the others, so a leak fails the existing
   Release footprint job once an example uses a probe.
 
 `@_alwaysEmitIntoClient` is underscored, but SwiftUI and the standard library use it for exactly
 this (back-deployed `View` modifiers). If that is unacceptable, the fallback is `@inlinable`,
 which leaves a few empty function symbols in the module.
+
+The Debug and Release signatures differ in their result (`some View`, `Self`). A call site cannot
+tell: both are a `View`. Only code that names the result's concrete type would, and none can.
 
 ## Trade-offs
 
