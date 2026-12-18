@@ -41,6 +41,16 @@ final class HeadlessDoctorTests: XCTestCase {
 		XCTAssertEqual(HeadlessDoctor.availableIOSRuntimes(Data("not json".utf8)), [])
 	}
 
+	func testInvalidPrefixesStopBeforeListingDevices() {
+		let processes = FakeProcesses { _ in Data() }
+		for prefix in ["", "demo"] {
+			let app = ToolTestProject(app: URL(fileURLWithPath: "/App.app"), devicePrefix: prefix)
+			let doctor = HeadlessDoctor(directory: FileManager.default.temporaryDirectory, processes: processes, project: .success(app))
+			XCTAssertEqual(doctor.projectFile().map(\.level), [.fail])
+		}
+		XCTAssertTrue(processes.calls.isEmpty)
+	}
+
 	func testListsDeviceNamesAcrossRuntimes() {
 		let json = #"""
 		{"devices": {
@@ -158,6 +168,17 @@ final class HeadlessDoctorTests: XCTestCase {
 		XCTAssertEqual(app.shellScripts, ["swiftlint --fix\n"])
 		XCTAssertFalse(model.targets[1].isApplication)
 		XCTAssertNil(XcodeProjectModel(Data("{ not a project".utf8)))
+		let external = Self.pbxproj.replacingOccurrences(of: "TD = {isa = XCBuildConfiguration;", with: "TD = {isa = XCBuildConfiguration; baseConfigurationReference = File;")
+		let overridden = try XCTUnwrap(XcodeProjectModel(Data(external.utf8)))
+		XCTAssertNil(overridden.targets[0].iOSDeploymentTargets["Debug"])
+	}
+
+	func testLintExclusionsMustCoverBuildDirectory() {
+		XCTAssertFalse(HeadlessDoctor.excludesBuild("# excluded: [.build]", tool: .swiftlint))
+		XCTAssertFalse(HeadlessDoctor.excludesBuild("excluded: [.build/generated]", tool: .swiftlint))
+		XCTAssertFalse(HeadlessDoctor.excludesBuild("--exclude .build/generated", tool: .swiftformat))
+		XCTAssertTrue(HeadlessDoctor.excludesBuild("excluded: [Pods, '.build']", tool: .swiftlint))
+		XCTAssertTrue(HeadlessDoctor.excludesBuild("--exclude .build,Pods", tool: .swiftformat))
 	}
 
 	func testChecksLinkingDeploymentTargetAndLint() throws {
@@ -173,13 +194,13 @@ final class HeadlessDoctorTests: XCTestCase {
 		XCTAssertFalse(excluded.contains { $0.text.contains("runs SwiftLint") }, "\(excluded)")
 	}
 
-	func testFailsWhenNoTargetLinksTheKit() {
+	func testIndirectPackageLinksAreAdvisory() {
 		let model = XcodeProjectModel(targets: [.init(
 			name: "App", productType: "com.apple.product-type.application", products: [],
 			iOSDeploymentTargets: [:], macOSDeploymentTargets: [:], shellScripts: []
 		)])
 		let found = HeadlessDoctor.check(model, name: "App.xcodeproj", lint: .init())
-		XCTAssertEqual(found.map(\.level), [.fail])
+		XCTAssertEqual(found.map(\.level), [.warn])
 	}
 
 	func testGroupsLowDeploymentTargetsByVersion() {

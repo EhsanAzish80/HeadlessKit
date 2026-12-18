@@ -172,6 +172,11 @@ struct HeadlessDoctor {
 		case .failure(let error):
 			return [.fail("\(error)")]
 		case .success(let project):
+			do {
+				_ = try HeadlessSimulator.checkedPrefix(project.devicePrefix)
+			} catch {
+				return [.fail("\(error)")]
+			}
 			var found: [Finding] = [.ok("\(HeadlessProjectFile.fileName) reads; the tool's devices are named \(project.devicePrefix)<installation>")]
 			if let data = try? processes.run(executable: "/usr/bin/xcrun", arguments: ["simctl", "list", "devices", "-j"]) {
 				let names = Self.deviceNames(data).filter { HeadlessSimulator.isToolDevice(named: $0, prefix: project.devicePrefix) }
@@ -196,7 +201,7 @@ struct HeadlessDoctor {
 			swiftlint: Self.nearest(".swiftlint.yml", from: directory),
 			swiftformat: Self.nearest(".swiftformat", from: directory)
 		)
-		let results = projects.flatMap { project -> [Finding] in
+		return projects.flatMap { project -> [Finding] in
 			let name = project.lastPathComponent
 			guard let data = try? Data(contentsOf: project.appendingPathComponent("project.pbxproj")) else {
 				return [.warn("\(name): could not read project.pbxproj")]
@@ -204,12 +209,8 @@ struct HeadlessDoctor {
 			guard let model = XcodeProjectModel(data) else {
 				return [.warn("\(name): could not parse project.pbxproj; its checks are skipped")]
 			}
-			if projects.count > 1, !model.targets.contains(where: { !Set($0.products).isDisjoint(with: Self.kitProducts) }) {
-				return [.warn("\(name) does not link the kit. Check which project builds the app.")]
-			}
 			return Self.check(model, name: name, lint: lint)
 		}
-		return results
 	}
 
 	/// What the lint and format tools are told to skip: each configuration file's text, if any.
@@ -221,7 +222,7 @@ struct HeadlessDoctor {
 	static func check(_ model: XcodeProjectModel, name: String, lint: LintConfiguration) -> [Finding] {
 		let linking = model.targets.filter { Set($0.products).isDisjoint(with: kitProducts) == false }
 		guard linking.isEmpty == false else {
-			return [.fail("\(name): no target links HeadlessKit; link HeadlessKit and HeadlessKitUI (SwiftUI) or HeadlessKitUIKit (UIKit) to the app target")]
+			return [.warn("\(name): no direct HeadlessKit link found. Verify whether a local package supplies the integration.")]
 		}
 		var found: [Finding] = []
 		for target in linking {
@@ -258,17 +259,45 @@ struct HeadlessDoctor {
 	/// `.build`, and one that fixes rewrites them: one adoption had about 80 files rewritten.
 	static func lintFindings(name: String, target: String, scripts: [String], lint: LintConfiguration) -> [Finding] {
 		var found: [Finding] = []
-		if scripts.contains(where: { $0.contains("swiftlint") }), excludesBuild(lint.swiftlint) == false {
+		if scripts.contains(where: { $0.contains("swiftlint") }), excludesBuild(lint.swiftlint, tool: .swiftlint) == false {
 			found.append(.warn("\(name): \(target) runs SwiftLint, and no .swiftlint.yml excludes .build; add .build to its excluded list"))
 		}
-		if scripts.contains(where: { $0.contains("swiftformat") }), excludesBuild(lint.swiftformat) == false {
+		if scripts.contains(where: { $0.contains("swiftformat") }), excludesBuild(lint.swiftformat, tool: .swiftformat) == false {
 			found.append(.warn("\(name): \(target) runs SwiftFormat, and no .swiftformat excludes .build; add --exclude .build"))
 		}
 		return found
 	}
 
-	static func excludesBuild(_ configuration: String?) -> Bool {
-		configuration?.contains(".build") ?? false
+	enum LintTool { case swiftlint, swiftformat }
+
+	/// Recognize common whole-directory exclusions. Leave unfamiliar formats advisory.
+	static func excludesBuild(_ configuration: String?, tool: LintTool) -> Bool {
+		var inList = false
+		for raw in (configuration ?? "").split(separator: "\n") {
+			let line = raw.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
+			if line.isEmpty { continue }
+			let entries: Substring
+			switch tool {
+			case .swiftformat:
+				guard line.hasPrefix("--exclude ") else { continue }
+				entries = line.dropFirst("--exclude ".count)
+			case .swiftlint:
+				if line.hasPrefix("excluded:") {
+					entries = line.dropFirst("excluded:".count)
+					inList = entries.trimmingCharacters(in: .whitespaces).isEmpty
+				} else if inList && line.hasPrefix("- ") {
+					entries = line.dropFirst(2)
+				} else {
+					inList = false
+					continue
+				}
+			}
+			for entry in entries.split(separator: ",") {
+				let path = entry.trimmingCharacters(in: CharacterSet(charactersIn: " \t[]'\""))
+				if [".build", ".build/", "./.build", "./.build/", ".build/**", "**/.build"].contains(path) { return true }
+			}
+		}
+		return false
 	}
 
 	/// The text of the nearest file named `name` in `directory` or a parent, up to the repository's
@@ -413,11 +442,18 @@ struct XcodeProjectModel: Equatable {
 		func object(_ id: Any?) -> [String: Any]? {
 			(id as? String).flatMap { objects[$0] as? [String: Any] }
 		}
-		func settings(_ listID: Any?) -> [String: [String: Any]] {
-			var result: [String: [String: Any]] = [:]
+		struct Settings {
+			let inline: [String: Any]
+			let hasBase: Bool
+		}
+		func settings(_ listID: Any?) -> [String: Settings] {
+			var result: [String: Settings] = [:]
 			for id in (object(listID)?["buildConfigurations"] as? [String]) ?? [] {
 				guard let configuration = object(id), let name = configuration["name"] as? String else { continue }
-				result[name] = configuration["buildSettings"] as? [String: Any] ?? [:]
+				result[name] = Settings(
+					inline: configuration["buildSettings"] as? [String: Any] ?? [:],
+					hasBase: configuration["baseConfigurationReference"] != nil || configuration["baseConfigurationReferenceAnchor"] != nil
+				)
 			}
 			return result
 		}
@@ -429,7 +465,9 @@ struct XcodeProjectModel: Equatable {
 			func values(_ key: String) -> [String: String] {
 				var result: [String: String] = [:]
 				for (configuration, settings) in own {
-					if let value = (settings[key] ?? projectSettings[configuration]?[key]) as? String {
+					// An xcconfig can override the project setting. Only report known values.
+					let inherited = settings.hasBase ? nil : projectSettings[configuration]?.inline[key]
+					if let value = (settings.inline[key] ?? inherited) as? String {
 						result[configuration] = value
 					}
 				}
