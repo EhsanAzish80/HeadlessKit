@@ -1,0 +1,36 @@
+//
+//  HeadlessProbesView.swift
+//  HeadlessKitUI
+//
+
+// Compiled only into Debug builds and host tools; see "Release footprint" in README.md.
+#if DEBUG || HeadlessHost
+
+import Foundation
+import SwiftUI
+import HeadlessKit
+import HeadlessKitTransport
+import HeadlessKitProbes
+
+extension View {
+
+	/// Serves what this view's mounted subtree reports through `headlessRoute`, `headlessState` and
+	/// `headlessAction`, when `requested`. Views stay live, as with `-headlessViews live`, whatever
+	/// the launch says: a replaced view reports nothing.
+	///
+	/// `fallback` makes an adapter to merge with: its screen is served when no probe is on screen,
+	/// and its state and actions join the probes' when both name the same route. See
+	/// docs/proposals/VIEW-PROBES.md.
+	public func headlessProbes(
+		when requested: Bool = HeadlessLaunch.isRequested,
+		endpointFile: URL = HeadlessEndpoint.defaultFile,
+		onStatus: @escaping @MainActor (HeadlessStatus) -> Void = { _ in },
+		fallback: (@MainActor () throws -> any HeadlessApplication)? = nil
+	) -> some View {
+		headless(views: .live, when: requested, endpointFile: endpointFile, onStatus: onStatus, settle: nil) {
+			HeadlessProbeApplication(fallback: try fallback?())
+		}
+	}
+}
+
+#endif

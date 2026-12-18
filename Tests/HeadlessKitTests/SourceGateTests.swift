@@ -19,11 +19,16 @@ final class SourceGateTests: XCTestCase {
 		.standardizedFileURL
 
 	/// Every module the kit ships. A module missing here, or with no file, fails the scan closed.
-	private static let modules = ["HeadlessKit", "HeadlessKitTransport", "HeadlessScenario", "HeadlessKitUI", "HeadlessKitUIKit", "HeadlessSimulatorLauncher", "HeadlessCLI"]
+	private static let modules = ["HeadlessKit", "HeadlessKitTransport", "HeadlessScenario", "HeadlessKitUI", "HeadlessKitUIKit", "HeadlessKitProbes", "HeadlessSimulatorLauncher", "HeadlessCLI"]
 
 	/// The one file allowed an `#else` of the gate: the `headless` executable's entry point. A release
 	/// build without the trait still links the executable, so that branch must exit with an error.
 	private static let releaseStub = "HeadlessCLI/main.swift"
+
+	/// The one file allowed code outside the gate: the view-probe markers an app writes inline. Its
+	/// Release shape is fixed: `@_alwaysEmitIntoClient` View methods whose Release body is `self`,
+	/// so the module defines nothing and a call site compiles to nothing.
+	private static let markers = "HeadlessKitProbes/ProbeMarkers.swift"
 
 	func testEverySourceFileIsWhollyGated() throws {
 		let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: Self.sources, includingPropertiesForKeys: nil))
@@ -37,7 +42,9 @@ final class SourceGateTests: XCTestCase {
 		XCTAssertTrue(files.contains(where: Self.isReleaseStub), "found no \(Self.releaseStub) under \(Self.sources.path)")
 		for file in files {
 			let code = try Self.code(of: file)
-			if Self.isReleaseStub(file) {
+			if file.standardizedFileURL.path.hasSuffix("/Sources/" + Self.markers) {
+				XCTAssertTrue(Self.isMarkerFile(code), "\(Self.markers) may hold only @_alwaysEmitIntoClient View methods whose release branch is `self`")
+			} else if Self.isReleaseStub(file) {
 				XCTAssertTrue(Self.isGatedWithReleaseStub(code), "\(Self.releaseStub) must be one \(Self.gate) block whose only #else exits with exit(1)")
 			} else {
 				XCTAssertTrue(Self.isWhollyGated(code), "\(file.lastPathComponent) must open with \(Self.gate) before any import and close it on its last line, with no #else, #elseif or early #endif of it")
@@ -59,6 +66,22 @@ final class SourceGateTests: XCTestCase {
 		XCTAssertFalse(Self.isGatedWithReleaseStub([Self.gate, "run()", "#elseif os(Linux)", "run()", "#else", "exit(1)", "#endif"]), "an #elseif of the gate")
 		XCTAssertFalse(Self.isGatedWithReleaseStub([Self.gate, "run()", "#else", "exit(1)", "#endif", "run()"]), "code after the gate")
 		XCTAssertFalse(Self.isGatedWithReleaseStub(["import Foundation", Self.gate, "run()", "#else", "exit(1)", "#endif"]), "code before the gate")
+	}
+
+	func testTheMarkerFileKeepsItsReleaseShape() throws {
+		let code = try Self.code(of: Self.sources.appendingPathComponent(Self.markers))
+		XCTAssertTrue(Self.isMarkerFile(code))
+		XCTAssertFalse(Self.isWhollyGated(code), "the markers are meant to compile in Release")
+
+		let method = ["@_alwaysEmitIntoClient", "public func f() -> some View {", Self.gate, "modifier(M())", "#else", "self", "#endif", "}"]
+		let file = ["import SwiftUI", Self.gate, "import HeadlessKit", "#endif", "extension View {"] + method + ["}"]
+		XCTAssertTrue(Self.isMarkerFile(file))
+		XCTAssertFalse(Self.isMarkerFile(file.filter { $0 != "@_alwaysEmitIntoClient" }), "a method emitted into the module")
+		XCTAssertFalse(Self.isMarkerFile(file.map { $0 == "self" ? "work()" : $0 }), "a release branch that does something")
+		XCTAssertFalse(Self.isMarkerFile(file + ["struct Leak {}"]), "a type outside the gate")
+		XCTAssertFalse(Self.isMarkerFile(file + ["let leak = 1"]), "a stored value outside the gate")
+		XCTAssertFalse(Self.isMarkerFile(["import SwiftUI", Self.gate, "struct Hidden {}", "#endif"] + Array(file.dropFirst())), "a gated import block that declares something")
+		XCTAssertFalse(Self.isMarkerFile(["import SwiftUI", "extension View {", "}"]), "no method at all")
 	}
 
 	func testTheScanRejectsCodeThatEscapesTheGate() {
@@ -104,6 +127,61 @@ final class SourceGateTests: XCTestCase {
 			}
 		}
 		return depth == 0 && releaseBranch?.contains("exit(1)") == true
+	}
+
+	/// Whether `code` has the markers' shape: imports, then `extension View` blocks whose only members
+	/// are `@_alwaysEmitIntoClient public func`s, each body one `gate` block whose `#else` branch is
+	/// `self` alone. A gate block at the top level may hold imports only. Nothing else may appear.
+	private static func isMarkerFile(_ code: [String]) -> Bool {
+		let declarations = ["struct ", "class ", "enum ", "actor ", "protocol ", "var ", "let ", "static ", "typealias ", "init(", "func ", "subscript"]
+		var functions = 0
+		var index = 0
+		var inExtension = false
+		while index < code.count {
+			let line = code[index]
+			if line == gate {
+				// Find this block's #else (if any) and #endif at its own depth.
+				var depth = 0
+				var elseIndex: Int?
+				var end: Int?
+				for inner in index..<code.count {
+					let candidate = code[inner]
+					if candidate.hasPrefix("#if") { depth += 1 }
+					else if candidate.hasPrefix("#endif") { depth -= 1; if depth == 0 { end = inner; break } }
+					else if depth == 1, candidate.hasPrefix("#elseif") { return false }
+					else if depth == 1, candidate.hasPrefix("#else") { elseIndex = inner }
+				}
+				guard let end else { return false }
+				if inExtension {
+					// A method body: the release branch is `self` alone.
+					guard let elseIndex, Array(code[(elseIndex + 1)..<end]) == ["self"] else { return false }
+				} else {
+					// The import block: imports only, no #else.
+					guard elseIndex == nil, code[(index + 1)..<end].allSatisfy({ $0.hasPrefix("import ") }) else { return false }
+				}
+				index = end + 1
+				continue
+			}
+			if line.hasPrefix("import ") || line == "}" || line == "@_alwaysEmitIntoClient" || line.hasPrefix(")") {
+				// `}` closes a method or the extension; `)` ends a multi-line parameter list.
+				if line == "}", inExtension, index + 1 < code.count, code[index + 1].hasPrefix("@_alwaysEmitIntoClient") == false,
+				   code[index + 1] != "}" {
+					inExtension = code[index + 1] == "extension View {"
+				}
+			} else if line == "extension View {" {
+				inExtension = true
+			} else if line.hasPrefix("public func ") {
+				guard inExtension, index > 0, code[index - 1] == "@_alwaysEmitIntoClient" else { return false }
+				functions += 1
+			} else if inExtension, line.hasSuffix(",") || line.hasSuffix("Void") {
+				// A parameter line of a multi-line signature.
+				if declarations.contains(where: { line.hasPrefix($0) }) { return false }
+			} else {
+				return false
+			}
+			index += 1
+		}
+		return functions > 0
 	}
 
 	/// Whether `code` (non-blank, non-comment lines) is one `gate` block: it opens on the first
