@@ -53,6 +53,27 @@ final class HeadlessDoctorTests: XCTestCase {
 
 	// MARK: - Sources
 
+	func testDoctorAndLauncherRejectUnsupportedRuntimes() {
+		for version in ["16.4", "19.0"] {
+			let data = Data(#"{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-test","version":"\#(version)","isAvailable":true,"supportedDeviceTypes":[{"identifier":"phone","productFamily":"iPhone"}]}]}"#.utf8)
+			let processes = FakeProcesses { $0.first == "simctl" ? data : Data("18.0".utf8) }
+			let doctor = HeadlessDoctor(directory: FileManager.default.temporaryDirectory, processes: processes, project: .failure(HeadlessUsageError("fixture")))
+			XCTAssertThrowsError(try HeadlessSimulatorChoice.choose(runtimesJSON: data, sdkVersion: "18.0"))
+			XCTAssertEqual(doctor.runtimes().first?.level, .fail)
+		}
+	}
+
+	func testGuardMustRequireDebug() {
+		func check(_ expression: String) -> Int? {
+			HeadlessDoctor.kitUseOutsideDebug("import HeadlessKit\n#if \(expression)\nclass M: HeadlessApplication {}\n#endif")
+		}
+		XCTAssertEqual(check("DEBUG || os(iOS)"), 3)
+		XCTAssertEqual(check("!DEBUG"), 3)
+		XCTAssertEqual(check("DEBUGGING"), 3)
+		XCTAssertEqual(check("os(iOS) // DEBUG"), 3)
+		XCTAssertNil(check("os(iOS) && DEBUG"))
+	}
+
 	func testFlagsKitUseOutsideDebug() {
 		XCTAssertEqual(HeadlessDoctor.kitUseOutsideDebug("import SwiftUI\nimport HeadlessKit\nextension Model: HeadlessApplication {}\n"), 3)
 		XCTAssertEqual(HeadlessDoctor.kitUseOutsideDebug("import HeadlessKitUI\n#if os(iOS)\nContentView().headless { model }\n#endif\n"), 3)
@@ -189,8 +210,9 @@ final class HeadlessDoctorTests: XCTestCase {
 		let processes = FakeProcesses { arguments in
 			switch arguments {
 			case ["xcodebuild", "-version"]: Data("Xcode 16.4\nBuild version 16F6\n".utf8)
+			case ["xcodebuild", "-version", "-sdk", "iphonesimulator", "SDKVersion"]: Data("18.2".utf8)
 			case ["simctl", "list", "runtimes", "-j"]:
-				Data(#"{"runtimes": [{"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-18-2", "name": "iOS 18.2", "isAvailable": true}]}"#.utf8)
+				Data(#"{"runtimes": [{"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-18-2", "name": "iOS 18.2", "version": "18.2", "isAvailable": true, "supportedDeviceTypes": [{"identifier":"phone","productFamily":"iPhone"}]}]}"#.utf8)
 			default: Data()
 			}
 		}
@@ -207,7 +229,7 @@ final class HeadlessDoctorTests: XCTestCase {
 		XCTAssertTrue(lines.contains("ok    iOS Simulator runtimes: iOS 18.2"), "\(lines)")
 		XCTAssertTrue(lines.contains { $0.hasPrefix("FAIL  no headless.json") }, "\(lines)")
 		XCTAssertTrue(lines.contains { $0.hasPrefix("warn  no .xcodeproj") }, "\(lines)")
-		XCTAssertTrue(lines.contains("warn  kit API used outside #if DEBUG, which fails a Release build: Bad.swift:2"), "\(lines)")
+		XCTAssertTrue(lines.contains("warn  kit API used outside #if DEBUG, which may fail a Release build: Bad.swift:2"), "\(lines)")
 		XCTAssertFalse(lines.contains { $0.contains(".gitignore") }, "\(lines)")
 		XCTAssertEqual(lines.last, "1 problem to fix before a run, 2 to look at.")
 	}

@@ -58,8 +58,8 @@ struct HeadlessDoctor {
 		}
 		write("")
 		write(warnings > 0
-			? "No blocking problems; \(warnings) \(warnings == 1 ? "warning" : "warnings") to look at. Next: headless test --lint, then headless test."
-			: "No problems found. Next: headless test --lint, then headless test.")
+			? "No blocking problems; \(warnings) \(warnings == 1 ? "warning" : "warnings") to look at. Next: headless test --lint, then headless test --session auto."
+			: "No problems found. Next: headless test --lint, then headless test --session auto.")
 	}
 
 	func findings() -> [Finding] {
@@ -100,6 +100,16 @@ struct HeadlessDoctor {
 		let names = Self.availableIOSRuntimes(data)
 		guard names.isEmpty == false else {
 			return [.fail("no iOS Simulator runtime is installed: add one in Xcode > Settings > Components (test --lint works without one)")]
+		}
+		guard let sdk = try? processes.run(executable: "/usr/bin/xcrun", arguments: ["xcodebuild", "-version", "-sdk", "iphonesimulator", "SDKVersion"]),
+			  let version = String(data: sdk, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+			  Self.version(version) != nil else {
+			return [.fail("could not read the selected iOS Simulator SDK version")]
+		}
+		do {
+			_ = try HeadlessSimulatorChoice.choose(runtimesJSON: data, sdkVersion: version)
+		} catch {
+			return [.fail("cannot select a compatible iPhone Simulator. \(error)")]
 		}
 		return [.ok("iOS Simulator runtimes: " + names.joined(separator: ", "))]
 	}
@@ -186,7 +196,7 @@ struct HeadlessDoctor {
 			swiftlint: Self.nearest(".swiftlint.yml", from: directory),
 			swiftformat: Self.nearest(".swiftformat", from: directory)
 		)
-		return projects.flatMap { project -> [Finding] in
+		let results = projects.flatMap { project -> [Finding] in
 			let name = project.lastPathComponent
 			guard let data = try? Data(contentsOf: project.appendingPathComponent("project.pbxproj")) else {
 				return [.warn("\(name): could not read project.pbxproj")]
@@ -194,8 +204,12 @@ struct HeadlessDoctor {
 			guard let model = XcodeProjectModel(data) else {
 				return [.warn("\(name): could not parse project.pbxproj; its checks are skipped")]
 			}
+			if projects.count > 1, !model.targets.contains(where: { !Set($0.products).isDisjoint(with: Self.kitProducts) }) {
+				return [.warn("\(name) does not link the kit. Check which project builds the app.")]
+			}
 			return Self.check(model, name: name, lint: lint)
 		}
+		return results
 	}
 
 	/// What the lint and format tools are told to skip: each configuration file's text, if any.
@@ -302,7 +316,7 @@ struct HeadlessDoctor {
 			offending.append((path.hasPrefix(base + "/") ? String(path.dropFirst(base.count + 1)) : path) + ":\(line)")
 		}
 		guard offending.isEmpty == false else { return [] }
-		return [.warn("kit API used outside #if DEBUG, which fails a Release build: " + offending.sorted().joined(separator: ", "))]
+		return [.warn("kit API used outside #if DEBUG, which may fail a Release build: " + offending.sorted().joined(separator: ", "))]
 	}
 
 	/// Names only the kit declares. A file is looked at only when it imports the kit.
@@ -319,7 +333,11 @@ struct HeadlessDoctor {
 		// One entry per open #if: whether its current branch requires DEBUG.
 		var branches: [Bool] = []
 		func requiresDebug(_ condition: Substring) -> Bool {
-			condition.contains("DEBUG") && condition.contains("!DEBUG") == false
+			// Only accept a standalone DEBUG term in a conjunction. A disjunction
+			// can be true in Release even when one operand is DEBUG.
+			let expression = String(condition).components(separatedBy: "//")[0]
+			return !expression.contains("||") && expression.components(separatedBy: "&&")
+				.contains { $0.trimmingCharacters(in: .whitespaces) == "DEBUG" }
 		}
 		for (index, raw) in lines.enumerated() {
 			let line = raw.trimmingCharacters(in: .whitespaces)

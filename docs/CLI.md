@@ -23,6 +23,11 @@ For a checkout you must not write into, give `swift run` a build directory of yo
 `swift run` adds a few seconds to every call. For a series of `exec` commands, run the binary it
 built: `.build/HeadlessKit/.build/debug/headless exec state`.
 
+Run the unreleased `headless doctor` from the app directory. It reads nearby Xcode project
+files and checks up to 5,000 Swift files. These checks are advisory for conditional Swift
+code, workspaces and settings inherited through xcconfig files. Verify a Release build too.
+The launcher requires an iPhone runtime running iOS 17 or later within the selected SDK.
+
 ## Commands and options
 
 The table covers `main`. The [live automation commands](AUTOMATION.md) from `mcp`
