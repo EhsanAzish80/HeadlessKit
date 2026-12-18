@@ -63,23 +63,29 @@ struct HeadlessInit {
 		let plan = Plan(
 			container: container, scheme: scheme,
 			product: product ?? scheme + ".app",
-			devicePrefix: Self.devicePrefix(for: scheme)
+			devicePrefix: Self.devicePrefix(for: scheme) + UUID().uuidString.prefix(8).lowercased() + "-"
 		)
 		if product == nil {
 			write("note  could not read the product name from xcodebuild -showBuildSettings; \"app\" assumes \(plan.product)")
 		}
 
-		try Self.write(Self.projectFileText(plan), to: projectFile, replacing: true)
-		write("wrote \(HeadlessProjectFile.fileName): \(plan.container), scheme \(plan.scheme), devices named \(plan.devicePrefix)<installation>")
-
 		let scenarios = directory.appendingPathComponent("HeadlessScenarios", isDirectory: true)
+		let sources = Self.sourceFolder(in: directory, scheme: scheme, container: container)
+		let gitignore = directory.appendingPathComponent(".gitignore")
+		for target in [sources, scenarios, gitignore, projectFile] {
+			if (try? manager.destinationOfSymbolicLink(atPath: target.path)) != nil {
+				throw HeadlessUsageError("init cannot write through a symbolic link at \(target.path)")
+			}
+		}
+		// Read before writing anything. An unreadable ignore file must never be treated as empty.
+		let hasIgnore = manager.fileExists(atPath: gitignore.path)
+		let ignored = hasIgnore ? try String(contentsOf: gitignore, encoding: .utf8) : ""
 		try manager.createDirectory(at: scenarios, withIntermediateDirectories: true)
 		let scenario = scenarios.appendingPathComponent(Self.scenarioFileName)
 		write(try Self.write(Self.smokeScenario, to: scenario, replacing: false)
 			? "wrote HeadlessScenarios/\(Self.scenarioFileName): reads the home screen"
 			: "kept HeadlessScenarios/\(Self.scenarioFileName), which exists")
 
-		let sources = Self.sourceFolder(in: directory, scheme: scheme, container: container)
 		let interface = Self.interface(of: sources)
 		let adapter = sources.appendingPathComponent(Self.adapterFileName)
 		let adapterPath = Self.relative(adapter, to: directory)
@@ -87,12 +93,13 @@ struct HeadlessInit {
 			? "wrote \(adapterPath): a starter adapter under #if DEBUG"
 			: "kept \(adapterPath), which exists")
 
-		let gitignore = directory.appendingPathComponent(".gitignore")
-		let ignored = (try? String(contentsOf: gitignore, encoding: .utf8)) ?? ""
 		if let updated = Self.ignoringBuild(ignored) {
-			try Self.write(updated, to: gitignore, replacing: true)
+			try Self.write(updated, to: gitignore, replacing: hasIgnore)
 			write("added .build/ to .gitignore")
 		}
+
+		try Self.write(Self.projectFileText(plan), to: projectFile, replacing: options.force)
+		write("wrote \(HeadlessProjectFile.fileName): \(plan.container), scheme \(plan.scheme), devices named \(plan.devicePrefix)<installation>")
 
 		write("")
 		Self.nextSteps(plan: plan, adapterPath: adapterPath, interface: interface, synchronized: isSynchronized(container: container, folder: sources))
@@ -271,10 +278,10 @@ struct HeadlessInit {
 
 		var route: Route { "home" }
 
-		func state() -> JSONValue { ["pings": .number(Double(app.pings))] }
+		func state() -> JSONValue { ["pings": JSONValue(app.pings)] }
 
 		func actions() -> [HeadlessAction] {
-			[HeadlessAction("ping", summary: "Count one ping.") { [app] _ in app.ping(); return nil }]
+			[HeadlessAction("ping", summary: "Count one ping.") { [app] in app.ping() }]
 		}
 	}
 	#endif
@@ -285,7 +292,7 @@ struct HeadlessInit {
 	@discardableResult
 	static func write(_ text: String, to file: URL, replacing: Bool) throws -> Bool {
 		if replacing == false, FileManager.default.fileExists(atPath: file.path) { return false }
-		try Data(text.utf8).write(to: file, options: .atomic)
+		try Data(text.utf8).write(to: file, options: replacing ? .atomic : .withoutOverwriting)
 		return true
 	}
 
@@ -301,6 +308,7 @@ struct HeadlessInit {
 	/// container; else the directory itself.
 	static func sourceFolder(in directory: URL, scheme: String, container: String) -> URL {
 		for name in [scheme, (container as NSString).deletingPathExtension] {
+			guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else { continue }
 			var isDirectory: ObjCBool = false
 			let folder = directory.appendingPathComponent(name, isDirectory: true)
 			if FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue {
@@ -369,7 +377,7 @@ struct HeadlessInit {
 		}
 		lines.append("  4. Check the setup, then run the smoke scenario:")
 		lines.append("       headless doctor")
-		lines.append("       headless test")
+		lines.append("       headless test --session auto")
 		return lines
 	}
 }

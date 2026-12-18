@@ -33,6 +33,19 @@ views bind to, and that is most of the work: in one such app, about 1,100 lines 
 14 routes ([When the state is in the views](SWIFTUI.md#when-the-state-is-in-the-views)). Live views do not
 avoid it: the kit still reads only what the adapter reads.
 
+## Generate a starter project configuration
+
+With an unreleased checkout of the kit, run `headless init` in the directory containing
+your trusted Xcode project or workspace. It asks Xcode for the app scheme and product,
+creates `headless.json`, `HeadlessScenarios/smoke.json` and a Debug-only `HeadlessAdapter.swift`,
+and adds `.build/` to `.gitignore` if needed. Review the generated build command and device prefix.
+Existing adapters and scenarios are kept. Only use `--force` to replace the project configuration.
+If setup stops before it writes the configuration, fix the reported problem and rerun it.
+
+Follow the printed instructions to link the package, verify adapter target membership and
+serve `HeadlessStarter.shared`. Run `headless doctor` and then `headless test --session auto`.
+The smoke test checks a ping. Replace the starter with your own screens and expectations.
+
 ## Try it in your app
 
 1. Add the package to the app's Xcode project ([Install](#install)) and link `HeadlessKit` and

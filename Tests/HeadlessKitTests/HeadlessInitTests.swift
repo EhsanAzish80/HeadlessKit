@@ -123,7 +123,8 @@ final class HeadlessInitTests: XCTestCase {
 		try HeadlessInit(directory: directory, processes: processes, options: .init()).run(write: output.write)
 
 		let project = try HeadlessProjectFile.load(from: directory)
-		XCTAssertEqual(project.devicePrefix, "headless-app-")
+		XCTAssertTrue(project.devicePrefix.hasPrefix("headless-app-"))
+		XCTAssertTrue(output.lines.contains("       headless test --session auto"))
 		XCTAssertTrue(manager.fileExists(atPath: directory.appendingPathComponent("HeadlessScenarios/smoke.json").path))
 		XCTAssertTrue(manager.fileExists(atPath: directory.appendingPathComponent("App/HeadlessAdapter.swift").path))
 		XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent(".gitignore"), encoding: .utf8), ".build/\n")
@@ -140,6 +141,37 @@ final class HeadlessInitTests: XCTestCase {
 		XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("App/HeadlessAdapter.swift"), encoding: .utf8), "// mine\n")
 		XCTAssertTrue(again.lines.contains("kept App/HeadlessAdapter.swift, which exists"), "\(again.lines)")
 		XCTAssertFalse(again.lines.contains("added .build/ to .gitignore"), "\(again.lines)")
+	}
+
+	func testInvalidIgnoreIsPreservedBeforeScaffolding() throws {
+		let directory = try temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		try FileManager.default.createDirectory(at: directory.appendingPathComponent("App.xcodeproj"), withIntermediateDirectories: true)
+		let ignore = directory.appendingPathComponent(".gitignore")
+		let original = Data("private.local\n# ".utf8) + Data([0xe9, 10])
+		try original.write(to: ignore)
+		let processes = FakeProcesses { _ in Data(#"{"project":{"schemes":["App"]}}"#.utf8) }
+		let command = HeadlessInit(directory: directory, processes: processes, options: .init(force: true))
+		XCTAssertThrowsError(try command.run(write: { _ in }))
+		XCTAssertEqual(try Data(contentsOf: ignore), original)
+		XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted(), [".gitignore", "App.xcodeproj"])
+	}
+
+	func testScaffoldStaysInProjectAndCanRetry() throws {
+		let directory = try temporaryDirectory()
+		defer { try? FileManager.default.removeItem(at: directory) }
+		let manager = FileManager.default
+		try manager.createDirectory(at: directory.appendingPathComponent("App.xcodeproj"), withIntermediateDirectories: true)
+		XCTAssertEqual(HeadlessInit.sourceFolder(in: directory, scheme: "..", container: "App.xcodeproj"), directory)
+		let scenarios = directory.appendingPathComponent("HeadlessScenarios")
+		try manager.createSymbolicLink(at: scenarios, withDestinationURL: directory)
+		let processes = FakeProcesses { _ in Data(#"{"project":{"schemes":["App"]}}"#.utf8) }
+		let command = HeadlessInit(directory: directory, processes: processes, options: .init())
+		XCTAssertThrowsError(try command.run(write: { _ in }))
+		XCTAssertFalse(manager.fileExists(atPath: directory.appendingPathComponent("smoke.json").path))
+		try manager.removeItem(at: scenarios)
+		try command.run(write: { _ in })
+		XCTAssertNoThrow(try HeadlessProjectFile.load(from: directory))
 	}
 
 	private func temporaryDirectory() throws -> URL {
