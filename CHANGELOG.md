@@ -6,6 +6,10 @@ every 1.x release speaks version 1.
 
 ## Unreleased
 
+- **`headless doctor`** checks the machine and the app before a run: Xcode, iOS Simulator
+  runtimes, `headless.json`, which targets link the kit, deployment targets in every
+  configuration, lint phases that would see `.build`, kit imports outside `#if DEBUG` and
+  `.gitignore`. It reads only, works without a `headless.json`, and exits non-zero on a `FAIL`.
 - Drive a running app with MCP tools, observe live events, transfer files, record commands
   and replay a scenario. Attach to a local Mac app or, experimentally, a physical iOS device.
 - Isolate Simulator sessions by name or use `--session auto` for disposable devices.

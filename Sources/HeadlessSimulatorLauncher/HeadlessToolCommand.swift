@@ -17,6 +17,8 @@ import HeadlessScenario
 /// unusable value, a stray argument or a single-valued option given twice is a usage error.
 enum HeadlessToolCommand: Equatable {
 	case help
+	/// `doctor`: check the machine and the app's project; runs with or without a `headless.json`.
+	case doctor
 	case build
 	case live(installation: String, operation: LiveOperation)
 	/// `launchFile` is the file `--launch` names, relative to the working directory, unread: its
@@ -51,6 +53,9 @@ enum HeadlessToolCommand: Equatable {
 		case "build":
 			let scanned = try scan(rest, options: [], positionals: .none)
 			return scanned.isHelp ? .help : .build
+		case "doctor":
+			let scanned = try scan(rest, options: [], positionals: .none)
+			return scanned.isHelp ? .help : .doctor
 		case "up":
 			// The project's own `--launch` replaces the tool's.
 			let builtIn: [OptionSpec] = projectOwnsLaunch(upOptions) ? [.state, .appMoves] : [.state, .appMoves, .launch]
@@ -137,7 +142,7 @@ enum HeadlessToolCommand: Equatable {
 				stepTimeout: stepTimeout
 			)
 		default:
-			throw HeadlessUsageError("unknown command '\(verb)'; use build, up, exec, open, down, reset, test or help for all commands")
+			throw HeadlessUsageError("unknown command '\(verb)'; use doctor, build, up, exec, open, down, reset, test or help for all commands")
 		}
 	}
 
@@ -215,6 +220,7 @@ enum HeadlessToolCommand: Equatable {
 			"",
 			"COMMANDS:",
 			"  build   Build the app for installation a's simulator.",
+			"  doctor  Check Xcode, Simulator runtimes, headless.json and the app's project for setup problems.",
 			"  device-port  Print the running device app's listener port. Use device-port <UDID> <bundle>.",
 			"  watch   Stream events until interrupted.",
 			"  mcp     Serve Model Context Protocol tools on stdin and stdout.",
