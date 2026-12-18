@@ -20,6 +20,7 @@ example=CounterApp
 case "${1:-}" in
 	CounterApp) shift; wiring=HeadlessKitUI ;;
 	UIKitCounterApp) example="$1"; shift; wiring=HeadlessKitUIKit ;;
+	ProbesApp) example="$1"; shift; wiring=HeadlessKitUI ;;
 	"" | */*) wiring=HeadlessKitUI ;;
 	*)
 		examples="$(cd "$root/Examples" && for project in */*.xcodeproj; do printf ' %s' "${project%%/*}"; done)"

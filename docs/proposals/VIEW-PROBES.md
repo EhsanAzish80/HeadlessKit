@@ -115,5 +115,12 @@ which leaves a few empty function symbols in the module.
 Branch `feature/view-probes` on `EhsanAzish80/HeadlessKit`: the `HeadlessKitProbes` product
 (markers and the gated registry), `.headlessProbes(fallback:)` in `HeadlessKitUI`, unit tests
 driving the registry through `InProcessDriver`, and the source-gate and footprint checks above.
-Next, if the direction is welcome: a `@State`-only variant of CounterApp with a scenario, so the
-end-to-end and Release footprint jobs exercise probes.
+`Examples/ProbesApp`: an app with no model and no adapter, all `@State` (a searchable list, a
+pushed detail, favourites), driven end to end by `HeadlessScenarios/fruit.json`: a settable
+Binding, a value that follows the next body, a push and a pop. CI lints its scenario and runs the
+Release footprint check on it, so the markers' "compiles to nothing" is measured, not assumed.
+
+```sh
+scripts/check-example.sh ProbesApp --session auto
+scripts/check-example-footprint.sh ProbesApp
+```
