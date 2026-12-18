@@ -54,10 +54,69 @@ final class ServerLifecycleTests: XCTestCase {
 		return outcome
 	}
 
-	// MARK: - Stop during startup
+	// MARK: - Listener startup
+
+	func testWaitingBeforeReadinessAllowsTheListenerToRecover() async throws {
+		server.startListener = { [unowned self] listener in
+			server.listenerStateChanged(.waiting(.posix(.ENETDOWN)), port: nil)
+			XCTAssertNil(server.endpoint)
+			listener.start(queue: .main)
+		}
+
+		let outcome = await startOutcome()
+		let endpoint = try XCTUnwrap(outcome).get()
+		let client = HeadlessClient(endpoint: endpoint)
+		try await client.connect()
+		await client.close()
+		XCTAssertEqual(terminations, [])
+	}
+
+	func testWaitingPreservesTheSubsequentFailureOrCancellation() async throws {
+		for state in [NWListener.State.failed(.posix(.EADDRINUSE)), .cancelled] {
+			server.startListener = { [unowned self] _ in
+				server.listenerStateChanged(.waiting(.posix(.ENETDOWN)), port: nil)
+				server.listenerStateChanged(state, port: nil)
+			}
+			guard case .failure(let error) = await startOutcome() else {
+				return XCTFail("the terminal state must fail the start")
+			}
+			if case .failed(let cause) = state {
+				XCTAssertEqual(error as? NWError, cause)
+			} else {
+				XCTAssertEqual((error as? HeadlessTransportError)?.kind, .closed)
+			}
+			XCTAssertNil(server.endpoint)
+			XCTAssertEqual(terminations, [])
+		}
+	}
+
+	func testPersistentWaitingTimesOutWithoutPublishingAndAllowsANewStart() async throws {
+		let start = server.startListener
+		server.readinessTimeout = .milliseconds(50)
+		server.startListener = { [unowned self] _ in
+			server.listenerStateChanged(.waiting(.posix(.ENETDOWN)), port: nil)
+		}
+
+		guard case .failure(let error) = await startOutcome() else {
+			return XCTFail("a listener that never becomes ready must time out")
+		}
+		XCTAssertEqual((error as? HeadlessTransportError)?.kind, .timeout)
+		XCTAssertNil(server.endpoint)
+		XCTAssertFalse(FileManager.default.fileExists(atPath: endpointFile.path))
+		XCTAssertEqual(terminations, [])
+
+		server.startListener = start
+		server.readinessTimeout = .seconds(2)
+		let outcome = await startOutcome()
+		_ = try XCTUnwrap(outcome).get()
+	}
 
 	func testStopWhileAwaitingReadinessMakesStartThrow() async throws {
-		server.willAwaitReadiness = { [unowned self] in server.stop() }
+		server.startListener = { [unowned self] listener in
+			listener.start(queue: .main)
+			server.listenerStateChanged(.waiting(.posix(.ENETDOWN)), port: nil)
+			server.stop()
+		}
 
 		let outcome = await startOutcome()
 

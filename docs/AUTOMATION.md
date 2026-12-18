@@ -98,7 +98,11 @@ Run `headless watch` in another terminal. It sends a hello with `observe: true`,
 with the command name, route and success flag. A handler that lands on another route also
 produces `routeChanged`. Publish independent, asynchronous changes explicitly. Observers cannot
 issue commands. Events are live only and a slow observer disconnects after 64 outstanding sends.
-Swift clients can use `HeadlessClient.watch` and return false from the callback to finish.
+
+In Swift, `HeadlessClient.watch(_:timeout:receive:)` gives each setup operation its own timeout
+(10 seconds by default). This covers connecting, sending the hello and waiting for `subscribed`.
+After that, a quiet stream stays open indefinitely. Return `false` from the callback to finish
+after an event, or cancel the watching task to stop while the stream is quiet.
 
 ## Artifacts
 
