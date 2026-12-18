@@ -108,7 +108,7 @@ struct HeadlessDoctor {
 	static func xcodeVersion(_ text: String) -> [Int]? {
 		for line in text.split(separator: "\n") where line.hasPrefix("Xcode ") {
 			guard let token = line.dropFirst("Xcode ".count).split(separator: " ").first else { continue }
-			if let version = version(String(token)) { return version }
+			if let parsed = version(String(token)) { return parsed }
 		}
 		return nil
 	}
