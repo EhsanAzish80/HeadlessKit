@@ -94,7 +94,10 @@ public actor HeadlessClient: HeadlessDriving {
 		serverHello?.routes
 	}
 
-	/// Watch on a dedicated, read-only connection. Return false to finish after an event.
+	/// Watch on a dedicated, read-only connection. Each wait to connect, write the hello and
+	/// receive the subscription acknowledgement gets the full `timeout` (ten seconds by default).
+	/// Once subscribed, the stream can stay quiet indefinitely. Return false after an event
+	/// or cancel the task to stop watching, even while waiting for the next event.
 	public static func watch(
 		_ endpoint: HeadlessEndpoint, timeout: Duration = .seconds(10),
 		receive: @escaping @Sendable (JSONValue) -> Bool

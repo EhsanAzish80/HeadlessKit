@@ -472,6 +472,26 @@ final class AutomationTests: XCTestCase {
 		await client.close()
 	}
 
+	func testObserverCanReceiveAnEventAfterSilenceLongerThanTheHandshakeTimeout() async throws {
+		let endpoint = try await server.start()
+		let events = OutputLines()
+		let watch = Task {
+			try await HeadlessClient.watch(endpoint, timeout: .milliseconds(250)) { event in
+				events.write(event.value(at: "/event")?.stringValue ?? "?")
+				return events.lines.count < 2
+			}
+		}
+		defer { watch.cancel() }
+		let ready = try await HeadlessWait.until(timeout: .seconds(2)) { events.lines == ["subscribed"] }
+		XCTAssertTrue(ready)
+		try await Task.sleep(for: .milliseconds(500))
+		app.headlessEvents?.emit("progress", data: 0.5)
+		let delivered = try await HeadlessWait.until(timeout: .seconds(2)) { events.lines.count == 2 }
+		XCTAssertTrue(delivered)
+		if delivered { try await watch.value }
+		XCTAssertEqual(events.lines, ["subscribed", "progress"])
+	}
+
 	func testObserverNeedsAValidHello() async throws {
 		let endpoint = try await server.start()
 		do {

@@ -700,11 +700,13 @@ let endpoint = try await server.start()
 ```
 
 `start()` binds an ephemeral port on 127.0.0.1, publishes the endpoint file (readable only by its
-owner) and returns the endpoint; concurrent and repeated calls share one listener. `stop()` closes
-every connection and removes the file. `onTermination` is called at most once per listener, when a
-listener that was ready fails or the system cancels it; by then the server has stopped, its
-connections are closed and the endpoint file is removed. It is not called for `stop()`, and
-nothing is retried. `HeadlessServerView` reports it as `.failed`.
+owner) and returns the endpoint. Concurrent and repeated calls share one listener. The listener
+has 10 seconds to become ready, including any time spent waiting for the network. If that limit
+expires, `start()` throws a `HeadlessTransportError` of kind `.timeout` and publishes no endpoint.
+`stop()` closes every connection and removes the file. If a listener that was ready fails or
+the system cancels it, the server closes its connections, removes the endpoint file and calls
+`onTermination` once. An explicit `stop()` skips this callback. The server does not retry.
+`HeadlessServerView` reports a listener failure as `.failed`.
 
 `HeadlessSession` runs the commands, one at a time. It has two initializers:
 
@@ -842,6 +844,10 @@ answers there, or, for `.response`, the command's handler may still be awaiting 
 app that exited is `.closed` or `.connectionFailed` instead, at once. The `headless` tool applies its step timeout
 this way and adds how to sample the app
 ([An app that does not answer](CLI.md#an-app-that-does-not-answer)).
+
+For [live events](AUTOMATION.md), `HeadlessClient.watch(_:timeout:receive:)` applies its timeout
+to each connection and handshake operation. After subscription there is no idle timeout.
+Cancel the task to end a quiet watch.
 
 ## Moves
 
