@@ -15,6 +15,7 @@ private final class FakeSimulators: @unchecked Sendable {
 	struct Device {
 		var name: String
 		var state = "Shutdown"
+		var isAvailable = true
 		let deviceType: String
 		let runtime: String
 	}
@@ -23,6 +24,11 @@ private final class FakeSimulators: @unchecked Sendable {
 	private var devices: [String: Device] = [:]
 	private(set) var boots: [String: Int] = [:]
 	var refuseClone = false
+	var refuseRename = false
+	/// A clone is listed, but not available.
+	var cloneUnavailable = false
+	/// How many listings to fail right after a clone.
+	var failListingsAfterClone = 0
 	/// What `clone` prints in place of the new device's UDID, the device still made.
 	var cloneOutput: String?
 	private(set) var clones: Set<String> = []
@@ -37,6 +43,8 @@ private final class FakeSimulators: @unchecked Sendable {
 	}
 
 	func device(_ udid: String) -> Device? { lock.withLock { devices[udid] } }
+
+	var allNames: [String] { lock.withLock { devices.values.map(\.name).sorted() } }
 
 	func bootCount(_ udid: String) -> Int { lock.withLock { boots[udid] ?? 0 } }
 
@@ -54,10 +62,14 @@ private final class FakeSimulators: @unchecked Sendable {
 			case ["simctl", "list", "runtimes"]:
 				return Data(#"{"runtimes":[{"identifier":"R-27","version":"27.0","platform":"iOS","isAvailable":true,"supportedDeviceTypes":[{"identifier":"D-phone","productFamily":"iPhone","minRuntimeVersion":1}]}]}"#.utf8)
 			case ["simctl", "list", "devices"]:
+				if failListingsAfterClone > 0, clones.isEmpty == false {
+					failListingsAfterClone -= 1
+					throw Refused()
+				}
 				var byRuntime: [String: [[String: Any]]] = [:]
 				for (udid, device) in devices {
 					byRuntime[device.runtime, default: []].append([
-						"name": device.name, "udid": udid, "state": device.state, "isAvailable": true,
+						"name": device.name, "udid": udid, "state": device.state, "isAvailable": device.isAvailable,
 						"deviceTypeIdentifier": device.deviceType
 					])
 				}
@@ -75,7 +87,7 @@ private final class FakeSimulators: @unchecked Sendable {
 			case "clone":
 				guard refuseClone == false, let source = devices[target], source.state == "Shutdown" else { throw Refused() }
 				let udid = UUID().uuidString
-				devices[udid] = Device(name: arguments[3], deviceType: source.deviceType, runtime: source.runtime)
+				devices[udid] = Device(name: arguments[3], isAvailable: cloneUnavailable == false, deviceType: source.deviceType, runtime: source.runtime)
 				clones.insert(udid)
 				return Data("\(cloneOutput ?? udid)\n".utf8)
 			case "boot":
@@ -88,7 +100,7 @@ private final class FakeSimulators: @unchecked Sendable {
 			case "delete":
 				guard devices.removeValue(forKey: target) != nil else { throw Refused() }
 			case "rename":
-				guard devices[target] != nil else { throw Refused() }
+				guard refuseRename == false, devices[target] != nil else { throw Refused() }
 				devices[target]?.name = arguments[3]
 			default:
 				break
@@ -282,6 +294,74 @@ final class HeadlessSimulatorTemplateTests: XCTestCase {
 		XCTAssertEqual(simulators.device(replacement)?.deviceType, "D-tablet", "an iPad someone made under the name stays an iPad")
 		XCTAssertEqual(simulators.device(replacement)?.runtime, "R-26")
 		XCTAssertEqual(simulators.udids(named: "headless-template.R-26.D-tablet").count, 1)
+	}
+
+	/// An automatic session's simulator for installation `a`, and its ownership file.
+	private func automatic(_ simulators: FakeSimulators) throws -> (HeadlessSimulator, URL) {
+		let session = UUID().uuidString
+		var environment = HeadlessToolEnvironment(processes: simulators.processes, isProcessRunning: { _ in true }, write: { _ in }, settlingDelay: .zero)
+		environment.writeError = { _ in }
+		environment.session = session
+		environment.automaticSession = true
+		environment.simulatorTemplates = true
+		environment.simulatorTemplateDirectory = directory.appendingPathComponent("templates", isDirectory: true)
+		let file = FileManager.default.temporaryDirectory.appendingPathComponent("headless-auto-\(session)-a")
+		addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+		return (try HeadlessSimulator(installation: "a", project: ToolTestProject(app: directory), environment: environment), file)
+	}
+
+	/// Review 2: a listed but unavailable clone passed, and the working device was deleted.
+	func testAnUnavailableCloneIsDeletedAndTheDeviceKept() throws {
+		let simulators = FakeSimulators()
+		simulators.add("headless-a", udid: "USED")
+		simulators.cloneUnavailable = true
+		XCTAssertNil(try simulator("a", simulators).replaceWithFreshClone("USED"))
+		XCTAssertNotNil(simulators.device("USED"), "kept, for erasing")
+		XCTAssertTrue(simulators.udids(named: "headless-a").count == 1)
+		XCTAssertFalse(simulators.allNames.contains { $0.hasPrefix("headless-a.next.") }, "the verified clone is deleted")
+		XCTAssertTrue(records.all(.staging).isEmpty)
+	}
+
+	/// Review 2: an uncertain clone on a first allocation, then `create`, left two `headless-a`.
+	func testAnUncertainCloneNeverLeavesASecondDeviceUnderTheName() throws {
+		for uncertain in [{ (s: FakeSimulators) in s.cloneOutput = "" }, { (s: FakeSimulators) in s.failListingsAfterClone = 1 }] {
+			let simulators = FakeSimulators()
+			uncertain(simulators)
+			let a = try simulator("a", simulators).buildDestination()
+			XCTAssertEqual(simulators.udids(named: "headless-a"), [a], "one device under the name")
+			simulators.cloneOutput = nil
+			XCTAssertEqual(try simulator("a", simulators).buildDestination(), a, "and the next lookup finds it")
+		}
+	}
+
+	/// Review 2: the session's record could not be written after the rename.
+	func testAReplacementTheSessionCannotRecordLeavesTheDeviceInPlace() throws {
+		let simulators = FakeSimulators()
+		let (a, file) = try automatic(simulators)
+		let used = try a.buildDestination()
+		// The record cannot be replaced: a directory where its file goes.
+		try FileManager.default.removeItem(at: file)
+		try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+		XCTAssertNil(try a.replaceWithFreshClone(used))
+		XCTAssertEqual(simulators.udids(named: a.deviceName), [used])
+		XCTAssertNotNil(simulators.device(used), "nothing deleted before the record named the clone")
+		XCTAssertFalse(simulators.allNames.contains { $0.contains(".next.") }, "the clone is deleted")
+	}
+
+	/// Review 2: a failed rename in a disposable session left the staging clone and its record.
+	func testAFailedRenameDeletesTheStagingCloneAtOnce() throws {
+		let simulators = FakeSimulators()
+		let (a, _) = try automatic(simulators)
+		let used = try a.buildDestination()
+		simulators.refuseRename = true
+		XCTAssertThrowsError(try a.replaceWithFreshClone(used))
+		XCTAssertFalse(simulators.allNames.contains { $0.contains(".next.") }, "\(simulators.allNames)")
+		XCTAssertTrue(records.all(.staging).isEmpty)
+		// The session goes on: its next launch creates the device again.
+		simulators.refuseRename = false
+		XCTAssertNotNil(try a.buildDestination())
+		a.cleanUpAutomaticDevice()
+		XCTAssertEqual(simulators.allNames.filter { $0.hasPrefix("headless-session.") }, [])
 	}
 
 	func testDoctorListsTemplatesApartFromTheDevicesItErases() throws {

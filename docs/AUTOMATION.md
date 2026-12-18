@@ -60,11 +60,16 @@ wait for each other while it is prepared.
 template's name, several devices under one, or a recorded template of another runtime or type is
 left alone, and the device is created or erased as without templates.
 
-**A fresh launch replaces the device instead of erasing it.** It clones a replacement under a
-unique staging name, checks the listing shows that clone, and only then deletes the used device
-and renames the clone. Until the delete, any failure leaves the used device in place, erased as
-before. The delete is the point of no return: if the rename or the ownership record fails after
-it, the launch stops with an error and the next run creates the device again. The replacement
+Every clone, a new device's too, is made under a unique staging name and checked in the listing
+(its UDID, name, runtime and type, and that it is available) before it takes the installation's
+name. A clone that cannot be checked is left alone; one that is checked but unusable is deleted.
+
+**A fresh launch replaces the device instead of erasing it.** A session's ownership record names
+the checked clone first; only then is the used device deleted and the clone renamed. Until the
+delete, any failure deletes the clone and leaves the used device in place, erased as before. The
+delete is the point of no return: if the rename then fails, the clone is deleted too, the launch
+stops with an error, and the next run creates the device again. A disposable session's cleanup
+also removes any staging clone it recorded. The replacement
 keeps the device's runtime and device type, so an iPad made under an installation's name stays an
 iPad, but it is a new device with a new UDID. If you rely on a stable UDID, set
 `HEADLESS_SIMULATOR_TEMPLATES=0` to create and erase devices in place, as before.
