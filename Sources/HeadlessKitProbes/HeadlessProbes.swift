@@ -33,7 +33,6 @@ public final class HeadlessProbeBox {
 @MainActor
 public final class HeadlessProbeRegistry {
 
-	public static let shared = HeadlessProbeRegistry()
 
 	enum Probe {
 		case state(key: String, box: HeadlessProbeBox)
@@ -48,8 +47,8 @@ public final class HeadlessProbeRegistry {
 	private struct ProbeEntry {
 		let probe: Probe
 		let sequence: Int
-		/// The route that was current when it appeared; "" for none; nil until resolved.
-		var route: String?
+		/// The identity of the enclosing route, even if a different screen has the same name.
+		let route: UUID?
 	}
 
 	private var routes: [UUID: RouteEntry] = [:]
@@ -59,8 +58,9 @@ public final class HeadlessProbeRegistry {
 	public init() {}
 
 	/// The most recently appeared route still on screen.
-	public var currentRoute: String? {
-		routes.values.max { $0.sequence < $1.sequence }?.route
+	public var currentRoute: String? { currentToken.flatMap { routes[$0]?.route } }
+	private var currentToken: UUID? {
+		routes.max { $0.value.sequence < $1.value.sequence }?.key
 	}
 
 	public var isEmpty: Bool { routes.isEmpty && probes.isEmpty }
@@ -70,12 +70,9 @@ public final class HeadlessProbeRegistry {
 		routes[token] = RouteEntry(route: route, sequence: sequence)
 	}
 
-	/// Adds a probe. Its route is resolved on the next main-actor turn, once a `headlessRoute` on
-	/// the same view has appeared too, whichever order the modifiers are written in.
-	func add(_ token: UUID, _ probe: Probe) {
+	func add(_ token: UUID, _ probe: Probe, route: UUID?) {
 		sequence += 1
-		probes[token] = ProbeEntry(probe: probe, sequence: sequence, route: nil)
-		Task { @MainActor [weak self] in self?.resolve(token) }
+		probes[token] = ProbeEntry(probe: probe, sequence: sequence, route: route)
 	}
 
 	func remove(_ token: UUID) {
@@ -83,27 +80,18 @@ public final class HeadlessProbeRegistry {
 		probes[token] = nil
 	}
 
-	private func resolve(_ token: UUID) {
-		guard var entry = probes[token], entry.route == nil else { return }
-		entry.route = currentRoute ?? ""
-		probes[token] = entry
-	}
-
-	/// The probes of the current screen, in the order they appeared: those of the current route,
-	/// those that appeared under no route, and those not resolved yet.
 	func currentProbes() -> [(token: UUID, probe: Probe)] {
-		for token in probes.keys where probes[token]?.route == nil { resolve(token) }
-		let route = currentRoute ?? ""
+		let route = currentToken
 		return probes
-			.filter { $0.value.route == route || $0.value.route == "" }
+			.filter { $0.value.route == route || $0.value.route == nil }
 			.sorted { $0.value.sequence < $1.value.sequence }
 			.map { ($0.key, $0.value.probe) }
 	}
 
 	func box(_ token: UUID) -> HeadlessProbeBox? {
-		switch probes[token]?.probe {
-		case .state(_, let box)?, .action(_, _, _, let box)?: box
-		case nil: nil
+		guard let entry = probes[token], entry.route == nil || entry.route == currentToken else { return nil }
+		switch entry.probe {
+		case .state(_, let box), .action(_, _, _, let box): return box
 		}
 	}
 
@@ -124,9 +112,30 @@ public final class HeadlessProbeRegistry {
 
 // MARK: - Modifiers
 
+private enum RegistryKey: EnvironmentKey {
+	static let defaultValue: HeadlessProbeRegistry? = nil
+}
+
+private enum RouteKey: EnvironmentKey {
+	static let defaultValue: UUID? = nil
+}
+
+extension EnvironmentValues {
+	package var headlessRegistry: HeadlessProbeRegistry? {
+		get { self[RegistryKey.self] }
+		set { self[RegistryKey.self] = newValue }
+	}
+
+	fileprivate var probeRoute: UUID? {
+		get { self[RouteKey.self] }
+		set { self[RouteKey.self] = newValue }
+	}
+}
+
 @MainActor
 public struct HeadlessRouteProbe: ViewModifier {
 	let route: String
+	@Environment(\.headlessRegistry) private var registry
 	@State private var token = UUID()
 
 	public init(route: String) {
@@ -135,8 +144,9 @@ public struct HeadlessRouteProbe: ViewModifier {
 
 	public func body(content: Content) -> some View {
 		content
-			.onAppear { [token, route] in HeadlessProbeRegistry.shared.addRoute(token, route) }
-			.onDisappear { [token] in HeadlessProbeRegistry.shared.remove(token) }
+			.environment(\.probeRoute, token)
+			.onAppear { [token, route] in registry?.addRoute(token, route) }
+			.onDisappear { [token] in registry?.remove(token) }
 	}
 }
 
@@ -144,6 +154,8 @@ public struct HeadlessRouteProbe: ViewModifier {
 public struct HeadlessValueProbe: ViewModifier {
 	let key: String
 	let value: JSONValue
+	@Environment(\.headlessRegistry) private var registry
+	@Environment(\.probeRoute) private var route
 	@State private var box = HeadlessProbeBox()
 
 	public init(key: String, value: JSONValue) {
@@ -153,8 +165,7 @@ public struct HeadlessValueProbe: ViewModifier {
 
 	/// Any `Encodable`, as `HeadlessCoding` writes it; `null` when it does not encode.
 	public init(key: String, encoding encodable: some Encodable) {
-		let value = (try? HeadlessCoding.makeEncoder().encode(encodable))
-			.flatMap { try? HeadlessCoding.makeDecoder().decode(JSONValue.self, from: $0) }
+		let value = try? JSONValue(encoding: encodable)
 		self.init(key: key, value: value ?? .null)
 	}
 
@@ -162,8 +173,8 @@ public struct HeadlessValueProbe: ViewModifier {
 		let value = value
 		box.read = { value }
 		return content
-			.onAppear { [box, key] in HeadlessProbeRegistry.shared.add(box.token, .state(key: key, box: box)) }
-			.onDisappear { [box] in HeadlessProbeRegistry.shared.remove(box.token) }
+			.onAppear { [box, key] in registry?.add(box.token, .state(key: key, box: box), route: route) }
+			.onDisappear { [box] in registry?.remove(box.token) }
 	}
 }
 
@@ -173,6 +184,8 @@ public struct HeadlessBindingProbe: ViewModifier {
 	let kind: ParameterSpec.Kind
 	let read: @MainActor () -> JSONValue
 	let write: @MainActor (Arguments) throws -> Void
+	@Environment(\.headlessRegistry) private var registry
+	@Environment(\.probeRoute) private var route
 	@State private var box = HeadlessProbeBox()
 
 	init(key: String, kind: ParameterSpec.Kind, read: @escaping @MainActor () -> JSONValue, write: @escaping @MainActor (Arguments) throws -> Void) {
@@ -203,8 +216,8 @@ public struct HeadlessBindingProbe: ViewModifier {
 		box.write = write
 		box.kind = kind
 		return content
-			.onAppear { [box, key] in HeadlessProbeRegistry.shared.add(box.token, .state(key: key, box: box)) }
-			.onDisappear { [box] in HeadlessProbeRegistry.shared.remove(box.token) }
+			.onAppear { [box, key] in registry?.add(box.token, .state(key: key, box: box), route: route) }
+			.onDisappear { [box] in registry?.remove(box.token) }
 	}
 }
 
@@ -214,6 +227,8 @@ public struct HeadlessActionProbe: ViewModifier {
 	let summary: String
 	let leadsTo: [String]
 	let perform: @MainActor () async throws -> Void
+	@Environment(\.headlessRegistry) private var registry
+	@Environment(\.probeRoute) private var route
 	@State private var box = HeadlessProbeBox()
 
 	public init(name: String, summary: String, leadsTo: [String], perform: @escaping @MainActor () async throws -> Void) {
@@ -227,9 +242,9 @@ public struct HeadlessActionProbe: ViewModifier {
 		box.perform = perform
 		return content
 			.onAppear { [box, name, summary, leadsTo] in
-				HeadlessProbeRegistry.shared.add(box.token, .action(name: name, summary: summary, leadsTo: leadsTo, box: box))
+				registry?.add(box.token, .action(name: name, summary: summary, leadsTo: leadsTo, box: box), route: route)
 			}
-			.onDisappear { [box] in HeadlessProbeRegistry.shared.remove(box.token) }
+			.onDisappear { [box] in registry?.remove(box.token) }
 	}
 }
 
@@ -245,7 +260,7 @@ public final class HeadlessProbeApplication: HeadlessApplication {
 	let registry: HeadlessProbeRegistry
 	let fallback: (any HeadlessApplication)?
 
-	public init(registry: HeadlessProbeRegistry = .shared, fallback: (any HeadlessApplication)? = nil) {
+	public init(registry: HeadlessProbeRegistry, fallback: (any HeadlessApplication)? = nil) {
 		self.registry = registry
 		self.fallback = fallback
 	}

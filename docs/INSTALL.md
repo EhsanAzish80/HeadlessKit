@@ -10,14 +10,15 @@
 | `HeadlessKitTransport` | Network.framework | `HeadlessServer` (loopback JSON Lines) and `HeadlessClient` |
 | `HeadlessScenario` | `HeadlessKit` | Declarative JSON scenarios, `ScenarioRunner` and `HeadlessRouteLint` |
 | `HeadlessKitUI` | SwiftUI | `.headless(when:)` and `HeadlessServerView`: the in-app wiring for a SwiftUI app |
+| `HeadlessKitProbes` | SwiftUI | [Experimental live view probes](proposals/VIEW-PROBES.md) for view-local state |
 | `HeadlessKitUIKit` | UIKit | `HeadlessUIKit.serve`, `HeadlessUIKit.settle` and the counted `HeadlessUIView` animations: the in-app wiring for a UIKit app |
 | `HeadlessSimulatorLauncher` | `HeadlessKitTransport`, `HeadlessScenario` | macOS host library: `HeadlessProject` and `HeadlessTool` drive an app in the Simulator |
 | `headless` (executable) | `HeadlessSimulatorLauncher` | The command line over `headless.json`: build, up, exec, down, reset, test, help |
 
 A SwiftUI app links `HeadlessKit` and `HeadlessKitUI`. A UIKit app links `HeadlessKit` and
 `HeadlessKitUIKit`, and so does a UIKit app that hosts SwiftUI views
-([docs/UIKIT.md](UIKIT.md#a-uikit-app-that-hosts-swiftui-views)). The other products are for
-host tools and tests.
+([docs/UIKIT.md](UIKIT.md#a-uikit-app-that-hosts-swiftui-views)). For view-local state, SwiftUI apps can also link
+`HeadlessKitProbes` and [opt into probes](proposals/VIEW-PROBES.md).
 
 The two kinds of app are driven differently. In a SwiftUI app, `.headless` replaces the views with
 one status line, so the views do not run and the adapter drives the model; launched with
@@ -27,7 +28,7 @@ views on screen, and the adapter drives the live view controllers: see
 [docs/UIKIT.md](UIKIT.md).
 
 **What adopting costs depends on where the state is.** The adapter reads and drives models. An
-app whose state is in models needs the adapter and little else. An app whose state is all view
+app whose state is in models needs the adapter and little else. For a model adapter, an app whose state is all view
 `@State` (loads, search text, navigation paths, query results) must first move it into models the
 views bind to, and that is most of the work: in one such app, about 1,100 lines of state moved for
 14 routes ([When the state is in the views](SWIFTUI.md#when-the-state-is-in-the-views)). Live views do not

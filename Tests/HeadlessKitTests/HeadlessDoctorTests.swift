@@ -91,6 +91,9 @@ final class HeadlessDoctorTests: XCTestCase {
 	}
 
 	func testRecognisesKitImports() {
+		XCTAssertTrue(HeadlessDoctor.isKitImport("import HeadlessKitProbes"))
+		XCTAssertNil(HeadlessDoctor.kitUseOutsideDebug("import HeadlessKitProbes\nV().headlessRoute(\"home\")"))
+		XCTAssertEqual(HeadlessDoctor.kitUseOutsideDebug("import HeadlessKitUI\nV().headlessProbes()"), 2)
 		XCTAssertTrue(HeadlessDoctor.isKitImport("import HeadlessKit"))
 		XCTAssertTrue(HeadlessDoctor.isKitImport("@testable import HeadlessKitUI"))
 		XCTAssertTrue(HeadlessDoctor.isKitImport("import struct HeadlessKit.Route"))

@@ -1,14 +1,14 @@
 # Proposal: view probes — headless state without moving it out of the views
 
-Status: prototype on a fork, for discussion. Opt-in and additive: nothing about the adapter path
-changes.
+Experimental and unreleased. Based on [Ehsan Azish’s proposal](https://github.com/EhsanAzish80/HeadlessKit/pull/5).
+Link and import `HeadlessKitProbes` in the view and use `HeadlessKitUI` for the Debug entry point.
 
 ## The problem
 
 The adapter reads models. That is the right default: it is deterministic, fast, and needs no
 rendering. But it is the only way in, and an app whose state lives in view `@State` (search text,
 loads, navigation paths, query results) has to move that state into models before it gets any
-value. The README's own measurement: about 1,100 lines moved for 14 routes in one adoption. Live
+value. The [installation guide](../INSTALL.md) reports about 1,100 lines moved for 14 routes in one adoption. Live
 views (`-headlessViews live`) do not help today, since the kit still reads only what the adapter
 reads.
 
@@ -25,10 +25,10 @@ struct SearchView: View {
     var body: some View {
         List(results) { ItemRow(item: $0) }
             .searchable(text: $query)
-            .headlessRoute("search")
             .headlessState("query", $query)              // a Binding: read, and settable
             .headlessState("resultCount", results.count) // a value: read only
             .headlessAction("submit", summary: "Run the search.") { await search() }
+            .headlessRoute("search")
     }
 }
 ```
@@ -53,9 +53,10 @@ Scenarios, MCP tools, recordings and the wire protocol are unchanged.
   rule for adapters ("offered only while its control is visible and enabled").
 - **The current route** is the most recently appeared `headlessRoute` still on screen. A pushed
   screen or a sheet replaces it; popping or dismissing brings the one below back.
-- **A probe belongs to the route that is current when it appears**, resolved on the next main-actor
-  turn so that modifier order on one view does not matter. A probe that appears under no route
-  belongs to the app as a whole and is part of every screen.
+- **Put `.headlessRoute` last** so the route encloses its state and action modifiers.
+  SwiftUI passes a unique route identity to descendants. Separate screens named `detail` keep
+  their own actions and values. Probes outside a route are shared across that root’s screens.
+  Each `.headlessProbes()` root gets a separate registry. Only the first server starts.
 - **A Binding is writable.** `headlessState("query", $query)` adds `set-query` with one typed
   `value` parameter (`string`, `integer`, `number` or `boolean`, from the Binding's type).
   `headlessState(_:encoding:)` takes any `Encodable`, read only.
@@ -72,30 +73,14 @@ Scenarios, MCP tools, recordings and the wire protocol are unchanged.
 
 ## The Release footprint
 
-Today every source file is wholly gated, so a Release build links empty modules. Inline modifiers
-cannot be: a call site must compile in Release without `#if DEBUG`. The proposal keeps the
-guarantee's intent, *nothing of the kit runs or is linked in Release*, with one exception that
-is held to a fixed shape:
+In Release, `ProbeMarkers.swift` defines inline methods that return `Self` and leave their
+autoclosures unevaluated. Keep probe-only calculations inside the arguments. Values computed
+before the call still run. All serving and registration code stays behind the Debug or host gate.
 
-- One file, `HeadlessKitProbes/ProbeMarkers.swift`, is not wholly gated: its Debug branch is the
-  modifiers, and its Release branch declares the same methods, each `@_alwaysEmitIntoClient`,
-  returning `Self` with a body of `self`. A first version returned `some View` in Release too; the
-  footprint check on ProbesApp found 16 symbols (the opaque result types survive optimization), so
-  Release returns `Self`: nothing is left to keep.
-- Everything that does anything (the registry, the modifiers, the application) is in a wholly
-  gated file, as before.
-- `SourceGateTests` holds the markers file to that shape: in Release no type and no stored value,
-  every method `@_alwaysEmitIntoClient`, returning `Self`, with a body of `self`, and the same
-  method names as the Debug branch.
-- `check-footprint.sh` counts the new module's name like the others, so a leak fails the existing
-  Release footprint job once an example uses a probe.
-
-`@_alwaysEmitIntoClient` is underscored, but SwiftUI and the standard library use it for exactly
-this (back-deployed `View` modifiers). If that is unacceptable, the fallback is `@inlinable`,
-which leaves a few empty function symbols in the module.
-
-The Debug and Release signatures differ in their result (`some View`, `Self`). A call site cannot
-tell: both are a `View`. Only code that names the result's concrete type would, and none can.
+The markers rely on Swift’s underscored `@_alwaysEmitIntoClient` attribute. The source checks
+verify the shape of the Release methods. The example footprint check inspects the actual binary,
+checks for probe symbols in Debug and runs a separate optimized program whose arguments trap
+if evaluated.
 
 ## Trade-offs
 
@@ -117,9 +102,6 @@ tell: both are a `View`. Only code that names the result's concrete type would, 
 
 ## Prototype
 
-Branch `feature/view-probes` on `EhsanAzish80/HeadlessKit`: the `HeadlessKitProbes` product
-(markers and the gated registry), `.headlessProbes(fallback:)` in `HeadlessKitUI`, unit tests
-driving the registry through `InProcessDriver`, and the source-gate and footprint checks above.
 `Examples/ProbesApp`: an app with no model and no adapter, all `@State` (a searchable list, a
 pushed detail, favourites), driven end to end by `HeadlessScenarios/fruit.json`: a settable
 Binding, a value that follows the next body, a push and a pop. CI lints its scenario and runs the

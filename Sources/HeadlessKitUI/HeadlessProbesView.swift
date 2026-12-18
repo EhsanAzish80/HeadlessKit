@@ -29,13 +29,32 @@ extension View {
 		fallback: (@MainActor () throws -> any HeadlessApplication)? = nil
 	) -> some View {
 		// Below iOS 17 the view as it is, as `.headless`: serving needs Observation.
-		if #available(iOS 17.0, *) {
-			headless(views: .live, when: requested, endpointFile: endpointFile, onStatus: onStatus, settle: nil) {
-				HeadlessProbeApplication(fallback: try fallback?())
-			}
+		if #available(iOS 17.0, *), requested {
+			modifier(ProbeHost(endpointFile: endpointFile, onStatus: onStatus, fallback: fallback))
 		} else {
 			self
 		}
+	}
+}
+
+/// Each mounted root owns a registry. A second window cannot contribute to the first server.
+@available(iOS 17.0, *)
+private struct ProbeHost: ViewModifier {
+	let endpointFile: URL
+	let onStatus: @MainActor (HeadlessStatus) -> Void
+	let fallback: (@MainActor () throws -> any HeadlessApplication)?
+	@State private var registry = HeadlessProbeRegistry()
+
+	func body(content: Content) -> some View {
+		content
+			.environment(\.headlessRegistry, registry)
+			.headless(views: .live, when: true, endpointFile: endpointFile, onStatus: onStatus, settle: nil) { [registry, fallback] in
+				let adapter = try fallback?()
+				guard adapter?.navigationMap.hasCatalog != true else {
+					throw HeadlessRefusal("View probes require inline actions. Use .headless for a catalog adapter.")
+				}
+				return HeadlessProbeApplication(registry: registry, fallback: adapter)
+			}
 	}
 }
 

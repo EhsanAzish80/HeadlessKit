@@ -9,8 +9,8 @@ import PackageDescription
 // Drive an app through screens and actions without its UI. App-agnostic and dependency-free on
 // purpose: an adopter takes these products without anything else.
 //
-// Zero Release footprint: every source file compiles only under `DEBUG || HeadlessHost`, so an
-// app's Release build links empty modules. Host tools (a CLI, a scenario runner) that must
+// Serving code compiles only under `DEBUG || HeadlessHost`. Release probe markers return self.
+// Host tools (a CLI, a scenario runner) that must
 // keep the client and runner in a `-c release` build enable the `HeadlessHost` trait.
 let package = Package(
 	name: "HeadlessKit",

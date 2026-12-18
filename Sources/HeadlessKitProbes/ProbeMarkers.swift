@@ -18,7 +18,7 @@ import HeadlessKit
 
 extension View {
 
-	/// Names the screen this view shows. The most recently appeared `headlessRoute` still on
+	/// Apply this after the state and action modifiers to scope them to this screen. The most recently appeared `headlessRoute` still on
 	/// screen is the current route.
 	public func headlessRoute(_ route: String) -> some View {
 		modifier(HeadlessRouteProbe(route: route))
@@ -81,61 +81,61 @@ extension View {
 extension View {
 
 	@_alwaysEmitIntoClient
-	public func headlessRoute(_ route: String) -> Self {
+	public func headlessRoute(_ route: @autoclosure () -> String) -> Self {
 		self
 	}
 
 	@_alwaysEmitIntoClient
-	public func headlessState(_ key: String, _ value: String) -> Self {
+	public func headlessState(_ key: @autoclosure () -> String, _ value: @autoclosure () -> String) -> Self {
 		self
 	}
 
 	@_alwaysEmitIntoClient
-	public func headlessState(_ key: String, _ value: Int) -> Self {
+	public func headlessState(_ key: @autoclosure () -> String, _ value: @autoclosure () -> Int) -> Self {
 		self
 	}
 
 	@_alwaysEmitIntoClient
-	public func headlessState(_ key: String, _ value: Double) -> Self {
+	public func headlessState(_ key: @autoclosure () -> String, _ value: @autoclosure () -> Double) -> Self {
 		self
 	}
 
 	@_alwaysEmitIntoClient
-	public func headlessState(_ key: String, _ value: Bool) -> Self {
+	public func headlessState(_ key: @autoclosure () -> String, _ value: @autoclosure () -> Bool) -> Self {
 		self
 	}
 
 	@_alwaysEmitIntoClient
-	public func headlessState(_ key: String, encoding value: some Encodable) -> Self {
+	public func headlessState(_ key: @autoclosure () -> String, encoding value: @autoclosure () -> some Encodable) -> Self {
 		self
 	}
 
 	@_alwaysEmitIntoClient
-	public func headlessState(_ key: String, _ binding: Binding<String>) -> Self {
+	public func headlessState(_ key: @autoclosure () -> String, _ binding: @autoclosure () -> Binding<String>) -> Self {
 		self
 	}
 
 	@_alwaysEmitIntoClient
-	public func headlessState(_ key: String, _ binding: Binding<Int>) -> Self {
+	public func headlessState(_ key: @autoclosure () -> String, _ binding: @autoclosure () -> Binding<Int>) -> Self {
 		self
 	}
 
 	@_alwaysEmitIntoClient
-	public func headlessState(_ key: String, _ binding: Binding<Double>) -> Self {
+	public func headlessState(_ key: @autoclosure () -> String, _ binding: @autoclosure () -> Binding<Double>) -> Self {
 		self
 	}
 
 	@_alwaysEmitIntoClient
-	public func headlessState(_ key: String, _ binding: Binding<Bool>) -> Self {
+	public func headlessState(_ key: @autoclosure () -> String, _ binding: @autoclosure () -> Binding<Bool>) -> Self {
 		self
 	}
 
 	@_alwaysEmitIntoClient
 	public func headlessAction(
-		_ name: String,
-		summary: String,
-		leadsTo: [String] = [],
-		perform: @escaping @MainActor () async throws -> Void
+		_ name: @autoclosure () -> String,
+		summary: @autoclosure () -> String,
+		leadsTo: @autoclosure () -> [String] = [],
+		perform: @autoclosure () -> @MainActor () async throws -> Void
 	) -> Self {
 		self
 	}

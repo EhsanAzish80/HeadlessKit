@@ -33,14 +33,14 @@ final class HeadlessProbesTests: XCTestCase {
 		let list = UUID(), sheet = UUID()
 		registry.addRoute(list, "list")
 		let count = box(3)
-		registry.add(count.token, .state(key: "count", box: count))
+		registry.add(count.token, .state(key: "count", box: count), route: list)
 		XCTAssertEqual(screen(application).route, "list")
 		XCTAssertEqual(screen(application).state, ["count": 3])
 
 		// A sheet: its own route and probes replace the list's.
 		registry.addRoute(sheet, "settings")
 		let step = box(2)
-		registry.add(step.token, .state(key: "step", box: step))
+		registry.add(step.token, .state(key: "step", box: step), route: sheet)
 		XCTAssertEqual(screen(application).route, "settings")
 		XCTAssertEqual(screen(application).state, ["step": 2])
 
@@ -51,13 +51,14 @@ final class HeadlessProbesTests: XCTestCase {
 		XCTAssertEqual(screen(application).state, ["count": 3])
 	}
 
-	func testAProbeBelongsToTheRouteCurrentWhenItAppeared() {
+	func testAProbeBelongsToItsEnclosingRoute() {
 		let registry = HeadlessProbeRegistry()
 		let application = HeadlessProbeApplication(registry: registry)
-		// The probe's onAppear first, then its view's route: modifier order does not matter.
+		// A child can appear before its enclosing route registers.
+		let search = UUID()
 		let query = box("a")
-		registry.add(query.token, .state(key: "query", box: query))
-		registry.addRoute(UUID(), "search")
+		registry.add(query.token, .state(key: "query", box: query), route: search)
+		registry.addRoute(search, "search")
 		XCTAssertEqual(screen(application).route, "search")
 		XCTAssertEqual(screen(application).state, ["query": "a"])
 	}
@@ -66,7 +67,7 @@ final class HeadlessProbesTests: XCTestCase {
 		let registry = HeadlessProbeRegistry()
 		let application = HeadlessProbeApplication(registry: registry)
 		let signedIn = box(true)
-		registry.add(signedIn.token, .state(key: "signedIn", box: signedIn))
+		registry.add(signedIn.token, .state(key: "signedIn", box: signedIn), route: nil)
 		XCTAssertEqual(screen(application).route, HeadlessProbeApplication.defaultRoute)
 		XCTAssertEqual(screen(application).state, ["signedIn": true])
 		registry.addRoute(UUID(), "home")
@@ -78,18 +79,19 @@ final class HeadlessProbesTests: XCTestCase {
 		let registry = HeadlessProbeRegistry()
 		var text = "a"
 		var submitted = 0
-		registry.addRoute(UUID(), "search")
+		let search = UUID()
+		registry.addRoute(search, "search")
 		let query = HeadlessProbeBox()
 		query.read = { .string(text) }
 		query.write = { text = try $0.string("value") }
 		query.kind = .string
-		registry.add(query.token, .state(key: "query", box: query))
+		registry.add(query.token, .state(key: "query", box: query), route: search)
 		let submit = HeadlessProbeBox()
 		submit.perform = { submitted += 1 }
-		registry.add(submit.token, .action(name: "submit", summary: "Run the search.", leadsTo: [], box: submit))
+		registry.add(submit.token, .action(name: "submit", summary: "Run the search.", leadsTo: [], box: submit), route: search)
 		let open = HeadlessProbeBox()
 		open.perform = {}
-		registry.add(open.token, .action(name: "open", summary: "Open the first result.", leadsTo: ["detail"], box: open))
+		registry.add(open.token, .action(name: "open", summary: "Open the first result.", leadsTo: ["detail"], box: open), route: search)
 
 		let driver = InProcessDriver(session: HeadlessSession(application: HeadlessProbeApplication(registry: registry), pollInterval: .milliseconds(5)))
 		let state = try await driver.send(.state)
@@ -110,10 +112,11 @@ final class HeadlessProbesTests: XCTestCase {
 
 	func testAnActionWhoseViewHasGoneFails() async throws {
 		let registry = HeadlessProbeRegistry()
-		registry.addRoute(UUID(), "list")
+		let list = UUID()
+		registry.addRoute(list, "list")
 		let delete = HeadlessProbeBox()
 		delete.perform = {}
-		registry.add(delete.token, .action(name: "delete", summary: "Delete.", leadsTo: [], box: delete))
+		registry.add(delete.token, .action(name: "delete", summary: "Delete.", leadsTo: [], box: delete), route: list)
 		let screen = HeadlessProbeApplication(registry: registry).currentScreen()
 		registry.remove(delete.token)
 		let handler = try XCTUnwrap(screen.actions().first { $0.name == "delete" }).handler
@@ -123,6 +126,31 @@ final class HeadlessProbesTests: XCTestCase {
 		} catch let error as HeadlessError {
 			XCTAssertEqual(error.code, .invalidArgument)
 		}
+	}
+
+	func testSameNamedRoutesKeepSeparateValuesAndActions() async throws {
+		let registry = HeadlessProbeRegistry()
+		let app = HeadlessProbeApplication(registry: registry)
+		let first = UUID(), second = UUID()
+		let note = box("first")
+		let edit = HeadlessProbeBox()
+		edit.perform = { XCTFail("ran an obscured action") }
+		registry.addRoute(first, "detail")
+		registry.add(note.token, .state(key: "note", box: note), route: first)
+		registry.add(edit.token, .action(name: "edit", summary: "Edit.", leadsTo: [], box: edit), route: first)
+		let stale = try XCTUnwrap(app.currentScreen().actions().first)
+		registry.addRoute(second, "detail")
+		XCTAssertEqual(screen(app).state, [:])
+		XCTAssertTrue(screen(app).actions.isEmpty)
+		do {
+			_ = try await stale.handler(Arguments())
+			XCTFail("accepted a stale action")
+		} catch let error as HeadlessError {
+			XCTAssertEqual(error.code, .invalidArgument)
+		}
+		registry.remove(second)
+		XCTAssertEqual(screen(app).state, ["note": "first"])
+		XCTAssertEqual(screen(app).actions, ["edit"])
 	}
 
 	// MARK: - With an adapter
@@ -153,12 +181,13 @@ final class HeadlessProbesTests: XCTestCase {
 		let registry = HeadlessProbeRegistry()
 		let adapter = Adapter()
 		let application = HeadlessProbeApplication(registry: registry, fallback: adapter)
-		registry.addRoute(UUID(), "list")
+		let list = UUID()
+		registry.addRoute(list, "list")
 		let source = box("probe")
-		registry.add(source.token, .state(key: "source", box: source))
+		registry.add(source.token, .state(key: "source", box: source), route: list)
 		let submit = HeadlessProbeBox()
 		submit.perform = {}
-		registry.add(submit.token, .action(name: "submit", summary: "The view's submit.", leadsTo: [], box: submit))
+		registry.add(submit.token, .action(name: "submit", summary: "The view's submit.", leadsTo: [], box: submit), route: list)
 
 		XCTAssertEqual(screen(application).state, ["count": 1, "source": "probe"], "a probe wins on a key")
 		XCTAssertEqual(screen(application).actions, ["refresh", "submit"], "one action per name, the probe's")
@@ -179,10 +208,10 @@ final class HeadlessProbesTests: XCTestCase {
 
 		var body: some View {
 			Text(verbatim: query)
-				.headlessRoute("probe-search")
 				.headlessState("query", $query)
 				.headlessState("length", query.count)
 				.headlessAction("clear", summary: "Clear the query.") { query = "" }
+				.headlessRoute("probe-search")
 		}
 	}
 
@@ -191,13 +220,13 @@ final class HeadlessProbesTests: XCTestCase {
 	func testMountedViewsReportTheirStateAndActions() async throws {
 		let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
 		window.isReleasedWhenClosed = false
-		window.contentView = NSHostingView(rootView: SearchView())
+		let registry = HeadlessProbeRegistry()
+		window.contentView = NSHostingView(rootView: SearchView().environment(\.headlessRegistry, registry))
 		window.orderFront(nil)
 
-		let registry = HeadlessProbeRegistry.shared
 		let mounted = try await HeadlessWait.until(timeout: .seconds(10)) { registry.currentRoute == "probe-search" }
 		XCTAssertTrue(mounted, "the route never appeared")
-		let driver = InProcessDriver(session: HeadlessSession(application: HeadlessProbeApplication(), pollInterval: .milliseconds(5)))
+		let driver = InProcessDriver(session: HeadlessSession(application: HeadlessProbeApplication(registry: registry), pollInterval: .milliseconds(5)))
 
 		let first = try await driver.send(.state)
 		XCTAssertEqual(first.route, "probe-search")
@@ -207,14 +236,14 @@ final class HeadlessProbesTests: XCTestCase {
 		let set = try await driver.send(.perform(action: "set-query", arguments: ["value": "hello"]))
 		XCTAssertTrue(set.ok, "\(String(describing: set.error))")
 		let followed = try await HeadlessWait.until(timeout: .seconds(10)) {
-			HeadlessProbeApplication().currentScreen().state() == ["query": "hello", "length": 5]
+			HeadlessProbeApplication(registry: registry).currentScreen().state() == ["query": "hello", "length": 5]
 		}
 		XCTAssertTrue(followed, "the length probe did not follow the view's next body")
 
 		let cleared = try await driver.send(.perform(action: "clear", arguments: [:]))
 		XCTAssertTrue(cleared.ok, "\(String(describing: cleared.error))")
 		let empty = try await HeadlessWait.until(timeout: .seconds(10)) {
-			HeadlessProbeApplication().currentScreen().state() == ["query": "", "length": 0]
+			HeadlessProbeApplication(registry: registry).currentScreen().state() == ["query": "", "length": 0]
 		}
 		XCTAssertTrue(empty)
 

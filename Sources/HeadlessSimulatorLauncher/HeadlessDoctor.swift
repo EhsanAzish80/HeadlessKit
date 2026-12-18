@@ -35,7 +35,7 @@ struct HeadlessDoctor {
 	static let minimumIOS = [16, 0]
 	static let minimumMacOS = [14, 0]
 	/// The products an app target may link.
-	static let kitProducts: Set<String> = ["HeadlessKit", "HeadlessKitUI", "HeadlessKitUIKit", "HeadlessKitTransport", "HeadlessScenario"]
+	static let kitProducts: Set<String> = ["HeadlessKit", "HeadlessKitProbes", "HeadlessKitUI", "HeadlessKitUIKit", "HeadlessKitTransport", "HeadlessScenario"]
 	/// How many Swift files the source scan reads at most.
 	static let sourceLimit = 5_000
 
@@ -322,7 +322,7 @@ struct HeadlessDoctor {
 	/// Names only the kit declares. A file is looked at only when it imports the kit.
 	static let kitSymbols = [
 		"HeadlessApplication", "HeadlessScreen", "HeadlessAction", "HeadlessUIKit.", "HeadlessServerView",
-		"ActionSpec", "RouteDeclaration", "WaitCondition", "HeadlessLaunch", ".headless {", ".headless{", ".headless("
+		"ActionSpec", "RouteDeclaration", "WaitCondition", "HeadlessLaunch", ".headlessProbes(", ".headlessProbes {", ".headless {", ".headless{", ".headless("
 	]
 
 	/// The first line (1-based) of `source` that uses a kit name where no enclosing `#if` branch

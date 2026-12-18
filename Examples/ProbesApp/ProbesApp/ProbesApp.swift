@@ -50,7 +50,6 @@ struct FruitList: View {
 					favourites.formSymmetricDifference([fruit])
 				}
 			}
-			.headlessRoute("list")
 			.headlessState("query", $query)
 			.headlessState("matches", encoding: matches)
 			.headlessState("favourites", favourites.count)
@@ -58,6 +57,7 @@ struct FruitList: View {
 			.headlessAction("open-first", summary: "Open the first match.", leadsTo: ["detail", "list"]) {
 				if let first = matches.first { path.append(first) }
 			}
+			.headlessRoute("list")
 		}
 	}
 }
@@ -73,10 +73,10 @@ struct FruitDetail: View {
 			Text(fruit).font(.largeTitle)
 			Button(isFavourite ? "Unfavourite" : "Favourite", action: toggle)
 		}
-		.headlessRoute("detail")
 		.headlessState("fruit", fruit)
 		.headlessState("favourite", isFavourite)
 		.headlessAction("toggle-favourite", summary: "Favourite or unfavourite it.") { toggle() }
 		.headlessAction("back", summary: "Back to the list.", leadsTo: ["list"]) { dismiss() }
+		.headlessRoute("detail")
 	}
 }
