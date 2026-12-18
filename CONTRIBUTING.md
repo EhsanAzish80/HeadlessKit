@@ -41,7 +41,7 @@ Explain the behavior change and list the checks you ran. Include a regression te
 a fix and update the [guide](README.md) or relevant reference for a public change.
 Record user-visible changes under **Unreleased** in the [changelog](CHANGELOG.md).
 
-Keep the package dependency-free and preserve [wire compatibility](README.md#versioning).
+Keep the package dependency-free and preserve [wire compatibility](docs/RELEASE.md#versioning).
 Gate new production Swift files with `#if DEBUG || HeadlessHost`. If you change package
 targets, compilation conditions or app wiring, run the
-[Release footprint checks](README.md#test) for the affected products.
+[Release footprint checks](docs/RELEASE.md#test) for the affected products.
