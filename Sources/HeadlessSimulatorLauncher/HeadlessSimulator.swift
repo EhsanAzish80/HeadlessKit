@@ -56,6 +56,14 @@ struct HeadlessToolEnvironment: Sendable {
 	/// Where `down` and a failed `test` keep a copy of a launch's standard error: the original is in
 	/// the device, and goes when the device shuts down.
 	var keptLogs: URL = FileManager.default.temporaryDirectory.appendingPathComponent("headless-launch", isDirectory: true)
+	/// Whether a new device, or one a fresh launch resets, is cloned from a template of its runtime
+	/// and device type that has been through first boot once: a clone boots in seconds, where a new
+	/// or erased device spends about a minute on first boot. Off here, so a test that scripts
+	/// `simctl` sees its plain calls; `.system` turns it on unless `HEADLESS_SIMULATOR_TEMPLATES=0`.
+	var simulatorTemplates = false
+	/// Where the templates' readiness records and locks are kept.
+	var simulatorTemplateDirectory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+		.appendingPathComponent("HeadlessKit/SimulatorTemplates", isDirectory: true)
 
 	static let system = HeadlessToolEnvironment(
 		processes: SystemProcesses(),
@@ -63,7 +71,8 @@ struct HeadlessToolEnvironment: Sendable {
 		write: { line in
 			print(line)
 			fflush(stdout) // Ahead of a build's output, which goes straight to the same stream.
-		}
+		},
+		simulatorTemplates: ProcessInfo.processInfo.environment["HEADLESS_SIMULATOR_TEMPLATES"] != "0"
 	)
 }
 
@@ -91,11 +100,14 @@ struct HeadlessSimulator: Sendable {
 	/// How long the app has to answer one command: the run's `--step-timeout`, else the project's.
 	let stepTimeout: Duration
 	private let prefix: String
+	/// The project's own prefix, without a session's part: templates are shared by its sessions.
+	private let basePrefix: String
 
 	init(installation: String, project: any HeadlessProject, environment: HeadlessToolEnvironment, stepTimeout: Duration? = nil) throws {
 		self.project = project
 		self.environment = environment
-		prefix = try Self.checkedPrefix(project.devicePrefix) + (environment.session.map { "session.\($0)." } ?? "")
+		basePrefix = try Self.checkedPrefix(project.devicePrefix)
+		prefix = basePrefix + (environment.session.map { "session.\($0)." } ?? "")
 		deviceName = try Self.deviceName(for: installation, prefix: prefix)
 		// The command line's and `headless.json`'s are checked where they are read; this is a
 		// project's own.
@@ -169,10 +181,18 @@ struct HeadlessSimulator: Sendable {
 			phaseStart = clock.now
 		}
 		let device = try ensureDevice()
-		let udid = device.udid
+		var udid = device.udid
+		var knownDataPath = device.dataPath
 		if fresh {
-			_ = try? simctl(["shutdown", udid]) // Already shut down is fine.
-			try simctl(["erase", udid])
+			if device.cloned {
+				// Just cloned from a template: as fresh as an erased device, and past first boot.
+			} else if let replacement = try replaceWithFreshClone(udid) {
+				udid = replacement
+				knownDataPath = nil
+			} else {
+				_ = try? simctl(["shutdown", udid]) // Already shut down is fine.
+				try simctl(["erase", udid])
+			}
 		}
 		try boot(udid)
 		if fresh {
@@ -248,7 +268,7 @@ struct HeadlessSimulator: Sendable {
 		let arguments = HeadlessLaunch(isRequested: true, appMoves: appMoves).arguments + preparation.arguments
 		// The device's data directory, from the listing that found the device; a device just created
 		// was in none, so it is asked for.
-		let dataPath = device.dataPath ?? (try? self.dataPath(udid)).flatMap { $0 }
+		let dataPath = knownDataPath ?? (try? self.dataPath(udid)).flatMap { $0 }
 		let launched = try await launchApp(
 			udid: udid, dataPath: dataPath, bundleIdentifier: bundleIdentifier, arguments: arguments,
 			environment: preparation.environment, restoreFresh: restoreFresh
@@ -618,6 +638,7 @@ struct HeadlessSimulator: Sendable {
 			let udid: String
 			let state: String
 			let isAvailable: Bool?
+			let deviceTypeIdentifier: String?
 			/// The device's data directory on the host.
 			let dataPath: String?
 		}
@@ -667,7 +688,7 @@ struct HeadlessSimulator: Sendable {
 	}
 
 	/// The device, created if missing. `dataPath` is known only for one a listing found.
-	private func ensureDevice() throws -> (udid: String, dataPath: String?) {
+	private func ensureDevice() throws -> (udid: String, dataPath: String?, cloned: Bool) {
 		let matches = try namedDevices()
 		let device = try availableDevice(in: matches)
 		// Only allocation holds a lease and needs to prune devices on removed runtimes.
@@ -682,12 +703,14 @@ struct HeadlessSimulator: Sendable {
 			try simctl(["delete", stale.udid])
 			environment.writeError("Deleted \(deviceName) (\(stale.udid)): its runtime is no longer available")
 		}
-		if let device { return (device.udid, device.dataPath) }
+		if let device { return (device.udid, device.dataPath, false) }
 		let sdk = (String(bytes: try environment.processes.run(executable: "/usr/bin/xcrun", arguments: ["xcodebuild", "-version", "-sdk", "iphonesimulator", "SDKVersion"]), encoding: .utf8) ?? "")
 			.trimmingCharacters(in: .whitespacesAndNewlines)
 		let choice = try HeadlessSimulatorChoice.choose(runtimesJSON: simctl(["list", "runtimes", "-j"]), sdkVersion: sdk)
-		let udid = (String(bytes: try simctl(["create", deviceName, choice.deviceTypeIdentifier, choice.runtimeIdentifier]), encoding: .utf8) ?? "")
-			.trimmingCharacters(in: .whitespacesAndNewlines)
+		let clone = environment.simulatorTemplates
+			? cloneFromTemplate(runtime: choice.runtimeIdentifier, deviceType: choice.deviceTypeIdentifier, as: deviceName)
+			: nil
+		let udid = try clone ?? Self.trimmed(simctl(["create", deviceName, choice.deviceTypeIdentifier, choice.runtimeIdentifier]))
 		if (environment.automaticSession || owner != nil), let file = ownershipFile {
 			do {
 				try HeadlessEndpoint.writeOwnerOnly(Data(udid.utf8), to: file)
@@ -698,8 +721,8 @@ struct HeadlessSimulator: Sendable {
 				throw error
 			}
 		}
-		environment.writeError("Created \(deviceName) (\(udid))")
-		return (udid, nil)
+		environment.writeError(clone == nil ? "Created \(deviceName) (\(udid))" : "Created \(deviceName) (\(udid)) from a template")
+		return (udid, nil, clone != nil)
 	}
 
 	private func boot(_ udid: String) throws {
@@ -815,6 +838,108 @@ struct HeadlessSimulator: Sendable {
 		let summary = "the app on \(deviceName) did not accept a connection within \(Int(timeout.rounded())) s (\(lastError.map { "\($0)" } ?? "no endpoint published")); is it a Debug build that serves headless mode? Rebuild with `\(project.invocation) build`"
 		// The app is still running and has said nothing the tool reads: what it wrote may say why.
 		throw Failure(description: ([summary] + standardErrorTail(launched, heading: "its standard error so far")).joined(separator: "\n"))
+	}
+
+	// MARK: - Templates
+
+	/// Every device with its runtime, which `simctl` lists it under.
+	private func listedDevices() throws -> [(runtime: String, device: DeviceList.Device)] {
+		let list = try JSONDecoder().decode(DeviceList.self, from: simctl(["list", "devices", "-j"]))
+		return list.devices.flatMap { runtime, devices in devices.map { (runtime: runtime, device: $0) } }
+	}
+
+	/// A template for `runtime` and `deviceType`, shut down and past first boot: found, or created
+	/// and booted once. Holds the template's lock, so concurrent runs prepare it once and never
+	/// clone it while it boots.
+	private func readyTemplate(runtime: String, deviceType: String, lock: HeadlessSimulatorTemplates.Lock) throws -> String {
+		_ = lock
+		let name = HeadlessSimulatorTemplates.name(prefix: basePrefix, runtime: runtime, deviceType: deviceType)
+		precondition(Self.isToolDevice(named: name, prefix: basePrefix), "only the tool's own devices are ever touched")
+		let matches = try listedDevices().map(\.device).filter { $0.name == name }
+		for stale in matches where stale.isAvailable == false {
+			try simctl(["delete", stale.udid])
+		}
+		let available = matches.filter { $0.isAvailable != false }
+		for extra in available.dropFirst() {
+			_ = try? simctl(["shutdown", extra.udid])
+			try simctl(["delete", extra.udid])
+		}
+		let records = environment.simulatorTemplateDirectory
+		if let template = available.first {
+			if HeadlessSimulatorTemplates.isReady(template.udid, in: records) {
+				if template.state != "Shutdown" { try simctl(["shutdown", template.udid]) }
+				return template.udid
+			}
+			_ = try? simctl(["shutdown", template.udid]) // Not shown ready: boot it once more.
+			try prepare(template: template.udid, name: name)
+			return template.udid
+		}
+		let udid = try Self.trimmed(simctl(["create", name, deviceType, runtime]))
+		try prepare(template: udid, name: name)
+		return udid
+	}
+
+	/// Boots a template once, to the end of first boot, shuts it down and records it ready.
+	private func prepare(template udid: String, name: String) throws {
+		environment.writeError("Preparing simulator template \(name): a first boot, once per runtime and device type")
+		try boot(udid)
+		try simctl(["shutdown", udid])
+		try HeadlessSimulatorTemplates.markReady(udid, in: environment.simulatorTemplateDirectory)
+	}
+
+	/// A new device named `name`, cloned from the template for `runtime` and `deviceType`; nil, with
+	/// a note, when the template cannot be had or cloned: the caller then creates or erases as before.
+	private func cloneFromTemplate(runtime: String, deviceType: String, as name: String) -> String? {
+		do {
+			let templateName = HeadlessSimulatorTemplates.name(prefix: basePrefix, runtime: runtime, deviceType: deviceType)
+			let lock = try HeadlessSimulatorTemplates.Lock(templateName, directory: environment.simulatorTemplateDirectory)
+			let template = try readyTemplate(runtime: runtime, deviceType: deviceType, lock: lock)
+			return try Self.trimmed(simctl(["clone", template, name]))
+		} catch {
+			environment.writeError("Simulator template unavailable (\(error)); creating \(name) the slow way")
+			return nil
+		}
+	}
+
+	/// A fresh launch's device: a new clone of the template for the device's own runtime and type,
+	/// in place of `udid` under the same name. A clone is cloned beside it under a temporary name
+	/// first, so the old device is only deleted once its replacement exists. Nil, with the old
+	/// device untouched where possible, when templates are off or a step fails: the caller erases.
+	func replaceWithFreshClone(_ udid: String) throws -> String? {
+		guard environment.simulatorTemplates else { return nil }
+		guard let listed = try? listedDevices(),
+			  let entry = listed.first(where: { $0.device.udid == udid }),
+			  let deviceType = entry.device.deviceTypeIdentifier else { return nil }
+		let staging = deviceName + ".next"
+		// One left by an interrupted replacement.
+		for leftover in listed where leftover.device.name == staging {
+			_ = try? simctl(["shutdown", leftover.device.udid])
+			_ = try? simctl(["delete", leftover.device.udid])
+		}
+		guard let clone = cloneFromTemplate(runtime: entry.runtime, deviceType: deviceType, as: staging) else { return nil }
+		do {
+			_ = try? simctl(["shutdown", udid]) // Already shut down is fine.
+			try simctl(["delete", udid])
+		} catch {
+			_ = try? simctl(["delete", clone])
+			environment.writeError("Could not replace \(deviceName) (\(error)); erasing it instead")
+			return nil
+		}
+		do {
+			try simctl(["rename", clone, deviceName])
+			if (environment.automaticSession || recordedUDID != nil), let file = ownershipFile {
+				try HeadlessEndpoint.writeOwnerOnly(Data(clone.utf8), to: file)
+			}
+		} catch {
+			// The old device is gone, so there is nothing left to erase instead.
+			_ = try? simctl(["delete", clone])
+			throw Failure(description: "could not finish replacing \(deviceName) with a fresh clone: \(error); the next run creates it again")
+		}
+		return clone
+	}
+
+	private static func trimmed(_ data: Data) -> String {
+		(String(bytes: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 	}
 
 	// MARK: - Processes

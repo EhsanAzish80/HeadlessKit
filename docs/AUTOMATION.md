@@ -45,6 +45,24 @@ or the record disappears, a device can remain. A nonblocking per-device lock pro
 and scenario runs from other CLI processes using the same temporary directory. The lock lasts
 for the command, including the lifetime of an MCP server. `watch` can run concurrently.
 
+### Simulator templates
+
+A new device, and a device a fresh launch resets, is a clone of a template: one device per
+project, runtime and device type, named `<devicePrefix>template.<runtime>.<device type>`, that
+has booted once to the end of first boot and stays shut down. A created or erased device spends
+about a minute on first boot. A clone starts past it and boots in seconds, and each clone is still
+a device of its own: nothing is shared between installations or sessions.
+
+The first run on a runtime prepares the template once and says so. A fresh launch clones a
+replacement beside the used device, then deletes the used one and gives the clone its name, so a
+failure leaves the old device in place, erased as before. A replacement keeps the device's own
+runtime and device type: an iPad made under an installation's name stays an iPad. Runs that need
+the same template wait for each other while it is prepared.
+
+Readiness records and locks are kept in `~/Library/Caches/HeadlessKit/SimulatorTemplates`. Delete
+a template device to have the next run prepare it again. Set `HEADLESS_SIMULATOR_TEMPLATES=0` to
+create and erase devices without templates.
+
 ## Simulator resources
 
 In `headless.json` or a scenario installation, set the following fields inside `launch`.
