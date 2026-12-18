@@ -37,7 +37,7 @@ final class HeadlessInitTests: XCTestCase {
 	}
 
 	func testReadsXcodebuildAnswersPastLeadingWarnings() {
-		let list = Data("2026-12-18 note: Using new build system\n{\"project\": {\"name\": \"App\", \"schemes\": [\"App\", \"Widget\"]}}".utf8)
+		let list = Data("2026-12-18 note: [package resolution] completed {cached}\n{\"project\": {\"name\": \"App\", \"schemes\": [\"App\", \"Widget\"]}}".utf8)
 		XCTAssertEqual(HeadlessInit.schemes(fromList: list), ["App", "Widget"])
 		XCTAssertEqual(HeadlessInit.schemes(fromList: Data(#"{"workspace": {"schemes": ["App"]}}"#.utf8)), ["App"])
 		let settings = Data(#"""
@@ -87,11 +87,10 @@ final class HeadlessInitTests: XCTestCase {
 		XCTAssertNil(HeadlessInit.ignoringBuild("xcuserdata/\n.build\n"))
 	}
 
-	func testRecognisesSynchronizedFolders() {
-		let pbxproj = "/* Begin PBXFileSystemSynchronizedRootGroup section */\n\t\tA = {isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = \"<group>\"; };"
-		XCTAssertTrue(HeadlessInit.isSynchronized(pbxproj: pbxproj, folder: "App"))
-		XCTAssertFalse(HeadlessInit.isSynchronized(pbxproj: pbxproj, folder: "Other"))
-		XCTAssertFalse(HeadlessInit.isSynchronized(pbxproj: "path = App;", folder: "App"))
+	func testAlwaysVerifiesAdapterMembership() {
+		let plan = HeadlessInit.Plan(container: "App.xcodeproj", scheme: "App", product: "App.app", devicePrefix: "headless-app-")
+		let steps = HeadlessInit.nextSteps(plan: plan, adapterPath: "App/HeadlessAdapter.swift", interface: .swiftUI)
+		XCTAssertTrue(steps.contains { $0.contains("Verify App/HeadlessAdapter.swift belongs to the app target") })
 	}
 
 	// MARK: - The command

@@ -3,7 +3,7 @@
 # A green run that executed nothing, or skipped a test, proves nothing.
 set -euo pipefail
 
-min_tests="${MIN_TESTS:-651}"
+min_tests="${MIN_TESTS:-653}"
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
 

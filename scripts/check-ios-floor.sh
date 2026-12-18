@@ -9,10 +9,9 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 derived="${1:-$(mktemp -d)}"
 cd "$root"
-# HeadlessKitUI pulls in HeadlessKit, HeadlessKitTransport and HeadlessKitUIKit.
-for scheme in HeadlessKitUI HeadlessScenario; do
-	echo "Building $scheme for the iOS Simulator (Debug)"
-	xcodebuild -scheme "$scheme" -destination 'generic/platform=iOS Simulator' -configuration Debug \
-		-derivedDataPath "$derived" -quiet build
-done
-echo "The app-facing products build for iOS at the package's floor."
+# A product scheme can report success without compiling the package test bundle.
+echo "Building app products and package tests for the iOS Simulator (Debug)"
+xcodebuild build-for-testing -scheme HeadlessKit-Package -destination 'generic/platform=iOS Simulator' \
+	-configuration Debug -derivedDataPath "$derived" -quiet CODE_SIGNING_ALLOWED=NO
+test -f "$derived/Build/Products/Debug-iphonesimulator/HeadlessKitTests.xctest/HeadlessKitTests"
+echo "The app-facing products and test bundle build for iOS at the package's floor."
