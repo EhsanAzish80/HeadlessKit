@@ -70,6 +70,11 @@ avoid it: the kit still reads only what the adapter reads.
 
 ## Try it in your app
 
+**On `main`, `headless init` does steps 3 to 5 for you**: from the app's directory, with the kit
+cloned into `.build/HeadlessKit`, run `swift run --package-path .build/HeadlessKit headless init`.
+It writes `headless.json`, a smoke scenario and a starter adapter, and prints what to link and
+where to serve it. Then `headless doctor` checks the setup.
+
 1. Add the package to the app's Xcode project ([Install](#install)) and link `HeadlessKit` and
    `HeadlessKitUI` to the app target. (A UIKit app: `HeadlessKit` and `HeadlessKitUIKit`, then
    follow [docs/UIKIT.md](docs/UIKIT.md) for step 2.)
@@ -1038,6 +1043,7 @@ through `device-port`, `exec capabilities` and the new target selection options 
 | `upload` / `download` | Transfer binary artifacts by opaque ID. Use `download <id> --output <file>`. |
 | `record` | Save successful commands as a scenario. Use `start [--include <key,key>]`, `stop --output <file>` or `cancel`. |
 | `device-port` | Read a developer app's listening port for USB forwarding. |
+| `init` | Sets an app up for its first run, from the Xcode project or workspace in the directory and `xcodebuild -list`: writes `headless.json` (build argv, app path from the scheme's build settings, a device prefix from the scheme's name), `HeadlessScenarios/smoke.json`, a starter `HeadlessAdapter.swift` under `#if DEBUG` in the app's source folder, and `.build/` in `.gitignore`, then prints how to link and serve it. `--project <name>` and `--scheme <name>` choose when there are several; `--force` replaces an existing `headless.json`. It never replaces a source file or a scenario, and edits no Xcode project. [Unreleased](CHANGELOG.md#unreleased). |
 | `doctor` | Checks the machine and the app before a run: the selected Xcode, the installed iOS Simulator runtimes, `headless.json`, which targets of each `.xcodeproj` beside it link the kit, their deployment targets in every configuration, SwiftLint or SwiftFormat run-script phases that would see `.build`, kit API used outside `#if DEBUG`, and `.gitignore`. Reads only. Each line is `ok`, `warn` or `FAIL`; exits non-zero on a `FAIL`. Works without a `headless.json`. [Unreleased](CHANGELOG.md#unreleased). |
 | `build` | Runs the project's build for installation `a`'s device. |
 | `up` | Installs and launches the headless app on an installation's device, keeping its data. Prints one JSON object: `device`, `endpoint` (`host:port`, never the token), `protocolVersion`, `routes` (how many the app declares) and `metadata` (the app's handshake metadata). With a `headless.json` whose launch block is not empty, also `launch`: the block the launch used, with `environment` as the variables' names only. |

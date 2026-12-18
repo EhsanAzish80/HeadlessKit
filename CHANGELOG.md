@@ -6,6 +6,10 @@ every 1.x release speaks version 1.
 
 ## Unreleased
 
+- **`headless init`** sets an app up for its first run: `headless.json` from the Xcode project
+  and scheme, a device prefix of its own, a smoke scenario, a starter adapter under `#if DEBUG`
+  and `.build/` in `.gitignore`. `--project`, `--scheme`, `--force`. It never replaces a source
+  file or a scenario.
 - **`headless doctor`** checks the machine and the app before a run: Xcode, iOS Simulator
   runtimes, `headless.json`, which targets link the kit, deployment targets in every
   configuration, lint phases that would see `.build`, kit API used outside `#if DEBUG` and
