@@ -49,7 +49,7 @@ final class HeadlessCommandTypingTests: XCTestCase {
 		_ = try await exec(["perform", "record", "colour="])
 		XCTAssertEqual(driver.sent.last, .perform(action: "record", arguments: ["colour": ""]), "undeclared: the app answers")
 		let sent = driver.sent.count
-		for (word, expected) in [("count=", "'record': 'count' must be an integer within ±9007199254740991, got ''"), ("loud=", "'record': 'loud' must be true or false, got ''"), ("weight=", "'record': 'weight' must be a finite number, got ''")] {
+		for (word, expected) in [("count=", "'record': 'count' must be an integer within ±9007199254740991"), ("loud=", "'record': 'loud' must be true or false"), ("weight=", "'record': 'weight' must be a finite number")] {
 			do {
 				_ = try await exec(["perform", "record", word])
 				XCTFail("\(word) was sent")
@@ -97,6 +97,7 @@ final class HeadlessCommandTypingTests: XCTestCase {
 
 	func testTextThatIsNotTheDeclaredTypeIsACommandLineError() async throws {
 		for words in [
+			["perform", "record", "count=private-marker"],
 			["perform", "record", "count=three"],
 			["perform", "record", "count=1.5"],
 			["perform", "record", "loud=yes"],
@@ -108,6 +109,7 @@ final class HeadlessCommandTypingTests: XCTestCase {
 				XCTFail("\(words) was sent")
 			} catch let error as HeadlessCommandLine.Invalid {
 				XCTAssertTrue(error.description.contains("must be"), error.description)
+				XCTAssertFalse(error.description.contains("private-marker"))
 			}
 		}
 		XCTAssertFalse(driver.sent.contains { $0.name == "perform" || $0.name == "wait" }, "nothing unconverted reaches the app")

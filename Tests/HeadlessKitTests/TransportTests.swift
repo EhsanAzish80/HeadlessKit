@@ -589,6 +589,19 @@ final class TransportTests: XCTestCase {
 		var buffer = LineBuffer()
 		XCTAssertThrowsError(try buffer.append(Data(count: LineBuffer.maximumLineLength + 1)))
 	}
+
+	func testLineLimitIsIndependentOfChunkAndTerminatorBoundaries() throws {
+		let payload = Data(repeating: 65, count: LineBuffer.maximumLineLength)
+		for terminator in [Data([10]), Data([13, 10])] {
+			var buffer = LineBuffer()
+			XCTAssertEqual(try buffer.append(payload + terminator.dropLast()), [])
+			XCTAssertEqual(try buffer.append(Data([10])), [payload])
+			XCTAssertEqual(try buffer.append(payload), [])
+			XCTAssertThrowsError(try buffer.append(Data([65]) + terminator))
+		}
+		var buffer = LineBuffer()
+		XCTAssertThrowsError(try buffer.append(Data("ok\n".utf8) + payload + Data([65, 10])))
+	}
 }
 
 /// A blocking BSD-socket client, independent of the code under test, for asserting the wire format.

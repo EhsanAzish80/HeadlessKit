@@ -25,12 +25,14 @@ struct LineBuffer {
 		pending.append(bytes)
 		var lines: [Data] = []
 		while let newline = pending.firstIndex(of: 0x0A) {
-			var line = Data(pending[pending.startIndex..<newline])
-			if line.last == 0x0D { line.removeLast() }
-			if line.isEmpty == false { lines.append(line) }
+			let end = newline > pending.startIndex && pending[newline - 1] == 0x0D ? newline - 1 : newline
+			guard end - pending.startIndex <= Self.maximumLineLength else { throw LineTooLong() }
+			if end > pending.startIndex { lines.append(Data(pending[..<end])) }
 			pending.removeSubrange(pending.startIndex...newline)
 		}
-		guard pending.count <= Self.maximumLineLength else { throw LineTooLong() }
+		// A CR at the end of a chunk may be the first byte of a CRLF terminator.
+		guard pending.count <= Self.maximumLineLength ||
+				(pending.count == Self.maximumLineLength + 1 && pending.last == 0x0D) else { throw LineTooLong() }
 		return lines
 	}
 

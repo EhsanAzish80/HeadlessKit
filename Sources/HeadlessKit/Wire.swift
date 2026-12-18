@@ -256,7 +256,8 @@ public struct Response: Codable, Sendable, Equatable {
 		state = try container.decode(JSONValue.self, forKey: .state)
 		actions = try container.decode([ActionSpec].self, forKey: .actions)
 		context = try container.decode(JSONValue.self, forKey: .context)
-		result = try container.decodeIfPresent(JSONValue.self, forKey: .result)
+		// A handler returning .null produced a result. Only nil omits the key.
+		result = container.contains(.result) ? try container.decode(JSONValue.self, forKey: .result) : nil
 		error = try container.decodeIfPresent(HeadlessError.self, forKey: .error)
 		// Optional and informational: a value this build cannot read is dropped, never a failed response.
 		execution = (try? container.decodeIfPresent(HeadlessExecution.self, forKey: .execution)) ?? nil

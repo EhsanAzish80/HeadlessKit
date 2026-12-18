@@ -246,8 +246,8 @@ ParameterSpec(_ name: String, _ kind: Kind, required: Bool = true, summary: Stri
 
 `allowed` applies to `string`; `minimum`/`maximum` (inclusive, either or both) to `integer` and
 `number`. On the wire: `"allowed": [...]`, `"minimum": n`, `"maximum": n`, omitted when absent.
-After the type check the runtime rejects `'theme' must be one of: bubblegum, buttercup, …; got
-'pink'` and `'minutes' must be 5 to 30, got 31` with `invalidArgument`. A model-dependent address (an
+After the type check the runtime rejects `'theme' must be one of: bubblegum, buttercup, …`
+and `'minutes' must be 5 to 30, got 31` with `invalidArgument`. A model-dependent address (an
 order id, an index into today's list) is resolved in the handler, which throws `invalidArgument`
 for one that names nothing. The app's own rules, cross-parameter ones included, stay in the app
 and reach the client as `actionFailed` ([API.md](API.md#errors)).
@@ -374,7 +374,7 @@ Old clients cannot see alternatives or constraints; the session still enforces t
 
 A route is one name, and an app with a tab bar, a stack per tab and a sheet has several positions
 at once. The model above is unchanged by that; this is how to fit such an app into it (the
-README's "More than one position" has the adapter code).
+[SwiftUI navigation example](SWIFTUI.md#more-than-one-position-tabs-stacks-and-split-views) has the adapter code).
 
 - **The route is the position the user is looking at**: the top of the selected tab's stack, or
   the sheet over it. The other positions are reported in `context()`, not as routes: the

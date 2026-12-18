@@ -141,6 +141,67 @@ final class ScenarioTests: XCTestCase {
 		XCTAssertTrue(missing.failures.contains { $0.contains("WHO") }, missing.failures.joined(separator: "\n"))
 	}
 
+	func testEnvironmentValuesStayOutOfFailuresWarningsAndSavedResponses() async throws {
+		let marker = "demo\"value\nwith\u{A0}space"
+		let report = try await run(#"""
+		{
+		  "schemaVersion": 1, "name": "redaction", "installations": { "a": {} },
+		  "steps": [
+		    { "perform": { "action": "rename", "arguments": { "name": "prefix-${env:WHO}" } },
+		      "capture": { "name": "/result/name" } },
+		    { "perform": { "action": "rename", "arguments": { "name": "${name}" } },
+		      "expect": [ { "equals": { "pointer": "/result/name", "value": "prefix-${env:WHO}" } } ] },
+		    { "perform": { "action": "rename", "arguments": { "name": "${name}" } },
+		      "expect": [ { "equals": { "pointer": "/result/name", "value": "other-${env:WHO}" } } ] }
+		  ],
+		  "teardown": [
+		    { "bestEffort": true, "perform": { "action": "increment", "arguments": { "by": "${env:WHO}" } } }
+		  ]
+		}
+		"""#, environment: ["WHO": marker, "UNUSED": "prefix"])
+		XCTAssertEqual(report.steps.map(\.passed), [true, true, false])
+		XCTAssertEqual(report.steps.last?.response?.value(at: "/result/name"), "prefix-[redacted]")
+		XCTAssertTrue(report.failures.joined().contains("other-[redacted]"))
+		XCTAssertEqual(report.warnings.count, 1)
+		XCTAssertFalse(report.warnings.joined().contains("demo"))
+		let json = try HeadlessCoding.makeEncoder().encode(report)
+		XCTAssertFalse(String(decoding: json, as: UTF8.self).contains("demo"))
+	}
+
+	func testTimeoutDiagnosticsRedactBeforeCuttingState() async throws {
+		final class TimeoutDriver: InstallationLauncher, HeadlessDriving {
+			let response: Response
+			init(response: Response) { self.response = response }
+			func launch(installation: String, options: JSONValue, relaunch: Bool) async throws -> any HeadlessDriving { self }
+			func terminate(installation: String) async throws {}
+			func send(_ command: Command) async throws -> Response {
+				if case .wait = command { return response }
+				// The simulator driver reads the state again after an unanswered command.
+				throw ScenarioError(ScenarioText.whereabouts(in: response, keptInReport: false))
+			}
+		}
+
+		let marker = "private-prefix-crossing-the-cut"
+		let value = String(repeating: "x", count: ScenarioText.stateLimit - 30) + marker + String(repeating: "z", count: 100)
+		let response = Response(id: "1", route: "home", state: ["text": .string(value)], actions: [], context: [:],
+			error: HeadlessError(.timeout, "timed out"))
+		let runner = ScenarioRunner(launcher: TimeoutDriver(response: response), environment: ["INPUT": marker])
+		let report = await runner.run(Scenario(
+			name: "timeout", installations: ["a": Installation()],
+			steps: [Step(wait: Wait(condition: "ready", arguments: ["input": "${env:INPUT}"]))],
+			teardown: [Step()]
+		))
+		for failures in [report.steps.first?.failures, report.teardown.first?.failures] {
+			let text = try XCTUnwrap(failures).joined()
+			XCTAssertTrue(text.contains("[redacted]"))
+			XCTAssertTrue(text.contains("… (cut"))
+			XCTAssertFalse(text.contains("private-prefix"))
+		}
+		let json = try HeadlessCoding.makeEncoder().encode(report)
+		XCTAssertFalse(String(decoding: json, as: UTF8.self).contains("private-prefix"))
+		XCTAssertTrue(ScenarioText.whereabouts(in: response, keptInReport: true).contains("private-prefix"))
+	}
+
 	func testAVariableInARegexIsMatchedLiterally() async throws {
 		let json = #"""
 		{

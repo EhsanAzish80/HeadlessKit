@@ -57,12 +57,17 @@ package enum ScenarioText {
 	/// report keeps the whole response.
 	static let stateLimit = 1_000
 
+	/// A driver may format a timeout before the runner sees the error. Share only this step's
+	/// mask so a cut cannot leave a prefix of a sensitive value in either timeout diagnostic.
+	@TaskLocal static var redaction: ReportRedaction?
+
 	/// `on 'home'; state: {"count":3}` — where `response` says the app is and what its screen
 	/// holds, the state cut at ``stateLimit`` characters. `keptInReport` says whether the step's
 	/// report holds this response, so a cut state can be read there whole: a failed step's own
 	/// response is, an answer to a read made only for the failure's text is not.
 	package static func whereabouts(in response: Response, keptInReport: Bool) -> String {
-		let state = visible(json: response.state.jsonString)
+		let original = visible(json: response.state.jsonString)
+		let state = redaction?.text(original) ?? original
 		let note = keptInReport ? "… (cut; the report has it whole)" : "… (cut)"
 		let shown = state.count > stateLimit ? state.prefix(stateLimit) + note : state
 		return "on '\(visible(raw: response.route.rawValue))'; state: \(shown)"

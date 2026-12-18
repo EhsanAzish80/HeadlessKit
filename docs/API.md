@@ -8,7 +8,7 @@ meeting app, SyncUps. `docs/SCENARIOS.md` covers the scenario files that drive i
 [UIKIT.md](UIKIT.md) adopting in a UIKit app.
 
 Everything here compiles only in a configuration that defines `DEBUG` (or with the `HeadlessHost`
-trait); see "Release footprint" in the README. Write the adapter inside `#if DEBUG`.
+trait); see [Release footprint](RELEASE.md#release-footprint). Write the adapter inside `#if DEBUG`.
 
 ## HeadlessApplication
 
@@ -25,8 +25,8 @@ The app as the session drives it. `@MainActor` and `AnyObject`: a class, read on
 `currentScreen()` derives the screen from the app's own state on every call. Keep no separate
 navigation stack in the adapter: it would drift from the app. **It only reads.** It runs for
 every response, a `state` and each poll of `wait route` included, so a load or a navigation
-started from it would run at times nobody chose; the README's
-[Loads on appear](../README.md#loads-on-appear-on-disappear-and-at-launch) says where an
+started from it would run at times nobody chose; the SwiftUI guide’s
+[Loads on appear](SWIFTUI.md#loads-on-appear-on-disappear-and-at-launch) says where an
 arrival's work goes. In a SwiftUI app served with
 `.headless`, views do not run in headless mode (unless the launch keeps them,
 [`-headlessViews live`](#views-replaced-or-live)), so every navigation fact the adapter reads (a
@@ -133,7 +133,8 @@ duration. For a handler that has nothing better to await, [HeadlessWait](#headle
 named condition, or lets the main queue drain. The response is built after the handler returns
 (and after the session's `settle`, when it has one), so its `state` is the state after the action.
 
-What the handler returns lands in the response's `result`; `nil` leaves `result` out. Throwing
+What the handler returns lands in the response's `result`. Returning `.null` sends `"result": null`
+and `nil` leaves `result` out. Throwing
 fails the command (see [Errors](#errors)), and the effect the handler already had stays.
 
 CounterApp's `set-step`, a reference to its catalog entry (see
@@ -183,15 +184,16 @@ After the type, the constraints, each only on the kinds it applies to:
 
 | Constraint | Kinds | A refused value, as the client reads it |
 |-|-|-|
-| `allowed` | `.string` | `'set-theme': 'theme' must be one of: bubblegum, buttercup; got 'pink'` |
-| `minLength` | `.string` | `'add-scrum': 'title' must be at least 1 character long, got 0: ''` |
+| `allowed` | `.string` | `'set-theme': 'theme' must be one of: bubblegum, buttercup` |
+| `minLength` | `.string` | `'add-scrum': 'title' must be at least 1 character long, got 0` |
 | `maxLength` | `.string` | `'add-note': 'note' must be at most 280 characters long, got 300` |
 | `minimum`, `maximum` | `.integer`, `.number` | `'set-step': 'value' must be 1 to 10, got 31` |
 
 The bounds are inclusive, and either may be set alone: `'value' must be at least 1, got 0`,
 `'value' must be at most 10, got 11`. `minLength` counts Swift `Character`s as given: nothing
 is trimmed, so `" "` meets `minLength: 1`, and a rule about blank text stays in the app.
-`maxLength` counts the same way, and its message gives the count without the value. A cap a view
+`maxLength` counts the same way. Validation errors omit rejected text and show the character
+count for length failures. A cap a view
 applies (a text field's limit) is not in the model's path, so a handler passes it by: declare it
 here. With
 `allowed` too, `allowed` is checked first. A client reads the constraints from the action's spec, so
@@ -443,7 +445,7 @@ only compares what `read` returns. What `read` returns is the whole contract:
   to differ: do not read `isLoading`; put it in `until`.
 - An idempotent action, which leaves every value as it was, has nothing to read: add a counter
   to the model, under `#if DEBUG`
-  ([gated](../README.md#what-you-add-for-headless-must-be-gated)), or await the method.
+  ([gated](RELEASE.md#what-you-add-for-headless-must-be-gated)), or await the method.
 
 An app with no per-attempt counter can read a **composite**, several values of which the
 operation always changes at least one:
@@ -635,8 +637,8 @@ readiness, or have the scenario `wait` for a condition.
 In `live`, handlers only change the model: calling a lifecycle body from a handler, or from the
 `application` closure, runs it twice. On iOS each navigating command takes the transition's time,
 about 0.5 s. View `@State` stays out of the adapter's reach, and a screen covered by a push runs
-`.onAppear` and `.task` again on the pop back. The README's
-[Keep the views](../README.md#keep-the-views--headlessviews-live) has the full list, with what
+`.onAppear` and `.task` again on the pop back. The SwiftUI guide’s
+[Keep the views](SWIFTUI.md#keep-the-views--headlessviews-live) has the full list, with what
 was not tested.
 
 `HeadlessStatus` is what the view shows, one line. It is one type for both in-app products,
@@ -839,7 +841,7 @@ connection**: the process is alive and silent. Its main thread may be blocked, s
 answers there, or, for `.response`, the command's handler may still be awaiting something. An
 app that exited is `.closed` or `.connectionFailed` instead, at once. The `headless` tool applies its step timeout
 this way and adds how to sample the app
-([An app that does not answer](../README.md#an-app-that-does-not-answer)).
+([An app that does not answer](CLI.md#an-app-that-does-not-answer)).
 
 ## Moves
 

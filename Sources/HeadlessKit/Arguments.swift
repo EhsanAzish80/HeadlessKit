@@ -129,16 +129,24 @@ public struct Arguments: Sendable, Equatable {
 	private static func finding(with value: JSONValue, for parameter: ParameterSpec) -> (check: Check, message: String)? {
 		let name = parameter.name
 		guard convert(value, to: parameter.kind) != nil else {
-			return (.type, "'\(name)' must be \(parameter.kind.rawValue), got \(value.jsonString)")
+			// A string or a nested value can contain credentials. Never quote it in an error.
+			let received: String
+			switch value {
+			case .string: received = "a string"
+			case .array: received = "an array"
+			case .object: received = "an object"
+			case .bool, .number, .null: received = value.jsonString
+			}
+			return (.type, "'\(name)' must be \(parameter.kind.rawValue), got \(received)")
 		}
 		if parameter.kind == .string, let allowed = parameter.allowed, let text = value.stringValue,
 		   allowed.contains(text) == false {
-			return (.allowed, "'\(name)' must be one of: \(allowed.joined(separator: ", ")); got '\(text)'")
+			return (.allowed, "'\(name)' must be one of: \(allowed.joined(separator: ", "))")
 		}
 		// Characters as a reader counts them, and nothing trimmed: what counts as blank is the app's rule.
 		if parameter.kind == .string, let minLength = parameter.minLength, let text = value.stringValue,
 		   text.count < minLength {
-			return (.minLength, "'\(name)' must be at least \(minLength) character\(minLength == 1 ? "" : "s") long, got \(text.count): '\(text)'")
+			return (.minLength, "'\(name)' must be at least \(minLength) character\(minLength == 1 ? "" : "s") long, got \(text.count)")
 		}
 		// The count alone: the value is by definition long, and would bury the message.
 		if parameter.kind == .string, let maxLength = parameter.maxLength, let text = value.stringValue,

@@ -132,6 +132,13 @@ final class JSONValueAndWireTests: XCTestCase {
 		XCTAssertEqual(try decode(Response.self, try encode(response)), response)
 	}
 
+	func testExplicitNullResultSurvivesTheWire() throws {
+		let response = Response(id: "1", route: "home", state: [:], actions: [], context: [:], result: .null)
+		let decoded = try decode(Response.self, try encode(response))
+		XCTAssertEqual(decoded, response)
+		XCTAssertEqual(decoded.document.value(at: "/result"), .null)
+	}
+
 	func testExecutionIsOptionalOnTheWire() throws {
 		let older = try decode(Response.self, #"{"id":"1","ok":true,"route":"home","state":{},"actions":[],"context":{}}"#)
 		XCTAssertNil(older.execution, "a response from a peer that never sends it still decodes")
