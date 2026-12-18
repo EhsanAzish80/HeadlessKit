@@ -39,10 +39,10 @@ Changes to `main` and `develop` go through pull requests. The maintainer
 (`@aiarcheology`) reviews contributions to both branches.
 
 Explain the behavior change and list the checks you ran. Include a regression test for
-a fix and update the [guide](README.md) or relevant reference for a public change.
+a fix and update the [guide](docs/GUIDE.md) or relevant reference for a public change.
 Record user-visible changes under **Unreleased** in the [changelog](CHANGELOG.md).
 
-Keep the package dependency-free and preserve [wire compatibility](README.md#versioning).
+Keep the package dependency-free and preserve [wire compatibility](docs/GUIDE.md#versioning).
 Gate new production Swift files with `#if DEBUG || HeadlessHost`. If you change package
 targets, compilation conditions or app wiring, run the
-[Release footprint checks](README.md#test) for the affected products.
+[Release footprint checks](docs/GUIDE.md#test) for the affected products.

@@ -137,9 +137,9 @@ final class DocsReferenceTests: XCTestCase {
 
 	// MARK: - README.md
 
-	/// Every key `headless.json` accepts has its row in the README's table.
+	/// Every key `headless.json` accepts has its row in the guide's table.
 	func testREADMENamesEveryProjectFileKey() throws {
-		try assertMentions(HeadlessProjectFile.keys.sorted(), in: "README.md", as: { "| `\($0)` |" }, what: "the headless.json key")
+		try assertMentions(HeadlessProjectFile.keys.sorted(), in: "docs/GUIDE.md", as: { "| `\($0)` |" }, what: "the headless.json key")
 	}
 
 	/// Every option `help` lists is named in the README.
@@ -148,7 +148,7 @@ final class DocsReferenceTests: XCTestCase {
 		let options = Set(try Self.captures(#"(?m)^\s+(--[a-z][a-z-]*)"#, in: usage)).sorted()
 		XCTAssertTrue(options.contains("--step-timeout") && options.contains("--launch"), "\(options)")
 		// Not always at the start of a code span: `exec --no-actions <command>`.
-		try assertMentions(options, in: "README.md", as: { "\($0)" }, what: "the option")
+		try assertMentions(options, in: "docs/GUIDE.md", as: { "\($0)" }, what: "the option")
 	}
 
 	/// The command names in `help`'s COMMANDS section: each line indented two spaces, its first word.
@@ -161,7 +161,7 @@ final class DocsReferenceTests: XCTestCase {
 			guard line.hasPrefix("  "), line.hasPrefix("   ") == false else { return nil }
 			return line.split(separator: " ").first.map(String.init)
 		}
-		try assertMentions(commands, in: "README.md", as: { "`\($0)`" }, what: "the command")
+		try assertMentions(commands, in: "docs/GUIDE.md", as: { "`\($0)`" }, what: "the command")
 	}
 
 	// MARK: - Versions

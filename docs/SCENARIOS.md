@@ -516,7 +516,7 @@ All 1 scenario(s) passed the check.
   which. A `wait` whose own timeout is not below the step timeout fails the same way in an app
   that works: `test` notes such a step under the scenario's name before it runs, and its failure
   says so. A launch is not a step: it has its own 120 s. The README's
-  [An app that does not answer](../README.md#an-app-that-does-not-answer) has the whole text and
+  [An app that does not answer](GUIDE.md#an-app-that-does-not-answer) has the whole text and
   how to inspect the app. An `openURL` step's two reads of the app's state are bounded by it too.
 - `--app-moves off` launches every installation in map-audit mode; see
   [Where an action may land](API.md#where-an-action-may-land). The default run is the gate.

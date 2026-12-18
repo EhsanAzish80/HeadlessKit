@@ -10,7 +10,7 @@ issues and pull requests. Omit endpoint files, credentials, personal data and ra
 ## Running HeadlessKit
 
 - Keep app adapters under `#if DEBUG`. The `HeadlessHost` trait is for host tools only.
-  [Check your Release build](README.md#check-it) before shipping.
+  [Check your Release build](docs/GUIDE.md#check-it) before shipping.
 - Use a test account and a backend where changes are safe. Commands and
   [agent tools](docs/AUTOMATION.md#agent-tools) can modify real data. Review the build
   command in `headless.json` and the scenario steps before running an unfamiliar checkout.

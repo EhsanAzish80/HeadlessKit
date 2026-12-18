@@ -17,14 +17,14 @@ Simulator runtime installed.
 This page covers what differs for UIKit: linking, serving, routes, actions and settling. The
 adapter itself (`HeadlessApplication`, screens, actions; all on the main actor), `headless.json`,
 scenarios and `headless test` are the same as for SwiftUI: see the README's
-[Try it in your app](../README.md#try-it-in-your-app), steps 3 to 5, and [API.md](API.md).
+[Try it in your app](GUIDE.md#try-it-in-your-app), steps 3 to 5, and [API.md](API.md).
 
 Everything here compiles only in a configuration that defines `DEBUG`. Write the adapter and the
-call below inside `#if DEBUG`; see "Release footprint" in the [README](../README.md).
+call below inside `#if DEBUG`; see "Release footprint" in the [README](GUIDE.md).
 
 ## Link the products
 
-Link `HeadlessKit` and `HeadlessKitUIKit` to the app target ([Install](../README.md#install)).
+Link `HeadlessKit` and `HeadlessKitUIKit` to the app target ([Install](GUIDE.md#install)).
 Do not link `HeadlessKitUI`: it is the SwiftUI wiring. `HeadlessKitUIKit` is empty where there is
 no UIKit, macOS included. An app that hosts SwiftUI views in its UIKit shell links the same two:
 see [A UIKit app that hosts SwiftUI views](#a-uikit-app-that-hosts-swiftui-views).
@@ -154,7 +154,7 @@ UIKit's, so the UIKit wiring serves all of it.
   `@State`, and a SwiftUI `Button` has no `sendActions`. The handler calls what the button's
   action calls, on the object the view observes; `state()` reads that object. A screen whose
   state is only `@State` needs it moved into a model first, as the README's
-  [When the state is in the views](../README.md#when-the-state-is-in-the-views) says for a
+  [When the state is in the views](GUIDE.md#when-the-state-is-in-the-views) says for a
   SwiftUI app.
 
 **Do not also apply `.headless` to a hosted view.** `serve` and `.headless` start the same
@@ -470,7 +470,7 @@ The three closures are closure literals here, and should be: a closure stored in
 The value read must belong to this operation and stay changed: a count per attempt, not
 `isLoading`, which may go `false → true → false` between two polls and is then never seen to
 change. When the model has no such value, add one under `#if DEBUG`
-([gated](../README.md#what-you-add-for-headless-must-be-gated)), or await the model's own async
+([gated](GUIDE.md#what-you-add-for-headless-must-be-gated)), or await the model's own async
 method from the handler instead of pressing the button. The kit does not find "the tasks this action
 started": that would need Task introspection.
 
@@ -547,12 +547,12 @@ Every `client` callback is made on that thread, the protocol's client thread, an
 `stopLoading()`; the app's own calling thread is a different one, which a protocol never runs
 on. An instant answer can also expose a race the real network hides: a completion that runs
 before the caller stored the task it started. That is the app's bug; a fixture should not be
-the first to find it. The README's [The network](../README.md#what-headless-replaces) has the
+the first to find it. The README's [The network](GUIDE.md#what-headless-replaces) has the
 whole class.
 
 Anything else needs a seam in the app: a `static let` that becomes a `static var`, or a closure
 the launch replaces, in Debug only
-([gated](../README.md#what-you-add-for-headless-must-be-gated)).
+([gated](GUIDE.md#what-you-add-for-headless-must-be-gated)).
 
 ## When the app has no model layer
 
