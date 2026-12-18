@@ -45,7 +45,7 @@ public struct ScenarioRunner: Sendable {
 	public func run(_ scenario: Scenario) async -> ScenarioReport {
 		let clock = ContinuousClock()
 		let started = clock.now
-		var run = Run(scenario: scenario)
+		var run = Run(scenario: scenario, redaction: ReportRedaction(scenario: scenario, environment: environment))
 		do {
 			try scenario.validate()
 		} catch {
@@ -139,7 +139,7 @@ public struct ScenarioRunner: Sendable {
 		let clock = ContinuousClock()
 		let started = clock.now
 		let report = await perform(step, index: index, phase: phase, run: &run)
-		return report.timed(Self.seconds(clock.now - started))
+		return report.finalized(seconds: Self.seconds(clock.now - started), redaction: run.redaction)
 	}
 
 	private func perform(_ step: Step, index: Int, phase: String, run: inout Run) async -> StepReport {
@@ -493,6 +493,7 @@ public struct ScenarioRunner: Sendable {
 /// The mutable state of one scenario run.
 private struct Run {
 	let scenario: Scenario
+	let redaction: ReportRedaction
 	var drivers: [String: any HeadlessDriving] = [:]
 	/// The routes each running installation declared; absent when it declared none.
 	var declaredRoutes: [String: [Route]] = [:]
@@ -500,10 +501,6 @@ private struct Run {
 	var steps: [StepReport] = []
 	var teardown: [StepReport] = []
 	var launches: [LaunchReport] = []
-
-	init(scenario: Scenario) {
-		self.scenario = scenario
-	}
 
 	func report(setupFailure: String?, duration: Duration) -> ScenarioReport {
 		ScenarioReport(

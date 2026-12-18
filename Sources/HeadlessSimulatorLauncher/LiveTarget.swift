@@ -142,7 +142,9 @@ struct LiveTarget: Sendable {
 	}
 
 	func scenario(_ scenario: Scenario, environment: [String: String]) async throws -> ScenarioReport {
-		try scenario.validate()
+		// Match test's preflight without requiring a project file. The handshake supplies routes.
+		let failures = ScenarioLint.failures(in: scenario, map: .empty)
+		guard failures.isEmpty else { throw HeadlessUsageError(failures.joined(separator: "\n")) }
 		guard scenario.installations.count == 1, scenario.installations.values.first?.launch == .object([:]),
 			  (scenario.steps + scenario.teardown).allSatisfy({ !$0.relaunch && $0.openURL == nil }) else {
 			throw HeadlessUsageError("attached scenarios require one installation without launch options, relaunch or openURL")

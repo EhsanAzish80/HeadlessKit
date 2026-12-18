@@ -457,7 +457,7 @@ private final class ServerConnection {
 				guard let self, phase == .observing else { return }
 				// A stalled observer must never slow down the app or accumulate an unbounded queue.
 				guard pendingSends < 64, let data = try? LineBuffer.line(event),
-					  data.count <= LineBuffer.maximumLineLength else { return close() }
+					  data.count - 1 <= LineBuffer.maximumLineLength else { return close() } // Exclude the LF.
 				sendBytes(data)
 			}
 			return

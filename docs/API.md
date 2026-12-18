@@ -133,7 +133,8 @@ duration. For a handler that has nothing better to await, [HeadlessWait](#headle
 named condition, or lets the main queue drain. The response is built after the handler returns
 (and after the session's `settle`, when it has one), so its `state` is the state after the action.
 
-What the handler returns lands in the response's `result`; `nil` leaves `result` out. Throwing
+What the handler returns lands in the response's `result`. Returning `.null` sends `"result": null`
+and `nil` leaves `result` out. Throwing
 fails the command (see [Errors](#errors)), and the effect the handler already had stays.
 
 CounterApp's `set-step`, a reference to its catalog entry (see
@@ -183,15 +184,16 @@ After the type, the constraints, each only on the kinds it applies to:
 
 | Constraint | Kinds | A refused value, as the client reads it |
 |-|-|-|
-| `allowed` | `.string` | `'set-theme': 'theme' must be one of: bubblegum, buttercup; got 'pink'` |
-| `minLength` | `.string` | `'add-scrum': 'title' must be at least 1 character long, got 0: ''` |
+| `allowed` | `.string` | `'set-theme': 'theme' must be one of: bubblegum, buttercup` |
+| `minLength` | `.string` | `'add-scrum': 'title' must be at least 1 character long, got 0` |
 | `maxLength` | `.string` | `'add-note': 'note' must be at most 280 characters long, got 300` |
 | `minimum`, `maximum` | `.integer`, `.number` | `'set-step': 'value' must be 1 to 10, got 31` |
 
 The bounds are inclusive, and either may be set alone: `'value' must be at least 1, got 0`,
 `'value' must be at most 10, got 11`. `minLength` counts Swift `Character`s as given: nothing
 is trimmed, so `" "` meets `minLength: 1`, and a rule about blank text stays in the app.
-`maxLength` counts the same way, and its message gives the count without the value. A cap a view
+`maxLength` counts the same way. Validation errors omit rejected text and show the character
+count for length failures. A cap a view
 applies (a text field's limit) is not in the model's path, so a handler passes it by: declare it
 here. With
 `allowed` too, `allowed` is checked first. A client reads the constraints from the action's spec, so

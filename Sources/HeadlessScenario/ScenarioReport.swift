@@ -271,13 +271,53 @@ public struct StepReport: Codable, Sendable, Equatable {
 		self.durationSeconds = durationSeconds
 	}
 
-	/// This report with how long its step took.
-	func timed(_ seconds: Double) -> StepReport {
+	/// Redact only after assertions and captures have used the original response.
+	func finalized(seconds: Double, redaction: ReportRedaction) -> StepReport {
 		StepReport(
 			phase: phase, index: index, name: name, installation: installation, command: command, route: route,
-			failures: failures, response: response, bestEffort: bestEffort, skipped: skipped, execution: execution,
+			failures: failures.map(redaction.text), response: response.map(redaction.document),
+			bestEffort: bestEffort, skipped: skipped, execution: execution,
 			action: action, errorCode: errorCode, rejectedBy: rejectedBy, durationSeconds: seconds
 		)
+	}
+}
+
+/// Only values referenced by the scenario can be substituted. Include their diagnostic
+/// spellings because a failure can quote JSON or text with invisible characters escaped.
+struct ReportRedaction {
+	private let spellings: [String]
+
+	init(scenario: Scenario, environment: [String: String]) {
+		var values = Set<String>()
+		let substitution = Substitution(variables: [:], environment: environment)
+		for step in scenario.steps + scenario.teardown {
+			for name in ScenarioLint.placeholders(in: step, dataFor: substitution) where name.hasPrefix("env:") {
+				guard let value = environment[String(name.dropFirst(4))], !value.isEmpty else { continue }
+				values.insert(value)
+			}
+		}
+		var forms = values
+		for value in values {
+			let json = String(JSONValue.string(value).jsonString.dropFirst().dropLast())
+			forms.insert(json)
+			forms.insert(ScenarioText.visible(json: json))
+			forms.insert(ScenarioText.visible(raw: value))
+		}
+		spellings = forms.sorted { $0.count > $1.count }
+	}
+
+	func text(_ input: String) -> String {
+		spellings.reduce(input) { $0.replacingOccurrences(of: $1, with: "[redacted]", options: .literal) }
+	}
+
+	func document(_ value: JSONValue) -> JSONValue {
+		guard !spellings.isEmpty else { return value }
+		switch value {
+		case .string(let string): return .string(text(string))
+		case .array(let array): return .array(array.map(document))
+		case .object(let object): return .object(object.mapValues(document))
+		case .number, .bool, .null: return value
+		}
 	}
 }
 

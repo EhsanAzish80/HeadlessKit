@@ -141,6 +141,33 @@ final class ScenarioTests: XCTestCase {
 		XCTAssertTrue(missing.failures.contains { $0.contains("WHO") }, missing.failures.joined(separator: "\n"))
 	}
 
+	func testEnvironmentValuesStayOutOfFailuresWarningsAndSavedResponses() async throws {
+		let marker = "demo\"value\nwith\u{A0}space"
+		let report = try await run(#"""
+		{
+		  "schemaVersion": 1, "name": "redaction", "installations": { "a": {} },
+		  "steps": [
+		    { "perform": { "action": "rename", "arguments": { "name": "prefix-${env:WHO}" } },
+		      "capture": { "name": "/result/name" } },
+		    { "perform": { "action": "rename", "arguments": { "name": "${name}" } },
+		      "expect": [ { "equals": { "pointer": "/result/name", "value": "prefix-${env:WHO}" } } ] },
+		    { "perform": { "action": "rename", "arguments": { "name": "${name}" } },
+		      "expect": [ { "equals": { "pointer": "/result/name", "value": "other-${env:WHO}" } } ] }
+		  ],
+		  "teardown": [
+		    { "bestEffort": true, "perform": { "action": "increment", "arguments": { "by": "${env:WHO}" } } }
+		  ]
+		}
+		"""#, environment: ["WHO": marker, "UNUSED": "prefix"])
+		XCTAssertEqual(report.steps.map(\.passed), [true, true, false])
+		XCTAssertEqual(report.steps.last?.response?.value(at: "/result/name"), "prefix-[redacted]")
+		XCTAssertTrue(report.failures.joined().contains("other-[redacted]"))
+		XCTAssertEqual(report.warnings.count, 1)
+		XCTAssertFalse(report.warnings.joined().contains("demo"))
+		let json = try HeadlessCoding.makeEncoder().encode(report)
+		XCTAssertFalse(String(decoding: json, as: UTF8.self).contains("demo"))
+	}
+
 	func testAVariableInARegexIsMatchedLiterally() async throws {
 		let json = #"""
 		{
