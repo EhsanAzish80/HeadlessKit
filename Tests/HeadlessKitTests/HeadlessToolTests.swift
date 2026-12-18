@@ -3,7 +3,7 @@
 //  HeadlessKitTests
 //
 
-#if canImport(Network)
+#if os(macOS) && canImport(Network)
 import Foundation
 import XCTest
 import HeadlessKit
@@ -3792,8 +3792,6 @@ extension HeadlessSimulatorTests {
 	}
 }
 
-#endif
-
 // MARK: - What a project may not declare
 
 final class HeadlessProjectLimitsTests: XCTestCase {
@@ -3824,3 +3822,4 @@ final class HeadlessProjectLimitsTests: XCTestCase {
 		}
 	}
 }
+#endif
