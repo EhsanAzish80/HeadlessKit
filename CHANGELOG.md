@@ -13,6 +13,10 @@ every 1.x release speaks version 1.
 - Check pointers and capture references before `run` and MCP execute attached scenarios.
 - Preserve explicit JSON null results across the wire and enforce the 4 MiB line limit
   regardless of how the network splits a line or its terminator.
+- **Shorter adapters.** `HeadlessAction("increment", summary: …) { counter.increment() }`: an
+  inline or catalog action whose body takes no arguments and returns no result. `JSONValue(n)`
+  for any integer or floating-point number, `Bool` or `String`, and `try JSONValue(encoding:)`
+  for any `Encodable`. Additive: every existing call compiles as before.
 - Drive a running app with MCP tools, observe live events, transfer files, record commands
   and replay a scenario. Attach to a local Mac app or, experimentally, a physical iOS device.
 - Isolate Simulator sessions by name or use `--session auto` for disposable devices.
