@@ -95,6 +95,11 @@ public enum HeadlessTool {
 		}
 		// Before the project is required: doctor reports a missing or unusable headless.json as one
 		// of its findings.
+		if case .setUp(let options) = command {
+			let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+			try HeadlessInit(directory: directory, processes: environment.processes, options: options).run(write: environment.write)
+			return
+		}
 		if command == .doctor {
 			let directory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
 			let doctor = HeadlessDoctor(directory: directory, processes: environment.processes, project: loaded.map { $0 as any HeadlessProject })
@@ -145,7 +150,7 @@ public enum HeadlessTool {
 		func run(_ command: HeadlessToolCommand) async throws {
 			let lease: DeviceLease?
 			switch command {
-			case .help, .doctor, .test, .live(_, .watch): lease = nil
+			case .help, .doctor, .setUp, .test, .live(_, .watch): lease = nil
 			case .build: lease = try DeviceLease(simulator("a").deviceName)
 			case .up(let name, _, _, _), .exec(let name, _, _, _, _), .open(let name, _),
 				 .reset(let name), .down(let name), .live(let name, _):
@@ -153,7 +158,7 @@ public enum HeadlessTool {
 			}
 			defer { withExtendedLifetime(lease) {} }
 			switch command {
-			case .help, .doctor:
+			case .help, .doctor, .setUp:
 				break
 			case .live(let installation, let operation):
 				try await simulator(installation).liveTarget().run(operation, write: environment.write)
