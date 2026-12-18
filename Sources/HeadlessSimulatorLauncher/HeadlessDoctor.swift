@@ -339,6 +339,16 @@ struct HeadlessDoctor {
 		return nil
 	}
 
+	/// `import HeadlessKit`, `@testable import HeadlessKitUI`, `import struct HeadlessKit.Route`.
+	static func isKitImport(_ line: String) -> Bool {
+		let words = line.split(separator: " ").filter { $0.hasPrefix("@") == false }
+		guard words.first == "import", words.count >= 2 else { return false }
+		let kinds: Set<String> = ["struct", "class", "enum", "protocol", "func", "var", "let", "typealias"]
+		let module = words.count >= 3 && kinds.contains(String(words[1])) ? words[2] : words[1]
+		let name = module.split(separator: ".").first.map(String.init) ?? ""
+		return kitProducts.contains(name)
+	}
+
 	// MARK: - .gitignore
 
 	func gitignore() -> [Finding] {
