@@ -102,7 +102,7 @@ struct HeadlessInit {
 		write("wrote \(HeadlessProjectFile.fileName): \(plan.container), scheme \(plan.scheme), devices named \(plan.devicePrefix)<installation>")
 
 		write("")
-		Self.nextSteps(plan: plan, adapterPath: adapterPath, interface: interface, synchronized: isSynchronized(container: container, folder: sources))
+		Self.nextSteps(plan: plan, adapterPath: adapterPath, interface: interface)
 			.forEach(write)
 	}
 
@@ -191,10 +191,12 @@ struct HeadlessInit {
 		return nil
 	}
 
-	/// JSON from the first `{` or `[` on: `xcodebuild` may print warnings ahead of it.
+	/// Skip leading diagnostics, including messages with brackets or braces.
 	static func jsonObject(_ data: Data) -> Any? {
-		guard let start = data.firstIndex(where: { $0 == UInt8(ascii: "{") || $0 == UInt8(ascii: "[") }) else { return nil }
-		return try? JSONSerialization.jsonObject(with: data[start...])
+		for start in data.indices where data[start] == UInt8(ascii: "{") || data[start] == UInt8(ascii: "[") {
+			if let value = try? JSONSerialization.jsonObject(with: data[start...]) { return value }
+		}
+		return nil
 	}
 
 	/// `headless-my-app-` for "My App": lowercase letters and digits, hyphens between words.
@@ -330,34 +332,17 @@ struct HeadlessInit {
 		return found
 	}
 
-	/// Whether Xcode adds the folder's new files to a target on its own: a synchronized folder
-	/// (Xcode 16's default for new projects).
-	private func isSynchronized(container: String, folder: URL) -> Bool {
-		guard container.hasSuffix(".xcodeproj"),
-			  let text = try? String(contentsOf: directory.appendingPathComponent(container).appendingPathComponent("project.pbxproj"), encoding: .utf8) else {
-			return false
-		}
-		return Self.isSynchronized(pbxproj: text, folder: folder.lastPathComponent)
-	}
-
-	static func isSynchronized(pbxproj: String, folder: String) -> Bool {
-		pbxproj.contains("PBXFileSystemSynchronizedRootGroup")
-			&& (pbxproj.contains("path = \(folder);") || pbxproj.contains("path = \"\(folder)\";"))
-	}
-
 	static func relative(_ file: URL, to directory: URL) -> String {
 		let base = directory.standardizedFileURL.path
 		let path = file.standardizedFileURL.path
 		return path.hasPrefix(base + "/") ? String(path.dropFirst(base.count + 1)) : path
 	}
 
-	static func nextSteps(plan: Plan, adapterPath: String, interface: Interface, synchronized: Bool) -> [String] {
+	static func nextSteps(plan: Plan, adapterPath: String, interface: Interface) -> [String] {
 		var lines = ["Next:"]
 		lines.append("  1. Add the package to \(plan.container) (File > Add Package Dependencies…) and link HeadlessKit plus")
 		lines.append("     HeadlessKitUI (SwiftUI) or HeadlessKitUIKit (UIKit) to the app target only. The app needs iOS 16. Serving requires iOS 17.")
-		lines.append(synchronized
-			? "  2. \(adapterPath) is in a synchronized folder: Xcode builds it with the app."
-			: "  2. Add \(adapterPath) to the app target in Xcode.")
+		lines.append("  2. Verify \(adapterPath) belongs to the app target in Xcode. Add it if needed.")
 		switch interface {
 		case .swiftUI, .unknown:
 			lines.append("  3. Serve it from the app's window, in a SwiftUI app (import HeadlessKitUI):")
