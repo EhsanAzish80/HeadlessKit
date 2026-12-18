@@ -23,6 +23,11 @@ every 1.x release speaks version 1.
   inline or catalog action whose body takes no arguments and returns no result. `JSONValue(n)`
   for any integer or floating-point number, `Bool` or `String`, and `try JSONValue(encoding:)`
   for any `Encodable`. Additive: every existing call compiles as before.
+- **View probes (proposal, experimental).** `HeadlessKitProbes`: `headlessRoute`, `headlessState` and
+  `headlessAction` on any SwiftUI view, written inline with no `#if DEBUG`, and
+  `.headlessProbes(fallback:)` to serve them, with live views. An app whose state lives in view
+  `@State` gets a headless screen without moving it into models; an adapter can be merged in.
+  The markers compile to nothing in Release. See docs/proposals/VIEW-PROBES.md.
 - Drive a running app with MCP tools, observe live events, transfer files, record commands
   and replay a scenario. Attach to a local Mac app or, experimentally, a physical iOS device.
 - Isolate Simulator sessions by name or use `--session auto` for disposable devices.
