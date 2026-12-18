@@ -25,6 +25,11 @@ private final class FakeSimulators: @unchecked Sendable {
 	private(set) var boots: [String: Int] = [:]
 	var refuseClone = false
 	var refuseRename = false
+	/// Runs inside each `clone`, on the devices, as something outside the tool acting meanwhile.
+	var cloneHook: ((inout [String: Device]) -> Void)?
+	/// Devices whose `delete` fails, and what else happens when it does.
+	var refuseDelete: Set<String> = []
+	var onRefusedDelete: (() -> Void)?
 	/// A clone is listed, but not available.
 	var cloneUnavailable = false
 	/// How many listings to fail right after a clone.
@@ -89,6 +94,7 @@ private final class FakeSimulators: @unchecked Sendable {
 				let udid = UUID().uuidString
 				devices[udid] = Device(name: arguments[3], isAvailable: cloneUnavailable == false, deviceType: source.deviceType, runtime: source.runtime)
 				clones.insert(udid)
+				cloneHook?(&devices)
 				return Data("\(cloneOutput ?? udid)\n".utf8)
 			case "boot":
 				guard devices[target] != nil else { throw Refused() }
@@ -98,6 +104,10 @@ private final class FakeSimulators: @unchecked Sendable {
 				guard devices[target]?.state == "Booted" else { throw Refused() }
 				devices[target]?.state = "Shutdown"
 			case "delete":
+				if refuseDelete.contains(target) {
+					onRefusedDelete?()
+					throw Refused()
+				}
 				guard devices.removeValue(forKey: target) != nil else { throw Refused() }
 			case "rename":
 				guard refuseRename == false, devices[target] != nil else { throw Refused() }
@@ -324,7 +334,7 @@ final class HeadlessSimulatorTemplateTests: XCTestCase {
 
 	/// Review 2: an uncertain clone on a first allocation, then `create`, left two `headless-a`.
 	func testAnUncertainCloneNeverLeavesASecondDeviceUnderTheName() throws {
-		for uncertain in [{ (s: FakeSimulators) in s.cloneOutput = "" }, { (s: FakeSimulators) in s.failListingsAfterClone = 1 }] {
+		for uncertain in [{ (s: FakeSimulators) in s.cloneOutput = "" }, { (s: FakeSimulators) in s.failListingsAfterClone = 3 }] {
 			let simulators = FakeSimulators()
 			uncertain(simulators)
 			let a = try simulator("a", simulators).buildDestination()
@@ -362,6 +372,75 @@ final class HeadlessSimulatorTemplateTests: XCTestCase {
 		XCTAssertNotNil(try a.buildDestination())
 		a.cleanUpAutomaticDevice()
 		XCTAssertEqual(simulators.allNames.filter { $0.hasPrefix("headless-session.") }, [])
+	}
+
+	/// Review 3: the device was renamed while its replacement was prepared, then deleted anyway.
+	func testADeviceRenamedDuringTheCloneIsNeitherDeletedNorErased() throws {
+		let simulators = FakeSimulators()
+		simulators.add("headless-a", udid: "USED")
+		simulators.cloneHook = { devices in devices["USED"]?.name = "Personal" }
+		XCTAssertThrowsError(try simulator("a", simulators).replaceWithFreshClone("USED"), "throws: nil would erase it")
+		XCTAssertEqual(simulators.device("USED")?.name, "Personal", "kept")
+		XCTAssertFalse(simulators.allNames.contains { $0.contains(".next.") })
+	}
+
+	/// Review 3: a device appeared under the name during a successful clone, and both kept it.
+	func testANewDevicesCloneNeverTakesANameAnotherDeviceHolds() throws {
+		let simulators = FakeSimulators()
+		simulators.cloneHook = { devices in
+			devices["ARRIVAL"] = FakeSimulators.Device(name: "headless-a", deviceType: "D-phone", runtime: "R-27")
+		}
+		XCTAssertThrowsError(try simulator("a", simulators).buildDestination())
+		XCTAssertEqual(simulators.udids(named: "headless-a"), ["ARRIVAL"], "the new arrival is untouched")
+		XCTAssertFalse(simulators.allNames.contains { $0.contains(".next.") }, "our clone is deleted")
+	}
+
+	/// Review 3: one failed listing after a clone abandoned it, unrecorded, past cleanup.
+	func testAFailedListingAfterACloneIsRetriedAndCleanedUp() throws {
+		let simulators = FakeSimulators()
+		simulators.failListingsAfterClone = 1
+		let (a, _) = try automatic(simulators)
+		let device = try a.buildDestination()
+		XCTAssertTrue(simulators.wasCloned(device), "the retried lookup verified it")
+		a.cleanUpAutomaticDevice()
+		XCTAssertNil(simulators.device(device))
+		XCTAssertFalse(simulators.allNames.contains { $0.contains(".next.") }, "\(simulators.allNames)")
+		XCTAssertTrue(records.all(.staging).isEmpty)
+
+		// Every lookup failing: created as before, and the recorded clone is still removed.
+		let unlucky = FakeSimulators()
+		unlucky.failListingsAfterClone = 3
+		let (b, _) = try automatic(unlucky)
+		let created = try b.buildDestination()
+		XCTAssertFalse(unlucky.wasCloned(created))
+		XCTAssertTrue(unlucky.allNames.contains { $0.contains(".next.") }, "left by the failed verification")
+		b.cleanUpAutomaticDevice()
+		XCTAssertFalse(unlucky.allNames.contains { $0.contains(".next.") }, "\(unlucky.allNames)")
+	}
+
+	/// Review 3: a failed ownership rollback was swallowed, and the original was left behind.
+	func testAFailedOwnershipRollbackFailsTheLaunchAndIsRecovered() throws {
+		let simulators = FakeSimulators()
+		let (a, file) = try automatic(simulators)
+		let used = try a.buildDestination()
+		simulators.refuseDelete = [used]
+		simulators.onRefusedDelete = {
+			try? FileManager.default.removeItem(at: file)
+			try? FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+		}
+		XCTAssertThrowsError(try a.replaceWithFreshClone(used))
+		XCTAssertNotNil(simulators.device(used), "kept")
+		XCTAssertTrue(records.has(.original, used, name: a.deviceName), "recorded for recovery")
+		XCTAssertFalse(simulators.allNames.contains { $0.contains(".next.") })
+
+		// The record can be written again: the next launch finds the device and owns it again.
+		try FileManager.default.removeItem(at: file)
+		simulators.refuseDelete = []
+		XCTAssertEqual(try a.buildDestination(), used)
+		XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), used)
+		XCTAssertFalse(records.has(.original, used, name: a.deviceName))
+		a.cleanUpAutomaticDevice()
+		XCTAssertNil(simulators.device(used), "and cleanup removes it")
 	}
 
 	func testDoctorListsTemplatesApartFromTheDevicesItErases() throws {

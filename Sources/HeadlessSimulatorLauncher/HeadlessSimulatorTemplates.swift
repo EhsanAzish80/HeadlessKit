@@ -28,11 +28,13 @@ enum HeadlessSimulatorTemplates {
 	}
 
 	/// What this tool recorded making, by UDID: a template (`template`), a template past its first
-	/// boot (`ready`), and a staging clone not yet renamed (`staging`). Each record holds the name
-	/// the device was given, and counts only while the device still carries it.
+	/// boot (`ready`), a staging clone not yet renamed (`staging`), and a session's device whose
+	/// ownership record could not be restored after a failed replacement (`original`), for the next
+	/// launch and cleanup to recover. Each record holds the device's name, and counts only while the
+	/// device still carries it.
 	struct Records {
 		enum Kind: String, CaseIterable {
-			case template, ready, staging
+			case template, ready, staging, original
 		}
 
 		let directory: URL
