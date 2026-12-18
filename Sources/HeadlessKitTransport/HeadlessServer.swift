@@ -42,8 +42,9 @@ public final class HeadlessServer {
 
 	/// Open connections, for tests.
 	var connectionCount: Int { connections.count }
-	/// Runs as soon as a start waits for the listener's readiness, for tests.
-	var willAwaitReadiness: (@MainActor () -> Void)?
+	/// Tests can drive listener states without racing the system's readiness callback.
+	var startListener: @MainActor (NWListener) -> Void = { $0.start(queue: .main) }
+	var readinessTimeout: Duration = .seconds(10)
 
 	/// - Parameters:
 	///   - endpointFile: where to publish `{host, port, token}` once listening, readable only by
@@ -76,6 +77,7 @@ public final class HeadlessServer {
 	}
 
 	/// Starts listening and returns where. Concurrent and repeated calls share one listener.
+	/// A listener waiting for the network has up to ten seconds from startup to become ready.
 	@discardableResult
 	public func start() async throws -> HeadlessEndpoint {
 		if let endpoint { return endpoint }
@@ -152,6 +154,12 @@ public final class HeadlessServer {
 		}
 		let readiness = Readiness()
 		self.readiness = readiness
+		let deadline = ContinuousClock.now + readinessTimeout
+		let timer = Task { [readinessTimeout] in
+			try await Task.sleep(until: deadline, clock: .continuous)
+			readiness.resume(with: .failure(HeadlessTransportError(.timeout, "listener was not ready within \(readinessTimeout)")))
+		}
+		defer { timer.cancel() }
 		do {
 			let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
 				readiness.continuation = continuation
@@ -161,8 +169,7 @@ public final class HeadlessServer {
 						self?.listenerStateChanged(state, port: listener?.port?.rawValue)
 					}
 				}
-				listener.start(queue: .main)
-				willAwaitReadiness?()
+				startListener(listener)
 			}
 			return try finishStarting(port: port)
 		} catch {
@@ -175,11 +182,9 @@ public final class HeadlessServer {
 
 	/// The listener's state, while a start waits for readiness and after.
 	///
-	/// While starting, the first decisive state resumes the start: `.ready` with its port, anything
-	/// else as its failure. Once that readiness is consumed, `.failed` or `.cancelled` ends the
-	/// server: `stop()`, then `onTermination`. `stop()` clears this handler before cancelling the
-	/// listener, so its own cancellation never arrives here. `.waiting` is not terminal: the system
-	/// may still recover the listener, and nothing is retried. Internal so tests can drive it.
+	/// The system can recover from `.waiting` before or after readiness. During startup it
+	/// leaves the original deadline in place. After readiness, `.failed` or `.cancelled` ends
+	/// the server and calls `onTermination`. An explicit `stop()` clears the handler first.
 	func listenerStateChanged(_ state: NWListener.State, port: UInt16?) {
 		if let readiness {
 			switch state {
@@ -189,11 +194,11 @@ public final class HeadlessServer {
 				} else {
 					readiness.resume(with: .failure(HeadlessTransportError(.connectionFailed, "listener has no port")))
 				}
-			case .failed(let error), .waiting(let error):
+			case .failed(let error):
 				readiness.resume(with: .failure(error))
 			case .cancelled:
 				readiness.resume(with: .failure(HeadlessTransportError(.closed, "listener cancelled")))
-			case .setup:
+			case .setup, .waiting:
 				break
 			@unknown default:
 				break
@@ -258,7 +263,7 @@ public final class HeadlessServer {
 	}
 }
 
-/// Resumes the start continuation exactly once, whichever listener state arrives first.
+/// Resumes a single start exactly once, whether the listener, deadline or stop wins.
 @MainActor
 private final class Readiness {
 	var continuation: CheckedContinuation<UInt16, Error>?

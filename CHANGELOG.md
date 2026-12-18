@@ -6,6 +6,8 @@ every 1.x release speaks version 1.
 
 ## Unreleased
 
+- Allow the loopback listener to recover while waiting for the network during startup.
+  Startup times out if the listener is still unavailable after 10 seconds.
 - Omit rejected text from argument validation errors and mask environment data in
   scenario failure messages and saved response strings.
 - Check pointers and capture references before `run` and MCP execute attached scenarios.
