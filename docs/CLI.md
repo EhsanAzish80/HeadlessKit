@@ -35,6 +35,7 @@ through `device-port`, `exec capabilities` and the new target selection options 
 
 | Command | What it does |
 |-|-|
+| `init` | Generate `headless.json`, a Debug adapter and a smoke scenario. Select a project or workspace with `--project <name>` and the app scheme with `--scheme <name>`. Use `--force` to replace an existing `headless.json`. Unreleased. |
 | `doctor` | Check the selected Xcode, Simulator runtimes, project, package links, deployment settings, Debug guards, lint exclusions and Git ignores. This read-only command also reports missing `headless.json`. A `FAIL` produces a nonzero exit. Unreleased. |
 | `mcp` | Serve agent tools over stdio for a running app. |
 | `watch` | Subscribe to command completions, route changes and adapter events. |
